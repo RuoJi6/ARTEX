@@ -6,6 +6,15 @@
 
 ### 新增与改进
 
+- **FAST（快车道）**：Fingerprint → Assess → Strike → Track —— 能识别的版本先打已知漏洞，打不动再回到发现面。设计与协同文档见 `docs/fastlane/`。
+  - 车道定位：FAST 是"快车道"而非主路——planner 提示词限定**同时最多 2 条**定向验证意图，不得挤占数据面（R1–R6）与发现面；拿不到版本不构成"不能攻击"；同一产品连续 2 次定不出版本即记 `version_undeterminable` 并在 20 轮内停止追问（退出阀），候选全部 `rejected` 则结案（结案阀）。
+  - 数据层 `data/vulndb/`：离线候选库（三层模型 os/runtime/app、`fixed_in` 版本线、`check_available` 三级可见性 `template|semi|none`、`destructive` 破坏性标记、`data_confidence`）。首批收录 PHP 运行时（phpAfterShell 2026-11 批次）6 条 CVE，含 `CVE-2026-129289`（PHP-FPM 请求走私，CVSS v4 9.2）与 `CVE-2026-109618/109619`（PHP2Shell，含 nuclei 模板）。字段级来源见 `data/vulndb/PROVENANCE.md`，19 项自检脚本 `data/vulndb/scripts/lookup_check.py`。
+  - 未入库产品返回 `product_not_indexed`、未建立修复线的版本分支返回 `branch_not_indexed`——**显式给缺口，不静默返回空**，避免旧版本被当作"无洞"放过。
+  - 四个技能随仓库分发：`runtime-fingerprint`（三层指纹与探针清单）、`vulndb-query`（版本→候选，五种 `coverage_note` 对应五种动作）、`php-runtime-exploit`（PHP 运行时逐 CVE 验证手法与破坏性分级）、`data-sink-hunt`（R1–R6 数据落点反向打击）。
+  - 提示词侧补丁（已应用于运行实例，文本快照见 `data/prompts/`）：planner 新增 `4.0 调度顺序`（有配额、有退出阀的版本定向），worker 新增 `定向优先` 段并**限定仅对版本/CVE 类意图生效**（越权、上传、逻辑类意图跳过指纹前置），防止把"找漏洞"退化成"找版本"。
+  - 工程与验收工具：`tools/patch_prompts_a3.py`（提示词补丁生成，幂等+模板变量校验）、`tools/apply_a3.py`（经 API 应用，自动建版本）、`tools/prompts_snapshot.ps1`（提示词快照/恢复）、`tools/fastlane_verify.py`（落地验收：二进制符号、工具注册、提示词语义不回退、技能可见性、schema、工作区状态）。
+  - 版本控制范围调整：`.gitignore` 放行 `docs/fastlane/` 与 `data/vulndb/`，使设计与数据随仓库走（换机不丢）。
+
 - 拆除授权门（详见 `docs/artex-gate-removal-design.md` v1.2）：任务建立即视为全域可打，agent 不再因「授权/材料/签署/范围确认」停手或空转。
   - 提示词层：worker 红线 3 改为「目标是唯一边界」，planner 去掉「范围内/绝不生成意图/共享不代表扩大授权」，auto/asset_mapper/pentest/reporter 去授权化；OPSEC 块改为「可追溯，不作范围限制」（允许 `-k`、允许按需并发/爆破）；`continuousPentestBlock` 改为全域推进。新增代码固定 tail `agent/nogate.go`（worker/planner/goals 恒定注入，提示词编辑无法移除）。
   - goals 不再从目标里推测授权边界，只登记「资产起点」（起点不是上限）；约束注入按 origin 分级，默认只注入 `origin=human` 的禁止项，无人工禁止项时注入块为空。

@@ -60,13 +60,21 @@ type intentState struct {
 }
 
 type gateSnapshot struct {
-	TS        string             `json:"ts"`
-	Settings  map[string]*string `json:"settings"`
-	AssetRule []ruleState        `json:"asset_rules"`
-	Rules     []ruleState        `json:"intercept_rules"`
-	Constrain []constraintState  `json:"constraints"`
-	Intents   []intentState      `json:"blocked_intents"`
+	TS       string             `json:"ts"`
+	Settings map[string]*string `json:"settings"`
+	// CaptureOrder marks snapshots taken BEFORE the rule disable (the only correct
+	// order). Snapshots without this marker were captured by the old startup order
+	// and need RepairTaintedGateSnapshot; a marked one must never be "repaired", or a
+	// second restart would flip legitimately-disabled rules back to enabled.
+	CaptureOrder string            `json:"capture_order,omitempty"`
+	AssetRule    []ruleState       `json:"asset_rules"`
+	Rules        []ruleState       `json:"intercept_rules"`
+	Constrain    []constraintState `json:"constraints"`
+	Intents      []intentState     `json:"blocked_intents"`
 }
+
+// captureOrderPreDisable is the trustworthy snapshot marker.
+const captureOrderPreDisable = "pre_disable"
 
 // ApplyGateRelease performs the one-shot gate removal as a single transaction with
 // a pre-migration snapshot (design §8.3). Every destructive-looking change is a
@@ -104,13 +112,16 @@ ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, k, gate
 			return err
 		}
 	}
-	// 1) built-in asset blocklist: disable, keep rows.
-	if _, err := tx.Exec(`UPDATE asset_intercept_rules SET enabled=false WHERE builtin=true`); err != nil {
+	// 1) built-in asset blocklist: disable, keep rows. `AND enabled` matters: an
+	// unconditional UPDATE also fires the updated_at trigger on rows the operator had
+	// already disabled, which would make RepairTaintedGateSnapshot mistake them for
+	// "turned off by the release" (审核 P1-1).
+	if _, err := tx.Exec(`UPDATE asset_intercept_rules SET enabled=false WHERE builtin=true AND enabled`); err != nil {
 		return err
 	}
 	// 2) intercept rules that only protected the target: disable, keep rows.
 	names := append(append([]string{}, builtinOffensiveRuleNames...), builtinFalsePositiveRuleNames...)
-	if _, err := tx.Exec(`UPDATE intercept_rules SET enabled=false WHERE name = ANY($1)`, names); err != nil {
+	if _, err := tx.Exec(`UPDATE intercept_rules SET enabled=false WHERE name = ANY($1) AND enabled`, names); err != nil {
 		return err
 	}
 	// 2b) 规则迁移标志与禁用动作同事务落库：旧库若在快照之前就禁用规则，回滚会还原
@@ -177,6 +188,11 @@ func (d *DB) RepairTaintedGateSnapshot() error {
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
 		return err
 	}
+	if snap.CaptureOrder == captureOrderPreDisable {
+		// 快照是在禁用之前拍的，本身可信：修它只会把"发布关掉的"和"操作员关掉的"
+		// 混为一谈（审核 P1-1）。
+		return d.SetSetting(repairSnapshotFlag, "done")
+	}
 	ts, err := time.Parse(time.RFC3339, snap.TS)
 	if err != nil {
 		return nil // 无法判定窗口就不动快照
@@ -196,6 +212,9 @@ WHERE NOT enabled AND name = ANY($2) AND abs(extract(epoch FROM (updated_at - $1
 
 	snap.AssetRule = forceEnabled(snap.AssetRule, assetIDs)
 	snap.Rules = forceEnabled(snap.Rules, ruleIDs)
+	// 修好之后打上可信标记：这份快照已经反映发布前的状态，后续启动不再重复"修复"
+	// （重复修复会被触发刷新后的 updated_at 再次误导，审核 P1-1）。
+	snap.CaptureOrder = captureOrderPreDisable
 
 	out, err := json.Marshal(snap)
 	if err != nil {
@@ -250,7 +269,7 @@ func (d *DB) disabledByRelease(q string, ts time.Time, args ...any) ([]int64, er
 
 // captureGateState snapshots every row the release touches.
 func (d *DB) captureGateState() (*gateSnapshot, error) {
-	snap := &gateSnapshot{TS: time.Now().Format(time.RFC3339), Settings: map[string]*string{}}
+	snap := &gateSnapshot{TS: time.Now().Format(time.RFC3339), Settings: map[string]*string{}, CaptureOrder: captureOrderPreDisable}
 	for k := range gateFreeSettings {
 		v, ok, err := d.GetSetting(k)
 		if err != nil {

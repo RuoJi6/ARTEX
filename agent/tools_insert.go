@@ -304,9 +304,10 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						continue
 					}
 					if t.ts != nil {
-						// 审计只存脱敏标识与脱敏 URL（审核 P2-6）。
+						// 审计只存脱敏标识、脱敏 URL 与脱敏原因（规则 pattern/备注里可能带
+						// 完整 URL 的查询串或凭据，审核 P2-6）。
 						t.ts.RecordGateDecision(t.worker, "asset_intercept_release", auditAssetLabel(item), map[string]any{
-							"reason":  d.Reason,
+							"reason":  db.RedactAuditText(d.Reason),
 							"domains": domains,
 							"ips":     ips,
 							"urls":    redactURLs(urls),

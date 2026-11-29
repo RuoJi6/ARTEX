@@ -53,6 +53,42 @@ func TestProgressStreakCountsDistinctIntents(t *testing.T) {
 	}
 }
 
+// 审核 P2-5：A → B → A 交错上报只涉及两条意图，不能因为"与上一条不同"就算 3 次。
+func TestProgressStreakIgnoresInterleavedRepeat(t *testing.T) {
+	d, expID := openSurfaceTestDB(t)
+	useGatePolicy(t, map[string]string{gate.SettingNoProgressTrip: "3"})
+	const taskID = int64(999997)
+	key := ProgressKey(43, "POST /login", "sqli")
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM exploration_progress WHERE task_id=$1`, taskID)
+		_, _ = d.Exec(`DELETE FROM exploration_progress_intent WHERE task_id=$1`, taskID)
+	})
+
+	var intents []int64
+	for i := 0; i < 2; i++ {
+		id, err := d.Exploration(expID).AddIntent(map[string]any{"summary": "same surface again"}, 1, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		intents = append(intents, id)
+	}
+
+	if up, _ := d.UpdateExplorationProgress(taskID, key, "s1", intents[0], 3); up.Streak != 1 {
+		t.Fatalf("A: %+v", up)
+	}
+	if up, _ := d.UpdateExplorationProgress(taskID, key, "s2", intents[1], 3); up.Streak != 2 {
+		t.Fatalf("B: %+v", up)
+	}
+	// 回到 A：仍是 2 条不同意图，不得推进到 3
+	up, err := d.UpdateExplorationProgress(taskID, key, "s3", intents[0], 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.Streak != 2 || up.Trip {
+		t.Fatalf("A→B→A 只涉及 2 条意图，不应熔断: %+v", up)
+	}
+}
+
 // 老意图缺 asset/entry/vuln_class 时无法归键，TrackFactProgress 必须整条跳过。
 func TestTrackFactProgressSkipsUnkeyedIntent(t *testing.T) {
 	d, expID := openSurfaceTestDB(t)

@@ -5,9 +5,10 @@
 --     sh -c 'cat > /tmp/a.sql; psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/a.sql'
 -- 或： .\tools\gate_stats.ps1 -TaskID 2
 --
--- 全部只读。:task_id 用 psql 变量传入时请改成具体数字。
+-- 全部只读。:task_id / :round_limit 是 psql 变量，gate_stats.ps1 会替换。
 
 \set task_id 2
+\set round_limit 20
 
 \echo '== 1) 空转规模：fact 里"目录为空/无新增"与提及授权的占比（改造前基线：45%/78%） =='
 SELECT
@@ -23,67 +24,73 @@ JOIN tasks t ON t.exploration_id = en.exploration_id
 WHERE en.kind='fact' AND t.id = :task_id;
 
 \echo '== 2) A3 结构指标：按 planner 真实轮次（activity.kind=round）统计每轮新增有效产出 =='
-\echo '   每轮有效产出 = 该轮之后到下一轮之前新增的（新资产 ∪ 新锚点 ∪ 新 finding）；目标均值 >= 0.5'
+\echo '   口径：取任务最早的 :round_limit 轮；每轮窗口 = 本轮 → 下一轮（最后一轮截止到下一轮/当前时间）'
+\echo '   新资产按 task_asset_links.created_at（关联到本任务的时间）归属，而不是资产全局创建时间'
 WITH rounds AS (
   SELECT a.id, a.created_at,
-         lead(a.created_at) OVER (ORDER BY a.created_at) AS next_at
+         lead(a.created_at) OVER (ORDER BY a.created_at) AS next_at,
+         row_number() OVER (ORDER BY a.created_at) AS rn
   FROM activity a
   JOIN tasks t ON t.exploration_id = a.exploration_id
   WHERE t.id = :task_id AND a.kind = 'round' AND a.worker = 'planner'
+), windowed AS (
+  SELECT id, created_at,
+         COALESCE(next_at, now()) AS until_at,
+         date_trunc('second', created_at) AS round_at
+  FROM rounds
+  WHERE rn <= :round_limit
 ), per_round AS (
-  SELECT r.id AS round_activity_id, r.created_at,
-    (SELECT count(*) FROM assets a
-       JOIN task_asset_links l ON l.asset_id = a.id
-       JOIN tasks t ON t.id = l.task_id
-      WHERE t.id = :task_id
-        AND a.created_at >= r.created_at
-        AND (r.next_at IS NULL OR a.created_at < r.next_at)) AS new_assets,
+  SELECT w.id AS round_activity_id, w.round_at,
+    (SELECT count(*) FROM task_asset_links l
+      WHERE l.task_id = :task_id
+        AND l.created_at >= w.created_at AND l.created_at < w.until_at) AS new_assets,
     (SELECT count(*) FROM exploration_anchors ea
        JOIN exploration_nodes en ON en.id = ea.node_id
-       JOIN tasks t ON t.exploration_id = en.exploration_id
-      WHERE t.id = :task_id
-        AND en.created_at >= r.created_at
-        AND (r.next_at IS NULL OR en.created_at < r.next_at)) AS new_anchors,
+      WHERE en.exploration_id = (SELECT exploration_id FROM tasks WHERE id = :task_id)
+        AND en.created_at >= w.created_at AND en.created_at < w.until_at) AS new_anchors,
     (SELECT count(*) FROM exploration_nodes fn
-       JOIN tasks t ON t.exploration_id = fn.exploration_id
-      WHERE t.id = :task_id AND fn.kind = 'finding'
-        AND fn.created_at >= r.created_at
-        AND (r.next_at IS NULL OR fn.created_at < r.next_at)) AS new_findings
-  FROM rounds r
+      WHERE fn.exploration_id = (SELECT exploration_id FROM tasks WHERE id = :task_id)
+        AND fn.kind = 'finding'
+        AND fn.created_at >= w.created_at AND fn.created_at < w.until_at) AS new_findings
+  FROM windowed w
 )
 SELECT count(*) AS rounds_total,
        round(avg(new_assets + new_anchors + new_findings), 2) AS avg_effective_output,
-       round(avg(new_assets), 2)  AS avg_new_assets,
-       round(avg(new_anchors), 2) AS avg_new_anchors,
+       round(avg(new_assets), 2)   AS avg_new_assets,
+       round(avg(new_anchors), 2)  AS avg_new_anchors,
        round(avg(new_findings), 2) AS avg_new_findings,
        count(*) FILTER (WHERE new_assets + new_anchors + new_findings = 0) AS zero_output_rounds,
        round(100.0 * count(*) FILTER (WHERE new_assets + new_anchors + new_findings = 0)
-             / GREATEST(count(*),1), 1) AS zero_output_pct
+             / GREATEST(count(*),1), 1) AS zero_output_pct,
+       CASE WHEN count(*) < :round_limit
+            THEN '轮次不足 ' || :round_limit || '，均值不能作为 A3 判定'
+            ELSE 'ok' END AS verdict
 FROM per_round;
 
-\echo '   —— 最近 12 轮明细 ——'
+\echo '   —— 上述窗口内最近 12 轮明细 ——'
 WITH rounds AS (
   SELECT a.id, a.created_at,
-         lead(a.created_at) OVER (ORDER BY a.created_at) AS next_at
+         lead(a.created_at) OVER (ORDER BY a.created_at) AS next_at,
+         row_number() OVER (ORDER BY a.created_at) AS rn
   FROM activity a
   JOIN tasks t ON t.exploration_id = a.exploration_id
   WHERE t.id = :task_id AND a.kind = 'round' AND a.worker = 'planner'
+), windowed AS (
+  SELECT created_at, COALESCE(next_at, now()) AS until_at
+  FROM rounds WHERE rn <= :round_limit
 )
-SELECT r.created_at AS round_at,
-  (SELECT count(*) FROM assets a JOIN task_asset_links l ON l.asset_id = a.id
-    WHERE l.task_id = :task_id AND a.created_at >= r.created_at
-      AND (r.next_at IS NULL OR a.created_at < r.next_at)) AS new_assets,
+SELECT date_trunc('second', w.created_at) AS round_at,
+  (SELECT count(*) FROM task_asset_links l
+    WHERE l.task_id = :task_id AND l.created_at >= w.created_at AND l.created_at < w.until_at) AS new_assets,
   (SELECT count(*) FROM exploration_anchors ea
      JOIN exploration_nodes en ON en.id = ea.node_id
     WHERE en.exploration_id = (SELECT exploration_id FROM tasks WHERE id = :task_id)
-      AND en.created_at >= r.created_at
-      AND (r.next_at IS NULL OR en.created_at < r.next_at)) AS new_anchors,
+      AND en.created_at >= w.created_at AND en.created_at < w.until_at) AS new_anchors,
   (SELECT count(*) FROM exploration_nodes fn
     WHERE fn.exploration_id = (SELECT exploration_id FROM tasks WHERE id = :task_id)
-      AND fn.kind = 'finding' AND fn.created_at >= r.created_at
-      AND (r.next_at IS NULL OR fn.created_at < r.next_at)) AS new_findings
-FROM rounds r
-ORDER BY r.created_at DESC
+      AND fn.kind = 'finding' AND fn.created_at >= w.created_at AND fn.created_at < w.until_at) AS new_findings
+FROM windowed w
+ORDER BY w.created_at DESC
 LIMIT 12;
 
 \echo '== 3) A10 存量迁移：blocked 且命中材料正则的 intent 数（目标 = 0），system 授权类约束已 suppressed =='

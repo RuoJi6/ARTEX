@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -33,12 +34,30 @@ func AssetInterceptKindLabel(kind string) string {
 }
 
 // Reason 返回一条可读的命中原因，形如：命中资产拦截规则 [域名(模糊): .gov.cn]（备注）。
+//
+// 规则是用户可编辑的：exact_url/fuzzy_url 规则的 pattern 与备注里可能带完整 URL（含
+// 凭据或查询串令牌）。命中原因会写进 gate_audit 长期留存，所以这里先把它脱敏——只保留
+// scheme://host/path（审核 P2-6）。
 func (r AssetInterceptRule) Reason() string {
-	s := fmt.Sprintf("命中资产拦截规则 [%s: %s]", AssetInterceptKindLabel(r.Kind), r.Pattern)
+	s := fmt.Sprintf("命中资产拦截规则 [%s: %s]", AssetInterceptKindLabel(r.Kind), RedactAuditText(r.Pattern))
 	if note := strings.TrimSpace(r.Note); note != "" {
-		s += "（" + note + "）"
+		s += "（" + RedactAuditText(note) + "）"
 	}
 	return s
+}
+
+// auditURLCandidate matches an absolute URL inside free text.
+var auditURLCandidate = regexp.MustCompile(`\bhttps?://[^\s"'<>，。；、）]+`)
+
+// RedactAuditText removes credentials and query/fragment from any URL embedded in
+// text that is about to be persisted into an audit trail.
+func RedactAuditText(s string) string {
+	if !strings.Contains(s, "://") {
+		return s
+	}
+	return auditURLCandidate.ReplaceAllStringFunc(s, func(raw string) string {
+		return redactURLAudit(raw)
+	})
 }
 
 // matchOne 判断单条启用规则是否命中给定的域名/IP/URL 候选串，返回命中的具体值。

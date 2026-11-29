@@ -11,6 +11,8 @@
 
 param(
     [Parameter(Mandatory = $true)][int]$TaskID,
+    # A3 判定口径：取任务最早的 N 轮（默认 20），均值只在轮次足够时才算达标
+    [int]$RoundLimit = 20,
     [switch]$SqlOnly
 )
 
@@ -21,8 +23,10 @@ $sqlFile = Join-Path $PSScriptRoot 'gate_acceptance.sql'
 
 if (-not (Test-Path $sqlFile)) { throw "缺少 $sqlFile" }
 
-# 把 :task_id 换成本次任务，避免用户手改文件
-$sql = (Get-Content $sqlFile -Raw -Encoding utf8) -replace '\\set task_id \d+', "\set task_id $TaskID"
+# 把 :task_id / :round_limit 替换成本次参数，避免用户手改文件
+$sql = (Get-Content $sqlFile -Raw -Encoding utf8) `
+    -replace '\\set task_id \d+', "\set task_id $TaskID" `
+    -replace '\\set round_limit \d+', "\set round_limit $RoundLimit"
 $sql | docker exec -i $pg sh -c 'cat > /tmp/gate_acceptance.sql; psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/gate_acceptance.sql'
 
 if ($SqlOnly) { return }

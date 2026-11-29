@@ -840,6 +840,71 @@ WHERE id=$2 AND current_prompt_id IS NOT DISTINCT FROM NULLIF($3,0)::bigint`, pi
 	return ver, true, tx.Commit()
 }
 
+// PromptAuthor returns the author tag and note of the agent's current prompt version.
+func (d *DB) PromptAuthor(agentID int64) (by, note string, err error) {
+	err = d.QueryRow(`SELECT COALESCE(p.updated_by,''), COALESCE(p.note,'')
+FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&by, &note)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	return by, note, err
+}
+
+// PromptUpgrade is one planned automatic prompt migration step.
+type PromptUpgrade struct {
+	AgentID  int64
+	OldPID   int64  // current_prompt_id observed when the plan was built (0 = NULL)
+	Template string
+	Note     string
+	By       string
+}
+
+// ApplyPromptUpgrades appends and switches every planned upgrade inside ONE
+// transaction (审核 P1-3): either all agents move to the gate-free bodies together,
+// or none of them do — an instance never starts with a mix of new and old prompts.
+//
+// Each switch is still conditional on current_prompt_id == OldPID, so a version an
+// operator saved in the meantime is left alone (that agent is simply reported as not
+// applied). A concurrent change is not an error; a SQL failure aborts everything.
+func (d *DB) ApplyPromptUpgrades(ups []PromptUpgrade) (applied map[int64]int, err error) {
+	applied = map[int64]int{}
+	if len(ups) == 0 {
+		return applied, nil
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return applied, err
+	}
+	defer tx.Rollback() //nolint:errcheck // commit makes this a no-op
+
+	for _, up := range ups {
+		var ver int
+		if err := tx.QueryRow(`SELECT COALESCE(max(version),0)+1 FROM agent_prompts WHERE agent_id=$1`, up.AgentID).Scan(&ver); err != nil {
+			return map[int64]int{}, err
+		}
+		var pid int64
+		if err := tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
+VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,'')) RETURNING id`,
+			up.AgentID, ver, up.Template, up.Note, up.By).Scan(&pid); err != nil {
+			return map[int64]int{}, err
+		}
+		res, err := tx.Exec(`UPDATE agents SET current_prompt_id=$1
+WHERE id=$2 AND current_prompt_id IS NOT DISTINCT FROM NULLIF($3,0)::bigint`, pid, up.AgentID, up.OldPID)
+		if err != nil {
+			return map[int64]int{}, err
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			continue // 操作员在计划与执行之间改过 → 放弃这一条，保留其版本
+		}
+		applied[up.AgentID] = ver
+	}
+	if err := tx.Commit(); err != nil {
+		return map[int64]int{}, err
+	}
+	return applied, nil
+}
+
 type PromptVersion struct {
 	Version   int       `json:"version"`
 	Template  string    `json:"template_text"`

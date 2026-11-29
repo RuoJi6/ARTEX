@@ -76,7 +76,41 @@ func TestEnsureGateFreePromptsMigratesSystemOwnedVersion(t *testing.T) {
 	}
 }
 
-// 审核 P1-2 后半段：迁移期间的乐观锁——current_prompt_id 变了就不写。
+// 审核 P1-3：所有提示词升级在**一个事务**里提交——任一 agent 写入失败整体回滚，
+// 不会出现"一半 agent 已换、一半还是旧正文"的启动态。
+func TestApplyPromptUpgradesIsAtomic(t *testing.T) {
+	d := openPromptTestDB(t)
+	a, err := d.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		t.Skip("worker agent 未创建")
+	}
+	if _, err := d.SavePrompt(a.ID, "old body", "old", "system"); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := d.QueryRow(`SELECT current_prompt_id FROM agents WHERE id=$1`, a.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	// 第二条故意指向不存在的 agent（外键失败）→ 整个事务必须回滚
+	_, err = d.ApplyPromptUpgrades([]db.PromptUpgrade{
+		{AgentID: a.ID, OldPID: before, Template: "new body", Note: "gate-free", By: "system"},
+		{AgentID: 1 << 50, OldPID: 0, Template: "boom", Note: "gate-free", By: "system"},
+	})
+	if err == nil {
+		t.Fatal("第二条升级应失败并回滚")
+	}
+	var after int64
+	if err := d.QueryRow(`SELECT current_prompt_id FROM agents WHERE id=$1`, a.ID).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatal("事务失败后 worker 的当前版本必须保持不变")
+	}
+	cur, _ := d.CurrentPrompt(a.ID)
+	if cur != "old body" {
+		t.Fatalf("事务失败后正文应保持旧值，得到 %q", cur)
+	}
+}
 func TestSavePromptIfCurrentRespectsConcurrentSwitch(t *testing.T) {
 	d := openPromptTestDB(t)
 	a, err := d.GetAgentByKey("worker")

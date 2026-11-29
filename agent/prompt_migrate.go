@@ -64,6 +64,12 @@ func EnsureGateFreePrompts(pg *db.DB) error {
 	seeds := BuiltinPromptSeeds()
 	seeds["reporter"] = ReporterDefaultPrompt
 	var failures []string
+	var plan []db.PromptUpgrade
+	type candidate struct {
+		key string
+		a   *db.Agent
+	}
+	var candidates []candidate
 	for key, body := range seeds {
 		if strings.TrimSpace(body) == "" {
 			continue
@@ -102,23 +108,33 @@ func EnsureGateFreePrompts(pg *db.DB) error {
 			log.Printf("[gate] %s 当前提示词由 %q 保存，跳过自动迁移", key, author)
 			continue
 		}
-		ver, ok, err := pg.SavePromptIfCurrent(a.ID, oldPID, body, "拆授权门 v1（gate-free）", "system")
+		candidates = append(candidates, candidate{key: key, a: a})
+		plan = append(plan, db.PromptUpgrade{
+			AgentID:  a.ID,
+			OldPID:   oldPID,
+			Template: body,
+			Note:     "拆授权门 v1（gate-free）",
+			By:       "system",
+		})
+	}
+	if len(plan) > 0 {
+		// 一事务提交全部升级：不会出现"一半 agent 已换、一半还在旧正文"的启动态。
+		applied, err := pg.ApplyPromptUpgrades(plan)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: save: %v", key, err))
-			continue
+			return fmt.Errorf("提示词迁移事务失败（已整体回滚）: %w", err)
 		}
-		if !ok {
-			log.Printf("[gate] %s 当前版本在迁移期间被改动，保留操作员版本", key)
-			continue
+		for _, c := range candidates {
+			ver, ok := applied[c.a.ID]
+			if !ok {
+				log.Printf("[gate] %s 当前版本在迁移期间被改动，保留操作员版本", c.key)
+				continue
+			}
+			_, _ = pg.RecordGateAudit(0, "system", "prompt_migrated", c.key, map[string]any{
+				"new_version": ver,
+				"note":        "gate-free v1",
+			}, "migrate", "authorization gate removed")
+			log.Printf("[gate] %s 提示词已迁移为拆门版本 (v%d)", c.key, ver)
 		}
-		_, _ = pg.RecordGateAudit(0, "system", "prompt_migrated", key, map[string]any{
-			"old_prompt_id": oldPID,
-			"new_version":   ver,
-			"old_len":       len(cur),
-			"new_len":       len(body),
-			"note":          "gate-free v1",
-		}, "migrate", "authorization gate removed")
-		log.Printf("[gate] %s 提示词已迁移为拆门版本 (v%d)", key, ver)
 	}
 	if len(failures) > 0 {
 		// 不写 done 标志：下次启动重试失败的 agent，而不是把它们永久冻在旧正文上。
@@ -139,22 +155,31 @@ FROM agents a LEFT JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$
 	return body, pid, nil
 }
 
+// PromptAuthorIsPlatform reports whether a prompt version author may be replaced by
+// an automatic prompt migration. Only the platform's own saves ("system", or a
+// legacy seed with no author and the built-in note) qualify. Every other author —
+// "ui" from the web editor, "human" from a manual edit, "restore" from a snapshot
+// push, anything else — belongs to the operator and is never overwritten.
+func PromptAuthorIsPlatform(by, note string) bool {
+	by = strings.ToLower(strings.TrimSpace(by))
+	if by == "system" {
+		return true
+	}
+	if by == "" && (note == "" || note == "内置默认") {
+		return true
+	}
+	return false
+}
+
 // promptOperatorOwned reports whether the current prompt version was saved by a
-// human-facing path. Only "system" (and the legacy empty/内置默认 seed) may be
-// auto-migrated; "ui", "human", "restore" and anything else belong to the operator.
+// human-facing path.
 func promptOperatorOwned(pg *db.DB, agentID int64) (bool, string, error) {
-	var by, note string
-	err := pg.QueryRow(`SELECT COALESCE(p.updated_by,''), COALESCE(p.note,'')
-FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&by, &note)
+	by, note, err := pg.PromptAuthor(agentID)
 	if err != nil {
 		return true, "", err // 读不到作者 → 按"人的版本"处理，宁可不迁移
 	}
-	by = strings.ToLower(strings.TrimSpace(by))
-	if by == "system" {
+	if PromptAuthorIsPlatform(by, note) {
 		return false, by, nil
-	}
-	if by == "" && (note == "" || note == "内置默认") {
-		return false, "seed", nil // 老库首次播种，没有作者信息
 	}
 	return true, by, nil
 }

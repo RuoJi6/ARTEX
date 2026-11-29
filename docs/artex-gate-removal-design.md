@@ -1005,3 +1005,21 @@ out-of-scope
 回归：修复后 `db`/`agent`/`server` 在全新库上与未改动 `HEAD` 对跑，失败集合仍与基线完全一致（6 条既有失败），无新增失败；`TestGateAuditAndProgress` 按新计数规则改写后通过。
 
 版本：`0.3.32+phaseB+gatefree.3`（镜像 `artex:local`）。
+
+## 14.7 复审修复记录（v1.2.2，2026-11-30）
+
+第二轮复审提出 4 项 P1 + 3 项 P2，同样逐条核实成立后修复：
+
+| 编号 | 问题 | 修复 | 验证 |
+|---|---|---|---|
+| P1-1 | 旧快照修复在**第二次启动**会把操作员早先关闭的规则写成 `enabled=true`（发布时 `UPDATE ... WHERE builtin=true` 也会刷新那些行的 `updated_at`，触发器让它们落进 ±120s 窗口） | ①规则禁用改为 `... AND enabled`，不再触发已禁用行的时间戳；②快照新增 `capture_order=pre_disable` 可信标记，带标记的快照**永不修复**；③修复完成后自身也打上该标记，防止下次重启重复评估 | `TestSecondStartupDoesNotCorruptSnapshot`（发布 → 第二次启动 → 快照不变）；线上快照已打标记 |
+| P1-2 | 新迁移保护后，服务仍会跑旧的 `reseedGoalsPrompt` 等一次性重刷：它们不看作者，会把 UI 保存的提示词换回默认 | 五个 `reseed*` 统一走 `reseedPromptIfPlatformOwned`：只有平台自己保存的版本才重刷，`ui`/`human`/`restore` 一律跳过；goals 标志改用 `goals_prompt_constraint_step_v2` | `agent.PromptAuthorIsPlatform` + `db.PromptAuthor`；启动日志会打印"由 %q 保存，跳过启动期重刷" |
+| P1-3 | 提示词迁移逐 agent 提交，某个失败时实例会以"新配置 + 部分旧提示词"启动 | 新增 `db.ApplyPromptUpgrades`：所有 agent 的升级在**一个事务**内完成（每条仍带 `current_prompt_id` 乐观锁），任一失败整体回滚 | `TestApplyPromptUpgradesIsAtomic`（第二条故意失败 → 第一条也不生效） |
+| P1-4 | 操作员在 UI 编辑历史 goals 约束时只改 kind/text，保留 `origin=goals` 与 `suppressed`，改完仍不注入 | 新增 `UpdateConstraintByHuman`：人工保存即置 `origin=human, suppressed=false`；UI 更新接口改用它 | `TestHumanEditRevivesLegacyConstraint` |
+| P2-5 | 空转计数用「与上一条意图是否相同」判定，A→B→A 会被算成 3 次 | 新增 `exploration_progress_intent` 表，streak = **该键上不同意图的集合大小**；有进展时同事务清空。并补上设计 §6.3 的"该轮有新 finding / 新资产"判据（以 `exploration_progress.updated_at` 为水位） | `TestProgressStreakIgnoresInterleavedRepeat`、`TestProgressStreakCountsDistinctIntents` |
+| P2-6 | 命中原因 `Reason()` 直接拼规则 pattern/备注，`exact_url` 规则可把查询串/凭据带进审计 | 新增 `db.RedactAuditText`，`Reason()` 与两个资产审计入口的 reason/summary 全部先脱敏（只留 `scheme://host/path`） | 代码路径（`tools.go`、`tools_insert.go`） |
+| P2-7 | A3 用资产全局 `created_at` 归属轮次（跨任务复用的资产会算错/丢窗口），且全历史均值不能当 20 轮验收 | 改用 `task_asset_links.created_at`（关联到本任务的时间）；新增 `:round_limit`（默认 20），只取最早 N 轮并输出 `verdict`；末轮窗口截止到下一轮/当前时间 | 线上实测：20 轮、均值 3.50、零产出 5.0%、`verdict=ok` |
+
+回归：修复后 `db`/`agent`/`server` 在全新库与未改动 `HEAD` 对跑，失败集合仍与基线一致（`server` 的 `TestStdioMCPClientUsesWorkingDirectoryAndCapturesStderr` 为偶发，单跑通过；`TestCoreTaskLifecyclePG`/`TestDeepenFindingCreatesAuditedIntentAndRevivesTask` 在复用的脏库上失败、全新库通过）。
+
+版本：`0.3.32+phaseB+gatefree.4`（镜像 `artex:local`）。

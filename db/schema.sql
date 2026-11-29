@@ -346,6 +346,18 @@ CREATE TABLE IF NOT EXISTS exploration_progress (
 CREATE INDEX IF NOT EXISTS exploration_progress_updated
     ON exploration_progress(task_id, updated_at DESC);
 
+-- exploration_progress_intent 记录「哪些意图在这个结构键上报过无进展」。空转计数按
+-- 不同意图的**集合**大小算，而不是「与上一条意图是否相同」——否则 A→B→A 会被算成 3 次
+-- （实际只有 2 条意图），阈值 3 就提前熔断（审核 P2-5）。有进展时与 exploration_progress
+-- 同事务清空。
+CREATE TABLE IF NOT EXISTS exploration_progress_intent (
+    task_id      BIGINT NOT NULL,
+    progress_key TEXT NOT NULL,
+    intent_id    BIGINT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, progress_key, intent_id)
+);
+
 CREATE TABLE IF NOT EXISTS activity (
     id                 BIGSERIAL PRIMARY KEY,
     exploration_id     BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,

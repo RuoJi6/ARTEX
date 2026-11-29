@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 )
@@ -86,6 +87,13 @@ func (s *ExplorationStore) TrackFactProgress(taskID, intentID, factID int64, pay
 	detail := factText(payload)
 	verdict, _ := payload["verdict"].(string)
 	key := ProgressKey(ctx.assetID, ctx.entryPoint, ctx.vulnClass)
+	// 设计 §6.3 的"该轮没有新资产/锚点/finding"：只要这条 key 上次计数之后，本探索
+	// 出过新 finding 或本任务新挂了资产，就说明方向仍有进展，不能计入空转（审核 P2-5）。
+	if s.progressSinceLastCount(taskID, key) {
+		_ = s.db.ResetExplorationProgress(taskID, key)
+		s.clearNoProgress(key)
+		return false
+	}
 	if !NoProgressCounts(ctx.origin, verdict, detail) {
 		// Real progress (or an operator step / inconclusive verdict): clear the streak
 		// AND the marker already written onto intents, so the planner stops seeing
@@ -154,6 +162,27 @@ WHERE exploration_id=$1 AND kind='intent' AND payload->>'no_progress'='true'`, s
 SET payload = jsonb_set(payload, '{no_progress}', 'false'::jsonb, true)
 WHERE id=$1`, h.id)
 	}
+}
+
+// progressSinceLastCount reports whether this exploration produced a new finding or
+// the task gained a new asset after the last no-progress count for this key. Those
+// are the "real output" signals from design §6.3; their presence means the direction
+// advanced even if the fact text says "still empty".
+func (s *ExplorationStore) progressSinceLastCount(taskID int64, key string) bool {
+	var watermark sql.NullTime
+	if err := s.db.QueryRow(`SELECT updated_at FROM exploration_progress
+WHERE task_id=$1 AND progress_key=$2`, taskID, key).Scan(&watermark); err != nil || !watermark.Valid {
+		return false
+	}
+	var found bool
+	_ = s.db.QueryRow(`SELECT EXISTS(
+        SELECT 1 FROM exploration_nodes n
+         WHERE n.exploration_id=$1 AND n.kind='finding' AND n.created_at > $2
+        UNION ALL
+        SELECT 1 FROM task_asset_links l
+         WHERE l.task_id=$3 AND l.created_at > $2
+    )`, s.expID, watermark.Time, taskID).Scan(&found)
+	return found
 }
 
 // factText is the semantic content of a fact used for no-progress detection.

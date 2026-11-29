@@ -92,28 +92,43 @@ type ProgressUpdate struct {
 
 // UpdateExplorationProgress advances the no-progress streak for a structural key.
 //
-// The streak counts **distinct intents** that came back empty on the same surface,
-// not every fact: one intent writing several "still empty" facts in a single round
-// must not trip the breaker on its own (审核 P2-5). A repeat from the same intent
-// keeps the streak as it is; a new intent on the same key advances it.
+// The streak is the number of DISTINCT intents that came back empty on the same
+// surface, tracked in exploration_progress_intent. Counting a set (not "the last
+// intent differs") matters: with intents A → B → A the previous implementation
+// counted three no-progress reports from two intents and tripped the breaker early
+// (审核 P2-5). Repeated reports from the same intent never advance it.
 func (d *DB) UpdateExplorationProgress(taskID int64, key, detailSig string, intentID int64, tripAt int) (ProgressUpdate, error) {
 	if tripAt < 1 {
 		tripAt = 3
 	}
-	var streak int
-	err := d.QueryRow(`
-		INSERT INTO exploration_progress(task_id,progress_key,no_progress_streak,last_intent_id,last_detail_sig)
-		VALUES ($1,$2,1,NULLIF($4,0),$3)
-		ON CONFLICT (task_id,progress_key) DO UPDATE SET
-		  no_progress_streak = CASE
-		    WHEN exploration_progress.last_intent_id IS DISTINCT FROM NULLIF($4,0)
-		      THEN exploration_progress.no_progress_streak+1
-		    ELSE exploration_progress.no_progress_streak END,
-		  last_intent_id = COALESCE(NULLIF($4,0), exploration_progress.last_intent_id),
-		  last_detail_sig = $3,
-		  updated_at = now()
-		RETURNING no_progress_streak`, taskID, key, detailSig, intentID).Scan(&streak)
+	tx, err := d.Begin()
 	if err != nil {
+		return ProgressUpdate{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck // commit makes this a no-op
+
+	if intentID > 0 {
+		if _, err := tx.Exec(`INSERT INTO exploration_progress_intent(task_id,progress_key,intent_id)
+VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, taskID, key, intentID); err != nil {
+			return ProgressUpdate{}, err
+		}
+	}
+	var streak int
+	if err := tx.QueryRow(`SELECT count(*) FROM exploration_progress_intent
+WHERE task_id=$1 AND progress_key=$2`, taskID, key).Scan(&streak); err != nil {
+		return ProgressUpdate{}, err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO exploration_progress(task_id,progress_key,no_progress_streak,last_intent_id,last_detail_sig)
+		VALUES ($1,$2,$3,NULLIF($4,0),$5)
+		ON CONFLICT (task_id,progress_key) DO UPDATE SET
+		  no_progress_streak = EXCLUDED.no_progress_streak,
+		  last_intent_id = COALESCE(EXCLUDED.last_intent_id, exploration_progress.last_intent_id),
+		  last_detail_sig = EXCLUDED.last_detail_sig,
+		  updated_at = now()`, taskID, key, streak, intentID, detailSig); err != nil {
+		return ProgressUpdate{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return ProgressUpdate{}, err
 	}
 	return ProgressUpdate{Streak: streak, Trip: streak >= tripAt}, nil
@@ -121,6 +136,9 @@ func (d *DB) UpdateExplorationProgress(taskID int64, key, detailSig string, inte
 
 // ResetExplorationProgress clears a structural streak after real progress.
 func (d *DB) ResetExplorationProgress(taskID int64, key string) error {
+	if _, err := d.Exec(`DELETE FROM exploration_progress_intent WHERE task_id=$1 AND progress_key=$2`, taskID, key); err != nil {
+		return err
+	}
 	_, err := d.Exec(`DELETE FROM exploration_progress WHERE task_id=$1 AND progress_key=$2`, taskID, key)
 	return err
 }

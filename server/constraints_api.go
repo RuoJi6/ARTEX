@@ -120,7 +120,9 @@ func (s *Server) editConstraint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "kind 必须是 allow 或 deny")
 		return
 	}
-	if err := t.Store.UpdateConstraint(cid, kind, text); err != nil {
+	// 人工在 UI 保存 = 操作员确认这条约束：同时把它标成 human 并解除抑制，
+	// 否则历史 goals 约束改完仍然进不了 planner/worker 的提示词（审核 P1-4）。
+	if err := t.Store.UpdateConstraintByHuman(cid, kind, text); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

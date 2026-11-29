@@ -72,6 +72,27 @@ WHERE id=$3 AND exploration_id=$4`, kind, text, id, s.expID)
 	return nil
 }
 
+// UpdateConstraintByHuman rewrites kind + text AND marks the row as operator-owned
+// (origin=human, suppressed=false). A constraint the operator confirms or edits in
+// the UI must become effective again even if it was auto-extracted earlier and is
+// therefore suppressed / non-human: otherwise the edit "saves" but planner and
+// worker never see it (审核 P1-4).
+func (s *ExplorationStore) UpdateConstraintByHuman(id int64, kind, text string) error {
+	if kind != "allow" && kind != "deny" {
+		return fmt.Errorf("kind 必须是 allow 或 deny")
+	}
+	res, err := s.db.Exec(`
+UPDATE task_constraints SET kind=$1, text=$2, origin='human', suppressed=false, updated_at=now()
+WHERE id=$3 AND exploration_id=$4`, kind, text, id, s.expID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("约束不存在")
+	}
+	return nil
+}
+
 // SetConstraintSuppressed changes whether a constraint participates in prompt
 // injection while retaining the original row for audit and rollback.
 func (s *ExplorationStore) SetConstraintSuppressed(id int64, suppressed bool) error {

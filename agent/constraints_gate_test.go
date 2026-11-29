@@ -139,3 +139,40 @@ func TestGoalsRegisteredConstraintIsInjected(t *testing.T) {
 		t.Fatalf("任务描述里的禁止项未注入 planner/worker 提示词: %q", block)
 	}
 }
+
+// 审核 P1-4 后半段：历史 goals 约束（origin=goals 且已 suppressed）在 UI 里被人工
+// 编辑确认后必须重新生效——否则操作员改完"保存成功"，planner/worker 仍然看不到。
+func TestHumanEditRevivesLegacyConstraint(t *testing.T) {
+	d, expID := openTestExploration(t, "P1-4-edit")
+	gate.SetStore(gateSettings(map[string]string{gate.SettingConstraintOrigins: `["human"]`}))
+	t.Cleanup(func() { gate.SetStore(nil); gate.Invalidate() })
+	ts := d.Exploration(expID)
+
+	// 模拟历史数据：goals 抽的授权类约束，发布时被抑制
+	id, err := ts.AddConstraint("deny", "不要碰 order.example.com 的写接口", "goals")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.SetConstraintSuppressed(id, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := constraintBlock(ts); got != "" {
+		t.Fatalf("历史 goals 约束不应注入，得到 %q", got)
+	}
+
+	// 操作员在 UI 里编辑并保存
+	if err := ts.UpdateConstraintByHuman(id, "deny", "不要碰 order.example.com 的写接口（含批量导入）"); err != nil {
+		t.Fatal(err)
+	}
+	var origin string
+	var suppressed bool
+	if err := d.QueryRow(`SELECT COALESCE(origin,''), suppressed FROM task_constraints WHERE id=$1`, id).Scan(&origin, &suppressed); err != nil {
+		t.Fatal(err)
+	}
+	if origin != "human" || suppressed {
+		t.Fatalf("人工编辑后应变成 human 且解除抑制，得到 origin=%q suppressed=%v", origin, suppressed)
+	}
+	if got := constraintBlock(ts); !strings.Contains(got, "含批量导入") {
+		t.Fatalf("人工编辑后的约束未注入: %q", got)
+	}
+}

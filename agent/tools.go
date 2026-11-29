@@ -151,15 +151,15 @@ func (t *ToolSet) recordAssetGateRelease(hits []db.AssetInterceptHit, summary st
 			label = h.Asset.InterceptAuditLabel() // 审计用脱敏标签
 			ids = append(ids, assetID)
 		}
-		rules = append(rules, map[string]any{"asset_id": assetID, "asset": label, "reason": h.Reason})
-		reasons = append(reasons, h.Reason)
+		rules = append(rules, map[string]any{"asset_id": assetID, "asset": label, "reason": db.RedactAuditText(h.Reason)})
+		reasons = append(reasons, db.RedactAuditText(h.Reason))
 	}
 	if t.ts != nil {
 		t.ts.RecordGateDecision("planner", "asset_intercept_release", itoaIDs(ids), map[string]any{
 			"hits":    rules,
-			"summary": summary,
+			"summary": db.RedactAuditText(summary),
 			"strict":  false,
-		}, "allow", strings.Join(reasons, "; ")+" (task_gate_strict=false)")
+		}, "allow", db.RedactAuditText(strings.Join(reasons, "; "))+" (task_gate_strict=false)")
 	}
 	t.addGateNote("资产命中拦截规则（已放行）：%d 条", len(hits))
 }
