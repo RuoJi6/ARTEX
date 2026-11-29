@@ -192,7 +192,7 @@ func TestSurfaceTechMatrixParsing(t *testing.T) {
 		// 一条 fact 里多行 tech:（一个响应同时暴露 runtime 与 web server）
 		{ID: 4, Payload: json.RawMessage("{\"summary\":\"tech: php 8.3.12 (X-Powered-By)\\ntech: tomcat 9.0.31 (Server)\"}")},
 	}
-	rows, hitAssets := surfaceTechMatrix(nil, facts)
+	rows, hitAssets := surfaceTechMatrix(nil, facts, nil)
 	if len(hitAssets) != 0 {
 		t.Fatalf("B3 未落地时不该有版本命中资产: %v", hitAssets)
 	}
@@ -411,4 +411,34 @@ func renderedOverviewKeys(t *testing.T, text string) map[string]any {
 		t.Fatalf("渲染结果不是合法 JSON: %v; text=%s", err, text)
 	}
 	return m
+}
+
+// TestSurfaceTechMatrixLooseFallback 覆盖"没按 tech: 契约写"时的兜底：
+// 版本只出现在意图 summary 或 fact detail 里，也必须能进矩阵。
+// 验收实测就是这种情形——worker 写了 PHP 8.3.12 却没落 tech: 事实，矩阵因此为空。
+func TestSurfaceTechMatrixLooseFallback(t *testing.T) {
+	facts := []*db.Node{
+		{ID: 1, Payload: json.RawMessage(`{"summary":"/api/export.php 未授权导出成立","detail":"响应头 X-Powered-By: PHP/8.3.12，Server: Apache/2.4.62"}`)},
+		// 反例：正文里的普通数字不能被当成版本
+		{ID: 2, Payload: json.RawMessage(`{"summary":"第 3 页共 2 条记录，无版本线索"}`)},
+	}
+	intents := []*db.Node{
+		{ID: 3, Payload: json.RawMessage(`{"summary":"经 /phpinfo.php 与响应头确认 PHP 8.3.12，核查 session.serialize_handler"}`)},
+	}
+	rows, _ := surfaceTechMatrix(nil, facts, intents)
+	byKey := map[string]TechRow{}
+	for _, r := range rows {
+		byKey[r.Product+"@"+r.Version] = r
+	}
+	for _, want := range []string{"php@8.3.12", "apache@2.4.62"} {
+		if _, ok := byKey[want]; !ok {
+			t.Fatalf("兜底缺 %s: %+v", want, rows)
+		}
+	}
+	if len(byKey) != 2 {
+		t.Fatalf("兜底不应多抓（防误判），实际 %d 行: %+v", len(byKey), rows)
+	}
+	if byKey["php@8.3.12"].Layer != "runtime" {
+		t.Fatalf("php 的 layer 应为 runtime, got %q", byKey["php@8.3.12"].Layer)
+	}
 }

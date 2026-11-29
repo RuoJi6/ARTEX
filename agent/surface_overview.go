@@ -271,6 +271,19 @@ func liveSurfaceCells(intents []*db.Node) map[int64]bool {
 // 逐行锚定（^ + m）是为了不把正文里恰好的 "tech: ..." 误当契约。
 var surfaceTechSummaryRe = regexp.MustCompile(`(?mi)^\s*tech:\s*(\S.*?)\s+([0-9][0-9A-Za-z._+\-]*)\s*\(([^)]*)\)`)
 
+// surfaceTechLooseRe 是"没按契约写"时的兜底：只认一批**固定产品名**紧跟版本号，
+// 例如 "PHP 8.3.12"、"Apache/2.4.62"、"nginx 1.18.0"。
+//
+// 为什么需要它：验收实测里 worker 把版本写进了意图 summary（"经 /phpinfo.php 确认
+// PHP 8.3.12"），却没落成 `tech:` 契约事实 —— 于是 tech_matrix 是空的，版本路实际
+// 靠模型自觉在跑。这里用闭集产品名把版本捞出来，不依赖模型遵守格式。
+//
+// 闭集（而不是任意 "词 + 数字"）是为了避免把正文里的 "第 3 页 / 2 条记录" 当成版本。
+var surfaceTechLooseRe = regexp.MustCompile(`(?i)\b(php|apache httpd|apache|httpd|nginx|openresty|mysql|mariadb|postgres|postgresql|redis|mongodb|tomcat|jetty|node\.?js|express|thinkphp|laravel|spring|struts|shiro|fastjson|log4j2?|nacos|phpmyadmin|wordpress|drupal|jenkins|gitlab|iis)\b[ \t]*[/v]?[ \t]?([0-9]+\.[0-9]+(?:\.[0-9]+)*)`)
+
+// surfaceTechLooseEvidence 是兜底命中时的证据说明：注明来源是文本推断，不是响应头直读。
+const surfaceTechLooseEvidence = "文本推断"
+
 // surfaceTechMatch 是从一条 fact summary 里抽到的一个版本事实。
 type surfaceTechMatch struct {
 	product  string
@@ -338,35 +351,80 @@ var surfaceCandidatesFn = func(product, version string) int {
 // surfaceTechMatrix 从本任务的 fact summary 里抽出产品/版本，按 (product,version)
 // 聚合成矩阵行；同时返回「哪些资产上有版本命中候选」——这是 EV 里 P=0.7 的依据。
 // 资产归属走 fact 的锚边（exploration_anchors），与概览其它部分的血缘口径一致。
-func surfaceTechMatrix(ts *db.ExplorationStore, factNodes []*db.Node) ([]TechRow, map[int64]bool) {
+func surfaceTechMatrix(ts *db.ExplorationStore, factNodes, intentNodes []*db.Node) ([]TechRow, map[int64]bool) {
 	matches := map[int64][]surfaceTechMatch{}
+	seen := map[int64]map[string]bool{}
 	var nodeIDs []int64
+
+	add := func(id int64, product, version, evidence string) {
+		product = strings.ToLower(strings.TrimSpace(product))
+		version = strings.TrimSpace(version)
+		if product == "" || version == "" {
+			return
+		}
+		if seen[id] == nil {
+			seen[id] = map[string]bool{}
+		}
+		key := product + "@" + version
+		if seen[id][key] {
+			return
+		}
+		seen[id][key] = true
+		if len(matches[id]) == 0 {
+			nodeIDs = append(nodeIDs, id)
+		}
+		matches[id] = append(matches[id], surfaceTechMatch{
+			product:  product,
+			version:  version,
+			evidence: evidence,
+		})
+	}
+
+	// scan 在一条文本上抽版本：strict=true 先走 `tech:` 契约（证据取括号内容），
+	// 再走闭集兜底（证据标"文本推断"）。两者都跑，因为同一条文本可能既有契约行、
+	// 又在正文里提到别的产品。
+	scan := func(id int64, text string) {
+		if text == "" {
+			return
+		}
+		for _, m := range surfaceTechSummaryRe.FindAllStringSubmatch(text, -1) {
+			add(id, m[1], m[2], strings.TrimSpace(m[3]))
+		}
+		for _, m := range surfaceTechLooseRe.FindAllStringSubmatch(text, -1) {
+			add(id, m[1], m[2], surfaceTechLooseEvidence)
+		}
+	}
+
+	textOf := func(n *db.Node, keys ...string) []string {
+		out := make([]string, 0, len(keys))
+		var p map[string]any
+		if json.Unmarshal(n.Payload, &p) != nil {
+			return out
+		}
+		for _, k := range keys {
+			if v, ok := p[k].(string); ok && v != "" {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+
+	// fact：summary 与 detail 都扫（证据常写在 detail 里）
 	for _, n := range factNodes {
 		if n == nil || len(n.Payload) == 0 {
 			continue
 		}
-		var p map[string]any
-		if json.Unmarshal(n.Payload, &p) != nil {
+		for _, text := range textOf(n, "summary", "detail") {
+			scan(n.ID, text)
+		}
+	}
+	// intent：planner 派单时就会把版本写进 summary，这是最早可用的信号
+	for _, n := range intentNodes {
+		if n == nil || len(n.Payload) == 0 {
 			continue
 		}
-		summary, _ := p["summary"].(string)
-		if summary == "" {
-			continue
-		}
-		for _, m := range surfaceTechSummaryRe.FindAllStringSubmatch(summary, -1) {
-			product := strings.ToLower(strings.TrimSpace(m[1]))
-			version := strings.TrimSpace(m[2])
-			if product == "" || version == "" {
-				continue
-			}
-			matches[n.ID] = append(matches[n.ID], surfaceTechMatch{
-				product:  product,
-				version:  version,
-				evidence: strings.TrimSpace(m[3]),
-			})
-		}
-		if len(matches[n.ID]) > 0 {
-			nodeIDs = append(nodeIDs, n.ID)
+		for _, text := range textOf(n, "summary") {
+			scan(n.ID, text)
 		}
 	}
 	rows := []TechRow{}

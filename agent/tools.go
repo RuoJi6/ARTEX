@@ -625,7 +625,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// planner 由此从"想方向"变成"领格子"。
 	// 两者都每轮进 prompt，所以都自带硬上限（见 surface_overview.go 的 const 块）。
 	if t.ts != nil {
-		techRows, versionHitAssets := surfaceTechMatrix(t.ts, factNodes)
+		techRows, versionHitAssets := surfaceTechMatrix(t.ts, factNodes, all)
 		out["tech_matrix"] = techRows
 		// liveCells：哪些格子正被活着的意图打着（决定 testing 算是"在验"还是"被晾住"）。
 		out["surface"] = surfaceOverview(t.ts, versionHitAssets, liveSurfaceCells(all))
