@@ -286,6 +286,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[gate] 提示词迁移未完成（下次启动重试）: %v", err)
 		}
 		gate.Invalidate() // 迁移刚写过 settings，立即丢弃旧缓存
+		s.checkPromptDrift(m.pg) // DB 正文与代码默认不一致时 WARN：覆盖前先快照
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)

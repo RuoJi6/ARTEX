@@ -539,12 +539,15 @@ func (s *Server) pgSavePrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, bad)
 		return
 	}
+	// 覆盖前先自动快照当前正文：DB 里的定制版本（含 FAST 语义）可能只存在于库里。
+	snapshot := s.snapshotPromptBody(pg, a)
+	oldVer, _ := currentPromptVersion(pg, a.ID)
 	ver, err := pg.SavePrompt(a.ID, body.Template, body.Note, "ui")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"version": ver})
+	writeJSON(w, 200, map[string]any{"version": ver, "old_version": oldVer, "snapshot": snapshot})
 }
 
 // pgResetPrompt restores an agent's prompt body to the in-code built-in default
@@ -559,12 +562,24 @@ func (s *Server) pgResetPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "该 agent 无内置默认提示词，无法恢复")
 		return
 	}
+	// 「恢复默认」是最容易擦掉 DB 定制版本的操作：覆盖前先自动快照，并在响应里带上
+	// 旧/新版本号，便于"改完对比版本号"。
+	snapshot := s.snapshotPromptBody(pg, a)
+	oldVer, _ := currentPromptVersion(pg, a.ID)
 	ver, err := pg.ResetPromptToDefault(a.ID, tmpl)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"version": ver})
+	writeJSON(w, 200, map[string]any{"version": ver, "old_version": oldVer, "snapshot": snapshot})
+}
+
+// currentPromptVersion returns the agent's active prompt version number (0 = none).
+func currentPromptVersion(pg *db.DB, agentID int64) (int, error) {
+	var ver int
+	err := pg.QueryRow(`SELECT COALESCE(p.version,0) FROM agents a
+LEFT JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.id=$1`, agentID).Scan(&ver)
+	return ver, err
 }
 
 // pgSaveWrapup stores an agent's wrap-up (settlement) prompt — the text injected on

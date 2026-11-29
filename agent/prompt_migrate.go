@@ -23,6 +23,10 @@ var gatePromptPhrases = []string{
 	"范围确认",
 	"抽取操作约束",
 	"共享不代表扩大测试授权",
+	// 角色定位里的"授权渗透测试平台/系统"（文档 §5.3 要求去掉的角色级授权话术）。
+	// 只用来识别"这条 DB 正文还是旧稿"，正文已等于新默认时前面的相等判断会先跳过。
+	"授权渗透测试平台",
+	"授权渗透测试系统",
 }
 
 // gatePromptMigratedFlag guards the one-shot prompt upgrade.

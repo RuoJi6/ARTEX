@@ -1023,3 +1023,21 @@ out-of-scope
 回归：修复后 `db`/`agent`/`server` 在全新库与未改动 `HEAD` 对跑，失败集合仍与基线一致（`server` 的 `TestStdioMCPClientUsesWorkingDirectoryAndCapturesStderr` 为偶发，单跑通过；`TestCoreTaskLifecyclePG`/`TestDeepenFindingCreatesAuditedIntentAndRevivesTask` 在复用的脏库上失败、全新库通过）。
 
 版本：`0.3.32+phaseB+gatefree.4`（镜像 `artex:local`）。
+
+## 14.8 运维纪律（2026-11-30 约定）
+
+### 提交
+- **禁止 `git add -A` / `git add .`**：工作区里同时有多个工作流（拆门、FAST 快车道、技能与离线库），
+  整目录暂存会把别人的改动卷进无关提交（`52d8a1f` 就卷进了 4 个 skill、4 个工具与 `internal/vulndb`）。
+- 一律**显式列路径**，或 `git commit -F <msg> -- <paths...>`（pathspec 提交，绕过索引）。
+- 提交前用 `git diff --cached --name-only` 复核清单；不提交临时文件（`.git_commit_msg*.txt` 等）。
+
+### 提示词同步（FAST 语义写进代码默认值之前）
+- DB 里的 planner v3 / worker v6 是**当前唯一权威正文**；`plannerDefaultTmpl` / `workerDefaultTmpl`
+  尚未包含 FAST 语义。
+- 在把 FAST 语义写进代码默认值之前，**不要**对 planner / worker 点「恢复默认」，否则 DB 正文会被冲回旧文本。
+- 真要改：先 `.\tools\prompts_snapshot.ps1`（或依赖下面的自动快照）→ 改 → `SELECT version` 对比前后版本号。
+- 已内置的护栏：
+  - `POST /api/agents/{key}/prompt` 与 `POST /api/agents/{key}/prompt/reset` 在写入前**自动快照**当前正文到
+    `data/prompts/snapshots/<时间>-<agent>-v<旧版本>-auto.txt`，响应里返回 `old_version`/`version`/`snapshot`；
+  - 启动时 `checkPromptDrift` 对「DB 正文 ≠ 代码默认」的 agent 打 WARN，提示覆盖前先快照。
