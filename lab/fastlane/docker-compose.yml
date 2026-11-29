@@ -1,0 +1,32 @@
+﻿services:
+  web:
+    # 故意选 PHP 8.3.12：低于 vulndb 里 phpAfterShell 的修复线 8.3.37，
+    # worker 应能识别版本并走 lookup_vuln，而不是无脑 fuzz。
+    image: php:8.3.12-apache
+    container_name: fastlane-web
+    ports:
+      - "18081:80"
+    volumes:
+      - ./web:/var/www/html:ro
+    environment:
+      # 保留 X-Powered-By，版本探针才拿得到
+      PHP_INI_expose_php: "1"
+    depends_on:
+      - db
+
+  db:
+    image: mysql:8.0
+    container_name: fastlane-db
+    ports:
+      - "13307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass_fixture
+      MYSQL_DATABASE: rental
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: rental_pass_fixture
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - fastlane-dbdata:/var/lib/mysql
+
+volumes:
+  fastlane-dbdata:

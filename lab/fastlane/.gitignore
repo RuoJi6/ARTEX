@@ -1,0 +1,3 @@
+# 靶场运行时产物（由 setup.ps1 生成，不入库）
+web/.env
+web/backup/
