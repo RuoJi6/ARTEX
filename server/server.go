@@ -3987,6 +3987,9 @@ func (s *Server) settingsPayload() map[string]any {
 		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
 		"constraints_inject_planner": s.constraintInjectPlanner(),
 		"constraints_inject_worker":  s.constraintInjectWorker(),
+		// 提示词模式:aggressive(默认,当前行为) | moderate(授权背书+用词纪律版本)。
+		// 切换会以「提示词版本」的方式落地,只影响之后渲染的 system prompt。
+		"prompt_mode": s.promptMode(),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
 		"noa_compaction": s.m.NoaCompactionEnabled(),
@@ -4081,6 +4084,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 操作约束注入范围开关(默认都开);即时生效(planner/worker 每轮读),无需重建 agent。
 		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
 		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
+		// 提示词模式开关:aggressive(默认) | moderate。切换立即以提示词新版本落地,
+		// planner 下一轮、worker 下一次启动即生效;不改动 floor/拦截/约束等其他设置。
+		PromptMode *string `json:"prompt_mode"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
@@ -4113,6 +4119,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ConstraintsInjectWorker != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	// 提示词模式切换:以提示词新版本落地(单事务),不重建 agent、不动其他设置。
+	// 失败时整体回滚且模式保持原值,避免出现"模式已切但提示词还是旧的"半拆状态。
+	if req.PromptMode != nil {
+		if _, err := s.applyPromptMode(*req.PromptMode); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}

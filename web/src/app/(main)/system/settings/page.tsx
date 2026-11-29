@@ -48,6 +48,7 @@ export default function SystemSettingsPage() {
   const [browserScreenshot, setBrowserScreenshot] = React.useState(true);
   const [browserScreenshotTimestamp, setBrowserScreenshotTimestamp] = React.useState(true);
   const [opsecEnabled, setOpsecEnabled] = React.useState(false);
+  const [promptMode, setPromptMode] = React.useState<"aggressive" | "moderate">("aggressive");
   const [settingQuery, setSettingQuery] = React.useState("");
   const [activeCategory, setActiveCategory] = React.useState("system");
   const [agentTrafficBinding, setAgentTrafficBinding] = React.useState(true);
@@ -130,6 +131,7 @@ export default function SystemSettingsPage() {
     setBrowserScreenshot(s.browser_screenshot_enabled !== false);
     setBrowserScreenshotTimestamp(s.browser_screenshot_timestamp_enabled !== false);
     setOpsecEnabled(!!s.opsec_enabled);
+    setPromptMode(s.prompt_mode === "moderate" ? "moderate" : "aggressive");
     setAgentTrafficBinding(s.agent_traffic_binding !== false);
     setWebSearch(!!s.web_search_enabled);
     setBackend(s.web_search_backend || "ddgs");
@@ -322,6 +324,26 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => {
         setOpsecEnabled(!v);
+        toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  // 提示词模式：以「提示词版本」落地，后端单事务切换；切换失败会回滚并保持原模式。
+  const togglePromptMode = (moderate: boolean) => {
+    const next = moderate ? "moderate" : "aggressive";
+    setPromptMode(next);
+    setSaving(true);
+    api
+      .setSettings({ prompt_mode: next })
+      .then((s) => {
+        apply(s);
+        toast.success(
+          moderate ? t("settings.promptModeModerateOn") : t("settings.promptModeAggressiveOn"),
+        );
+      })
+      .catch((e) => {
+        setPromptMode(moderate ? "aggressive" : "moderate");
         toast.error(t("settings.saveFailed", { message: localizedError(e, t) }));
       })
       .finally(() => setSaving(false));
@@ -882,6 +904,20 @@ export default function SystemSettingsPage() {
                     checked={opsecEnabled}
                     disabled={!loaded || saving}
                     onCheckedChange={toggleOpsec}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+                  <div className="min-w-0">
+                    <Label htmlFor="prompt-mode" className="text-sm font-medium">
+                      {t("settings.promptMode")}
+                    </Label>
+                    <p className="text-muted-foreground mt-1 text-xs">{t("settings.promptModeHelp")}</p>
+                  </div>
+                  <Switch
+                    id="prompt-mode"
+                    checked={promptMode === "moderate"}
+                    disabled={!loaded || saving}
+                    onCheckedChange={togglePromptMode}
                   />
                 </div>
               </CardContent>

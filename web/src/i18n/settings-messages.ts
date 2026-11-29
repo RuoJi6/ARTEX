@@ -220,6 +220,13 @@ export const settingsMessages = {
     "要求执行型 Agent 复用流量和浏览器特征、控制请求噪声，并遵守平台代理与授权范围。",
     "Require execution Agents to reuse traffic and browser characteristics, reduce request noise, and respect platform proxy settings and authorized scope.",
   ],
+  "settings.promptMode": ["提示词模式", "Prompt mode"],
+  "settings.promptModeHelp": [
+    "激进版为现行提示词（直白表述）；温和版在其上叠加委托授权摘要与用词纪律，用于上游模型审核较严的通道。切换只改提示词版本，不改动拦截规则与执行层。",
+    "Aggressive is the current prompt set. Moderate prepends a client engagement summary and terminology discipline for channels with stricter upstream moderation. Switching only changes prompt versions; intercept rules and the execution floor are untouched.",
+  ],
+  "settings.promptModeModerateOn": ["已切换到温和版提示词", "Moderate prompt set enabled"],
+  "settings.promptModeAggressiveOn": ["已切换到激进版提示词", "Aggressive prompt set enabled"],
   "settings.globalProxy": ["全局代理", "Global proxy"],
   "settings.globalProxyHelp": [
     "设置 Agent 目标流量的统一出口。留空时直连；网络搜索和 LLM 代理不受影响。",

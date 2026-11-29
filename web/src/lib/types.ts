@@ -994,6 +994,11 @@ export interface Settings {
   browser_screenshot_timestamp_enabled?: boolean;
   /** 是否向 Agent 注入统一 OPSEC 准则。默认关闭。 */
   opsec_enabled?: boolean;
+  /**
+   * 提示词模式。aggressive=现行拆门版（默认）；moderate=授权背书 + 用词纪律版本。
+   * 切换以提示词新版本落地，planner 下一轮 / worker 下一次启动生效。
+   */
+  prompt_mode?: "aggressive" | "moderate";
   credential_agent_enabled: boolean;
   credential_traffic_binding: boolean;
   task_intelligence_enabled: boolean; // 默认开启；关闭不注入情报工具或提示
