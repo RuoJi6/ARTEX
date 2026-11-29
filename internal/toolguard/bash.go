@@ -32,8 +32,23 @@ func NewBash() actool.CoreTool {
 		Schema:      schema,
 		ReadOnly:    base.IsReadOnly,
 		Concurrent:  base.IsConcurrencySafe,
-		Permissions: base.CheckPermissions,
-		Run:         runGuardedBash,
+		Permissions: func(ctx context.Context, input json.RawMessage, pc permission.Context) permission.Decision {
+			var in struct {
+				Command string `json:"command"`
+			}
+			if json.Unmarshal(input, &in) == nil {
+				if hit := CheckCommandFloor(in.Command); hit != nil {
+					RecordFloorBlock(ctx, "bash.permission", hit)
+					return permission.Decision{Behavior: permission.Deny, Message: hit.Message}
+				}
+			}
+			decision := base.CheckPermissions(ctx, input, pc)
+			if decision.Behavior == permission.Deny {
+				RecordFloorBlock(ctx, "bash.permission", &FloorHit{Command: in.Command, Pattern: "sdk.floor", Message: decision.Message})
+			}
+			return decision
+		},
+		Run: runGuardedBash,
 	})
 }
 
@@ -52,7 +67,12 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 
 	// Custom command tools can invoke this handler directly, outside norma's
 	// permission pipeline. Always enforce the same catastrophic-command floor.
+	if hit := CheckCommandFloor(in.Command); hit != nil {
+		RecordFloorBlock(ctx, "bash.execute", hit)
+		return actool.Errorf(hit.Message), nil
+	}
 	if dec := actool.NewBash().CheckPermissions(ctx, input, permission.Context{}); dec.Behavior == permission.Deny {
+		RecordFloorBlock(ctx, "bash.execute", &FloorHit{Command: in.Command, Pattern: "sdk.floor", Message: dec.Message})
 		return actool.Errorf(dec.Message), nil
 	}
 	cfg := FromEnv()
@@ -73,7 +93,7 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 		}
 	}
 
-	res := Run(cctx, cfg, cmd)
+	res := RunChecked(cctx, cfg, cmd)
 	out := actool.Capture(tc, res.Output)
 	if res.OutputTruncated {
 		out += outputLimitNote

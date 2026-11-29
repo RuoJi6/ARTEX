@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -16,11 +18,30 @@ func testDB(t *testing.T) *db.DB {
 	if err != nil {
 		t.Skipf("no database config (%v)", err)
 	}
+	refuseLiveDB(t, dsn)
 	d, err := db.Open(dsn)
 	if err != nil {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 	return d
+}
+
+// refuseLiveDB 拦住"测试打到线上库"：ARTEX_PG_DSN 指向线上库 artex 时直接终止该用例。
+// 测试会往库里写 exploration/资产/节点，连线上等于往生产涂鸦（2026-11-29 真发生过一次）。
+// 要跑在其它库上请改 DSN；确有需要时可用 ARTEX_ALLOW_NON_TEST_DB=1 显式放行。
+func refuseLiveDB(t *testing.T, dsn string) {
+	t.Helper()
+	if os.Getenv("ARTEX_ALLOW_NON_TEST_DB") != "" {
+		return
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return // 解析不了就不拦，交给 Open 报真错
+	}
+	if strings.TrimPrefix(u.Path, "/") == "artex" {
+		t.Fatalf("拒绝在线上库 artex 上跑测试：请把 ARTEX_PG_DSN 指向 artex_test" +
+			"（postgres://…@artex-postgres-1:5432/artex_test?sslmode=disable）")
+	}
 }
 
 // callInsertAssets calls the insert_assets tool with the given payload.

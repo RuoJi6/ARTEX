@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at   TIMESTAMPTZ,
-    CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest')),
+    CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest','surface')),
     CONSTRAINT ck_node_state CHECK (
         (kind='begin'   AND state IN ('open')) OR
         (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR
@@ -189,7 +189,8 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
         (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
         (kind='finding' AND state IN ('confirmed','dismissed')) OR
         (kind='hint'    AND state IN ('active','consumed')) OR
-        (kind='digest'  AND state IN ('active','superseded'))
+        (kind='digest'  AND state IN ('active','superseded')) OR
+        (kind='surface' AND state IN ('untested','testing','negative','suspected','exploited','blocked'))
     )
 );
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
@@ -200,22 +201,23 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
 -- a node most recently went from "has a live downstream branch" to none (NULL = hot).
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS content_version  INT    NOT NULL DEFAULT 0;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
--- ck_node_kind: existing installs predate the 'digest' kind — recreate to allow it.
+-- ck_node_kind: existing installs predate the 'digest'/'surface' kinds — recreate to allow them.
 DO $$
 BEGIN
     IF EXISTS (
         SELECT 1 FROM pg_constraint
         WHERE conrelid='exploration_nodes'::regclass
           AND conname='ck_node_kind'
-          AND pg_get_constraintdef(oid) NOT LIKE '%digest%'
+          AND (pg_get_constraintdef(oid) NOT LIKE '%digest%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%surface%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_kind;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_kind
-            CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest'));
+            CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest','surface'));
     END IF;
 END $$;
 -- ck_node_state: recreate when it lacks the 'paused' (older), 'superseded' (digest rev),
--- or 'deleted' (intent soft-delete rev) branches.
+-- 'deleted' (intent soft-delete rev), or the 'surface' cell states (阶段 B1) branches.
 DO $$
 BEGIN
     IF EXISTS (
@@ -224,7 +226,8 @@ BEGIN
           AND conname='ck_node_state'
           AND (pg_get_constraintdef(oid) NOT LIKE '%paused%'
                OR pg_get_constraintdef(oid) NOT LIKE '%superseded%'
-               OR pg_get_constraintdef(oid) NOT LIKE '%deleted%')
+               OR pg_get_constraintdef(oid) NOT LIKE '%deleted%'
+               OR pg_get_constraintdef(oid) NOT LIKE '%surface%')
     ) THEN
         ALTER TABLE exploration_nodes DROP CONSTRAINT ck_node_state;
         ALTER TABLE exploration_nodes ADD CONSTRAINT ck_node_state CHECK (
@@ -234,13 +237,26 @@ BEGIN
             (kind='fact'    AND state IN ('confirmed','dismissed','origin')) OR
             (kind='finding' AND state IN ('confirmed','dismissed')) OR
             (kind='hint'    AND state IN ('active','consumed')) OR
-            (kind='digest'  AND state IN ('active','superseded'))
+            (kind='digest'  AND state IN ('active','superseded')) OR
+            (kind='surface' AND state IN ('untested','testing','negative','suspected','exploited','blocked'))
         );
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
+-- 阶段 B1 攻击面矩阵：一格 = (exploration_id, asset_id, entry_point, vuln_class, auth_state)。
+-- 唯一键必须落在库上（而不是只在 Go 里查一次），db/surface.go 的 UPSERT 靠它做
+-- ON CONFLICT 冲突推断，两个 worker 并发登记同一格时也只会有一行、tries 准确自增。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_expnodes_surface_key ON exploration_nodes (
+    exploration_id,
+    (payload->>'asset_id'),
+    (payload->>'entry_point'),
+    (payload->>'vuln_class'),
+    (payload->>'auth_state')
+) WHERE kind='surface';
+CREATE INDEX IF NOT EXISTS idx_expnodes_surface_state ON exploration_nodes(exploration_id, state)
+    WHERE kind='surface';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -294,6 +310,41 @@ CREATE TABLE IF NOT EXISTS task_constraints (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_task_constraints_exp ON task_constraints(exploration_id);
+-- Gate release keeps system-generated constraints for auditability while allowing
+-- callers to suppress them from prompt injection without deleting history.
+ALTER TABLE task_constraints ADD COLUMN IF NOT EXISTS suppressed BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS idx_task_constraints_active ON task_constraints(exploration_id, suppressed);
+
+-- gate_audit is the append-only decision trail for gate transitions and migrations.
+-- detail is intentionally JSONB so new decision metadata can be added without a
+-- schema migration. task_id is nullable for process-wide decisions.
+CREATE TABLE IF NOT EXISTS gate_audit (
+    id         BIGSERIAL PRIMARY KEY,
+    ts         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    task_id    BIGINT,
+    actor      TEXT,
+    kind       TEXT NOT NULL,
+    subject    TEXT,
+    detail     JSONB NOT NULL DEFAULT '{}',
+    decision   TEXT,
+    reason     TEXT
+);
+CREATE INDEX IF NOT EXISTS gate_audit_task_ts ON gate_audit(task_id, ts DESC);
+CREATE INDEX IF NOT EXISTS gate_audit_kind_ts ON gate_audit(kind, ts DESC);
+
+-- exploration_progress stores the atomic no-progress streak per structural
+-- surface key. It is independent from intent wording and survives retries.
+CREATE TABLE IF NOT EXISTS exploration_progress (
+    task_id            BIGINT NOT NULL,
+    progress_key       TEXT NOT NULL,
+    no_progress_streak INT NOT NULL DEFAULT 0,
+    last_intent_id     BIGINT REFERENCES exploration_nodes(id) ON DELETE SET NULL,
+    last_detail_sig    TEXT,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, progress_key)
+);
+CREATE INDEX IF NOT EXISTS exploration_progress_updated
+    ON exploration_progress(task_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS activity (
     id                 BIGSERIAL PRIMARY KEY,

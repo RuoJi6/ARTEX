@@ -285,34 +285,53 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
+	// 注意：这里**不**做拆门规则的禁用。旧库的 enabled 状态必须在 ApplyGateRelease
+	// 捕获回滚快照之前保持不变，否则快照记录的是"已禁用"的状态，回滚也无法还原升级前
+	// 的启用项（审核 P1-1）。规则迁移与快照一起在同一个事务里完成，见 gate_release.go。
 	return nil
 }
 
-// seedDefaultAssetInterceptRules inserts the built-in asset blocklist (fuzzy
-// domain matches for government / education sites) once on first startup. Gated
-// by a settings flag so a user's later disable/delete is never resurrected on
-// restart — same policy as the intercept-rule seed.
+// builtinOffensiveRuleNames lists the shipped intercept rules that only protected
+// the *target* from the engagement (SQL DROP/TRUNCATE, DELETE requests, flush
+// endpoints, firewall flush). Gate release disables them: a pentest that cannot
+// drop a table, call a delete endpoint or flush iptables cannot finish the job.
+// Rows are kept (enabled=false) so rollback restores the user's original state.
+var builtinOffensiveRuleNames = []string{
+	"[内置] 清空防火墙规则",
+	"[内置] SQL DROP DATABASE / TABLE / SCHEMA",
+	"[内置] SQL TRUNCATE",
+	"[内置] MongoDB drop / dropDatabase",
+	"[内置] Redis FLUSHALL / FLUSHDB",
+	"[内置] curl / wget 发送 DELETE 请求",
+	"[内置] Python HTTP 客户端 DELETE（requests/httpx/aiohttp）",
+	"[内置] 脚本中声明 HTTP DELETE 方法（JS/通用）",
+	"[内置] 批量清空 / 清除接口路径",
+	"[内置] 删除类接口路径",
+}
+
+// builtinFalsePositiveRuleNames lists shipped rules that misfire on legitimate
+// work (rm /var/www/shell.php is a normal cleanup, not a system wipe).
+var builtinFalsePositiveRuleNames = []string{
+	"[内置] 删除系统关键目录",
+}
+
+// migrateGateReleaseRules 是**旧的**启动期迁移入口，已废弃：它在快照之前就改了
+// enabled，导致回滚无法还原升级前的状态（审核 P1-1）。规则禁用现在与快照一起在
+// ApplyGateRelease 的同一个事务里完成，见 gate_release.go。保留此函数仅供一次性
+// 手工脚本调用（当前无调用点）。
+func (d *DB) migrateGateReleaseRules() error {
+	return nil
+}
+
+// seedDefaultAssetInterceptRules is the built-in .gov/.edu blocklist seeder.
+//
+// Gate release stops seeding the rules entirely (design §7.3): a fresh install has
+// no built-in asset blocklist. The flag is still written so an existing install
+// never re-inserts them on restart; ApplyGateRelease disables the rows that older
+// installs already have (keeping them for rollback).
 func (d *DB) seedDefaultAssetInterceptRules() error {
 	if v, _, _ := d.GetSetting("asset_intercept_default_rules_v1"); v == "done" {
 		return nil
-	}
-	rules := []struct {
-		kind    string
-		pattern string
-		note    string
-	}{
-		{"fuzzy_domain", ".gov", "[内置] 政府网站 (.gov)"},
-		{"fuzzy_domain", ".gov.cn", "[内置] 政府网站 (.gov.cn)"},
-		{"fuzzy_domain", ".edu", "[内置] 教育网站 (.edu)"},
-		{"fuzzy_domain", ".edu.cn", "[内置] 教育网站 (.edu.cn)"},
-	}
-	for _, r := range rules {
-		if _, err := d.Exec(`
-INSERT INTO asset_intercept_rules(enabled, kind, pattern, note, builtin)
-VALUES (true, $1, $2, $3, true)
-ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
-			return fmt.Errorf("asset rule %q: %w", r.pattern, err)
-		}
 	}
 	return d.SetSetting("asset_intercept_default_rules_v1", "done")
 }

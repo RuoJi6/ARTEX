@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/gate"
 )
 
 // ctxKey is the unexported context key type to avoid collisions.
@@ -129,7 +130,17 @@ type Interceptor struct {
 	enabledTools map[string]bool // nil means not loaded yet
 	pending      *pendingManager
 	reviewer     Reviewer // nil = LLM fallback judge not wired
+	leaseMu      sync.Mutex
+	leases       map[approvalLeaseKey]time.Time
 }
+
+type approvalLeaseKey struct {
+	taskID string
+	ruleID int64
+	tool   string
+}
+
+const approvalLeaseTTL = 30 * time.Minute
 
 // SetReviewer installs the LLM fallback judge callback. Passing nil disables it.
 func (i *Interceptor) SetReviewer(r Reviewer) {
@@ -149,7 +160,37 @@ var defaultEnabledTools = []string{
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
 // first use.
 func New(d *db.DB) *Interceptor {
-	return &Interceptor{db: d, pending: newPendingManager()}
+	return &Interceptor{db: d, pending: newPendingManager(), leases: make(map[approvalLeaseKey]time.Time)}
+}
+
+func (i *Interceptor) leaseActive(taskID, tool string, ruleID int64) bool {
+	if taskID == "" || tool == "" || ruleID == 0 {
+		return false
+	}
+	key := approvalLeaseKey{taskID: taskID, ruleID: ruleID, tool: tool}
+	i.leaseMu.Lock()
+	defer i.leaseMu.Unlock()
+	expires, ok := i.leases[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(expires) {
+		delete(i.leases, key)
+		return false
+	}
+	return true
+}
+
+func (i *Interceptor) grantLease(taskID, tool string, ruleID int64) {
+	if taskID == "" || tool == "" || ruleID == 0 {
+		return
+	}
+	i.leaseMu.Lock()
+	if i.leases == nil {
+		i.leases = make(map[approvalLeaseKey]time.Time)
+	}
+	i.leases[approvalLeaseKey{taskID: taskID, ruleID: ruleID, tool: tool}] = time.Now().Add(approvalLeaseTTL)
+	i.leaseMu.Unlock()
 }
 
 // Invalidate clears the in-memory rule cache and the enabled-tools cache.
@@ -358,11 +399,12 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 		IncompleteScriptAction: i.getSettingChoice(settingJudgeIncompleteScript, DefaultIncompleteScriptAction, "ask", "model"),
 		ConfidenceThreshold:    i.getSettingFloat(settingJudgeConfidence, defaultJudgeConfidence),
 	}
-	// Prompt: stored value if non-empty, else the built-in template.
+	// Prompt: stored value if non-empty, else the built-in template for the
+	// configured judge policy (offensive by default).
 	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
 		c.Prompt = v
 	} else {
-		c.Prompt = DefaultJudgePrompt
+		c.Prompt = JudgePromptForPolicy(gate.Get().JudgePolicy)
 	}
 	if c.TimeoutSeconds <= 0 {
 		c.TimeoutSeconds = defaultJudgeTimeoutSecs
@@ -433,10 +475,10 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
 		return err
 	}
-	// Store the prompt only when it differs from the built-in template, so version
-	// updates to DefaultJudgePrompt flow through for users who never customized it.
+	// Store the prompt only when it differs from a built-in template, so version
+	// updates to the built-in policies flow through for users who never customized it.
 	promptToStore := ""
-	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
+	if !IsBuiltinJudgePrompt(c.Prompt) {
 		promptToStore = c.Prompt
 	}
 	if err := i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
@@ -688,6 +730,13 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
 	taskEmit := taskEmitFromCtx(ctx)
+	if i.leaseActive(taskID, toolName, ruleID) {
+		leaseDecision := dec
+		leaseDecision.Action = "allow"
+		leaseDecision.Message = "task approval lease allowed this repeated in-scope call"
+		i.Log(ctx, convID, leaseDecision, toolName, input, "allowed")
+		return true
+	}
 
 	audit := auditFor(ctx, dec, input, "pending")
 	pendingID, err := i.db.CreateInterceptPending(ruleID, convID, taskID, agentName, toolName, input, dec.Message, audit)
@@ -772,6 +821,7 @@ var ErrAlreadyDecided = errors.New("审批已处理或不存在，请刷新记�
 
 // Decide resolves a pending request. Called by the HTTP decide endpoint.
 func (i *Interceptor) Decide(pendingID int64, allowed bool) error {
+	detail, detailErr := i.db.GetInterceptDetail(pendingID)
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -786,6 +836,9 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool) error {
 	}
 	if !resolved {
 		return ErrAlreadyDecided
+	}
+	if allowed && detailErr == nil && detail != nil && detail.TaskID != nil && detail.RuleID != nil {
+		i.grantLease(*detail.TaskID, detail.ToolName, *detail.RuleID)
 	}
 	i.pending.resolve(pendingID, allowed)
 	return nil

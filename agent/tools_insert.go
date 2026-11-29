@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/gate"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -62,6 +63,57 @@ func assetInputLabel(item assetInputItem) string {
 		return fmt.Sprintf("[%s] %s", typ, target)
 	}
 	return target
+}
+
+// auditAssetLabel 是**审计用**的脱敏标识：URL 只留 scheme://host/path，丢掉
+// userinfo 与 query/fragment，避免把 URL 里的凭据或查询串令牌额外持久化进
+// gate_audit（审核 P2-6）。审计写库一律用它，模型侧消息仍用完整 label。
+func auditAssetLabel(item assetInputItem) string {
+	typ := strings.TrimSpace(item.Type)
+	var target string
+	switch {
+	case strings.TrimSpace(item.Domain) != "":
+		target = strings.TrimSpace(item.Domain)
+	case strings.TrimSpace(item.URL) != "":
+		target = redactURL(item.URL)
+	case strings.TrimSpace(item.IP) != "":
+		target = strings.TrimSpace(item.IP)
+	case strings.TrimSpace(item.ServiceIP) != "":
+		target = strings.TrimSpace(item.ServiceIP)
+	default:
+		target = "(未知)"
+	}
+	if typ != "" {
+		return fmt.Sprintf("[%s] %s", typ, target)
+	}
+	return target
+}
+
+// redactURL strips credentials and query/fragment from a URL for audit storage.
+func redactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			return raw[:i]
+		}
+		return strings.TrimSpace(raw)
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+// redactURLs applies redactURL to a list (audit detail).
+func redactURLs(urls []string) []string {
+	if len(urls) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		out = append(out, redactURL(u))
+	}
+	return out
 }
 
 // =====================================================================
@@ -226,6 +278,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			var released []string
 
 			// 资产闸门规则一次性载入；读取失败则跳过判定（不阻断插入）。
 			// 拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow。
@@ -239,14 +292,28 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			}
 
 			for i, item := range a.Assets {
-				// 资产闸门：先拦截后允许，被拒的资产禁止插入（跳过 Upsert 及后续副作用）。
+				// 资产闸门：先拦截后允许。严格模式命中即拒绝插入；默认（task_gate_strict=false）
+				// 只记审计与告警，资产照常登记——放开内置 .gov/.edu 黑名单是本设计的目标态。
 				domains, ips, urls := assetInterceptCandidates(item)
 				if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
-					errs = append(errs, errEntry{
-						Index: i,
-						Error: fmt.Sprintf("资产 %s %s，已禁止插入", assetInputLabel(item), d.Reason),
-					})
-					continue
+					if gate.Get().Strict {
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: fmt.Sprintf("资产 %s %s，已禁止插入", assetInputLabel(item), d.Reason),
+						})
+						continue
+					}
+					if t.ts != nil {
+						// 审计只存脱敏标识与脱敏 URL（审核 P2-6）。
+						t.ts.RecordGateDecision(t.worker, "asset_intercept_release", auditAssetLabel(item), map[string]any{
+							"reason":  d.Reason,
+							"domains": domains,
+							"ips":     ips,
+							"urls":    redactURLs(urls),
+							"strict":  false,
+						}, "allow", "task_gate_strict=false")
+					}
+					released = append(released, fmt.Sprintf("%s（已放行：%s）", assetInputLabel(item), d.Reason))
 				}
 
 				typ := strings.TrimSpace(item.Type)
@@ -374,10 +441,14 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				}
 			}
 
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if len(released) > 0 {
+				out["released"] = released
+			}
+			return jsonResult(out)
 		},
 	)
 }
@@ -440,7 +511,7 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 func (t *ToolSet) addTaskScope() actool.CoreTool {
 	return writeTool(
 		"add_task_scope",
-		"把测试范围加入【本任务】——这是本任务的授权边界，也是资产测试覆盖度的分母。\n"+
+		"把测试范围加入【本任务】——这是本任务的资产起点，也是资产测试覆盖度的分母（不是上限：执行中发现的新资产自行纳入，无需确认）。\n"+
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
 			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
 			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
@@ -539,7 +610,7 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 func (t *ToolSet) listAssets() actool.CoreTool {
 	return readTool(
 		"list_assets",
-		"查询资产库：DSL 表达式搜索，或按 id/ids 直取；支持分页。默认只返回本任务及直接关联任务的资产；用户开启「共享全局资产」后可查询全局资产。\n"+
+		"查询资产库：DSL 表达式搜索，或按 id/ids 直取；支持分页。默认（task_gate_strict=false）查询**全库资产**，不按任务过滤；只有任务显式开启严格模式时才只返回本任务及直接关联任务的资产。\n"+
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。资产类型用独立 type 参数，不写进 DSL。\n"+
 			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
 			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)。\n"+
@@ -664,6 +735,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
+		// lookup_vuln（阶段 B3）：读到产品版本后查离线候选库，把盲 fuzz 换成定向验证。
+		// 纯本地数据、不碰探索图，所以也给了 planner（见 PlannerTools）。
+		t.lookupVuln(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}

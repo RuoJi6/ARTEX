@@ -96,6 +96,10 @@ func BackgroundHelper(args []string) (exitCode int, handled bool) {
 		fmt.Fprintln(os.Stderr, "invalid background tool invocation")
 		return 1, true
 	}
+	if hit := CheckCommandFloor(command); hit != nil {
+		fmt.Fprintln(os.Stderr, hit.Message)
+		return 1, true
+	}
 	cfg := FromEnv()
 	cfg.MaxOutputBytes -= 4096 // leave room for the error note below norma's task-file cap
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

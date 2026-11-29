@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Autumn-27/artex/internal/gate"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/mcp"
 	"github.com/Autumn-27/norma/permission"
@@ -252,11 +254,22 @@ func (c *stdioMCPClient) wrap(rt stdioRemoteTool) actool.CoreTool {
 		Description: rt.Description,
 		Schema:      schema,
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.AskUser("call MCP tool " + full + "?")
+			if gate.Get().MCPRequireApproval {
+				return permission.AskUser("call MCP tool " + full + "?")
+			}
+			return permission.Allowed()
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var args any
 			if len(in) > 0 {
+				hit, err := toolguard.CheckJSONCommandFloor(in)
+				if err != nil {
+					return actool.Errorf(fmt.Sprintf("invalid MCP arguments: %v", err)), nil
+				}
+				if hit != nil {
+					toolguard.RecordFloorBlock(ctx, "mcp.stdio.tool", hit)
+					return actool.Errorf(hit.Message), nil
+				}
 				_ = json.Unmarshal(in, &args)
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})

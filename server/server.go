@@ -24,6 +24,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/intercept/jev"
+	"github.com/Autumn-27/artex/internal/gate"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
@@ -272,6 +273,19 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
+		// 拆授权门：策略引擎接线 → 一次性数据迁移（含规则禁用与快照）→ 提示词升级。
+		// 顺序有语义：
+		//   1. 规则禁用必须在 ApplyGateRelease 的**事务内**（快照之后）执行，否则回滚拿到
+		//      的是"已禁用"状态，还原不了升级前的启用项；
+		//   2. 数据迁移失败则跳过提示词迁移，避免出现"库没拆干净、提示词已改"的半拆状态；
+		//      两处失败都只记录、不阻塞启动，下次启动会重试（标志未置位）。
+		gate.SetStore(m.pg)
+		if err := m.pg.EnsureGateFree(); err != nil {
+			log.Printf("[gate] 拆门数据迁移失败（本次跳过提示词迁移，下次启动重试）: %v", err)
+		} else if err := agent.EnsureGateFreePrompts(m.pg); err != nil {
+			log.Printf("[gate] 提示词迁移未完成（下次启动重试）: %v", err)
+		}
+		gate.Invalidate() // 迁移刚写过 settings，立即丢弃旧缓存
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
@@ -1166,6 +1180,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
+	// 兜底重载：纯 SQL 改过 settings / 规则后，无需重启容器即可让进程内缓存失效。
+	mux.HandleFunc("POST /api/intercept/reload", s.interceptReloadCaches)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
@@ -4381,6 +4397,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Any settings write may change a gate policy input (task_gate_strict,
+	// gate_material_intent_filter, llm_judge_policy, mcp_tool_require_approval, …).
+	// Invalidate so the change is observed on the next call instead of after the TTL.
+	gate.Invalidate()
 	writeJSON(w, 200, s.settingsPayload())
 }
 

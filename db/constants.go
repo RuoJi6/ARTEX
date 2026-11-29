@@ -9,6 +9,10 @@ const (
 	KindFinding = "finding" // a confirmed vulnerability (report_finding), distinct from a fact
 	KindHint    = "hint"
 	KindDigest  = "digest" // a compressed fold of cold intents/facts (cold-digest-spec §1); lossless — members kept, restorable by id
+	// KindSurface 是攻击面矩阵的一格（阶段 B1）：一个 (资产, 入口点, 漏洞类, 鉴权态)
+	// 的四元组加它当前的状态。唯一键落在 exploration_nodes 的分部唯一索引
+	// uq_expnodes_surface_key 上，见 schema.sql 与 surface.go。
+	KindSurface = "surface"
 )
 
 // Digest node states (kind='digest'). A digest is 'active' while it renders in

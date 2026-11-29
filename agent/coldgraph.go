@@ -92,9 +92,25 @@ func isLiveIntent(n cgNode) bool {
 	return false
 }
 
+// neverFold 是"永不折叠"白名单：攻击面格子（kind='surface'）是矩阵的索引节点，
+// 本身不生产结论、也不该因为闲置被折进 digest——一旦折进去，planner 的概览里就
+// 少了这一格，"这格验过没"重新变成不可答。goal/finding/hint/digest 同样永不折叠。
+func neverFold(k string) bool {
+	switch k {
+	case db.KindSurface, db.KindGoal, db.KindFinding, db.KindHint, db.KindDigest, db.KindBegin:
+		return true
+	}
+	return false
+}
+
 // foldableKind reports whether a node kind is eligible for folding at all (§2:
-// only fact and settled intent; finding/goal/hint/begin/digest never fold).
-func foldableKind(k string) bool { return k == db.KindIntent || k == db.KindFact }
+// only fact and settled intent; finding/goal/hint/begin/digest/surface never fold).
+func foldableKind(k string) bool {
+	if neverFold(k) {
+		return false
+	}
+	return k == db.KindIntent || k == db.KindFact
+}
 
 // hotSet computes the hot nodes (§2 rule 1+2): a node is hot iff it can reach a
 // live intent by going downstream (it is an ancestor of a live intent), OR it is

@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/gate"
 )
 
 // directTaskContextCTE is the current task plus exactly its explicitly related
@@ -79,6 +81,28 @@ tested AS (
 const scopeTargetCTE = directTaskContextCTE + taskAssetVisibilityCTE + `,
 target AS (SELECT id FROM visible_assets)
 `
+
+// scopeTargetCTEAll is the non-strict target set: every asset in the library. The
+// gate policy decides which one is used, so reading (list_assets / coverage / DSL)
+// and dispatching (intent anchoring) always agree — a cross-task asset that the
+// planner can see is also one it may anchor an intent on. Lineage still comes from
+// exploration_anchors, so no scope table row is fabricated.
+const scopeTargetCTEAll = directTaskContextCTE + `,
+target AS (SELECT id FROM assets)
+`
+
+// scopeCTEFor selects the target CTE for a task. Strict mode keeps the per-task
+// visibility policy; the default (non-strict) mode targets the whole library.
+// taskID<=0 already reads globally, so the choice is irrelevant there.
+func scopeCTEFor(taskID int64) string {
+	if taskID <= 0 {
+		return scopeTargetCTE
+	}
+	if !gate.Get().Strict {
+		return scopeTargetCTEAll
+	}
+	return scopeTargetCTE
+}
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
 // scopes of its direct source tasks. TaskScope.TaskID preserves provenance.

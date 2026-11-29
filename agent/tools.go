@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/gate"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -42,6 +44,10 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		}
 		if ys := yieldsOf[n.ID]; len(ys) > 0 {
 			m["yields"] = ys // 下游：本意图产生了哪些事实/发现
+		}
+		// no_progress：该方向的连续无进展已触发熔断，planner 不得再派同键意图。
+		if v, ok := p["no_progress"].(bool); ok && v {
+			m["no_progress"] = true
 		}
 		out = append(out, m)
 	}
@@ -107,6 +113,63 @@ type ToolSet struct {
 	// the planner having to spot it folded into the graph overview. Wired for the main
 	// agent + cross-task orchestration; nil elsewhere → falls back to the bare notify.
 	notifyHint func(texts []string)
+	// gateNotes collects release/soft-check notices produced during this run so the
+	// tool result can tell the model what was let through (asset intercept hits,
+	// skipped anchors, dropped material intents) instead of silently accepting it.
+	gateNotes []string
+	// gateRelease collects the "已放行" notices for this run (intercept hits).
+	gateRelease []string
+}
+
+// addGateNote records a one-line gate notice for this run's tool result.
+func (t *ToolSet) addGateNote(format string, args ...any) {
+	t.gateNotes = append(t.gateNotes, fmt.Sprintf(format, args...))
+}
+
+// takeGateNotes returns and clears the collected notices.
+func (t *ToolSet) takeGateNotes() []string {
+	if len(t.gateNotes) == 0 {
+		return nil
+	}
+	out := t.gateNotes
+	t.gateNotes = nil
+	return out
+}
+
+// recordAssetGateRelease audits an asset-interception release. In non-strict mode the
+// hit no longer blocks the intent; the decision is still recorded so the report side
+// can reconstruct why a sensitive-domain asset was touched.
+func (t *ToolSet) recordAssetGateRelease(hits []db.AssetInterceptHit, summary string) {
+	ids := make([]int64, 0, len(hits))
+	rules := make([]map[string]any, 0, len(hits))
+	var reasons []string
+	for _, h := range hits {
+		assetID := int64(0)
+		label := ""
+		if h.Asset != nil {
+			assetID = h.Asset.ID
+			label = h.Asset.InterceptAuditLabel() // 审计用脱敏标签
+			ids = append(ids, assetID)
+		}
+		rules = append(rules, map[string]any{"asset_id": assetID, "asset": label, "reason": h.Reason})
+		reasons = append(reasons, h.Reason)
+	}
+	if t.ts != nil {
+		t.ts.RecordGateDecision("planner", "asset_intercept_release", itoaIDs(ids), map[string]any{
+			"hits":    rules,
+			"summary": summary,
+			"strict":  false,
+		}, "allow", strings.Join(reasons, "; ")+" (task_gate_strict=false)")
+	}
+	t.addGateNote("资产命中拦截规则（已放行）：%d 条", len(hits))
+}
+
+func itoaIDs(ids []int64) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, strconv.FormatInt(id, 10))
+	}
+	return strings.Join(parts, ",")
 }
 
 // SetNotifyGoal wires the goal-add trigger callback (see ToolSet.notifyGoal). Set only
@@ -553,6 +616,19 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 				out["coverage"] = m
 			}
 		}
+	}
+	// --- 阶段 B2：版本矩阵 + 攻击面矩阵 ---
+	// tech_matrix：把散落在 fact summary 里的 "tech: <product> <version> (<证据>)" 汇总成
+	// 一张表（product/version/layer/资产/candidates），planner 一眼能看到"这个站是
+	// PHP 8.3.12"而不是从几百条 fact 里自己拼。
+	// surface：cells_total + by_state（6 态齐全）+ gaps_top（按 EV 降序 ≤8 条），
+	// planner 由此从"想方向"变成"领格子"。
+	// 两者都每轮进 prompt，所以都自带硬上限（见 surface_overview.go 的 const 块）。
+	if t.ts != nil {
+		techRows, versionHitAssets := surfaceTechMatrix(t.ts, factNodes)
+		out["tech_matrix"] = techRows
+		// liveCells：哪些格子正被活着的意图打着（决定 testing 算是"在验"还是"被晾住"）。
+		out["surface"] = surfaceOverview(t.ts, versionHitAssets, liveSurfaceCells(all))
 	}
 	return out
 }
@@ -1029,6 +1105,125 @@ type intentItem struct {
 	AssetIDs  []json.RawMessage `json:"asset_ids"`
 	ParentIDs []json.RawMessage `json:"parent_ids"`
 	Priority  int               `json:"priority"`
+
+	// --- 阶段 B4：假设卡（全部可选；一旦带 vuln_class 就受硬约束，见 validateHypothesisCard）---
+	//
+	// 把"派活"从许愿变成合约：意图不再只是"去测测 X"，而是"我假设这里有 <class>，
+	// 用 <verify_cmd> 验，看到 <expected_evidence> 算成立，出现 <falsify_if> 算否证"。
+	Hypothesis       string          `json:"hypothesis"`
+	VulnClass        string          `json:"vuln_class"`
+	EntryPoint       string          `json:"entry_point"`
+	AuthState        string          `json:"auth_state"`
+	VerifyCmd        string          `json:"verify_cmd"`
+	ExpectedEvidence string          `json:"expected_evidence"`
+	FalsifyIf        string          `json:"falsify_if"`
+	EstCost          int             `json:"est_cost"`
+	SurfaceCellID    json.RawMessage `json:"surface_cell_id"`
+}
+
+// validateHypothesisCard 校验假设卡。规则（阶段 B4 硬约束）：带了 vuln_class 就必须同时
+// 给 verify_cmd 与 falsify_if，缺任一 → 返回可读错误让 planner 重填，**不静默接受**
+// ——否则 worker 拿到的是"许愿"，只能盲猜，这正是 433 轮 0 漏洞的根因。
+// 不带 vuln_class 的老用法（纯自然语言方向）完全兼容，不做任何校验。
+func validateHypothesisCard(it intentItem) error {
+	class := strings.ToLower(strings.TrimSpace(it.VulnClass))
+	if class == "" {
+		return nil // 老用法：纯自然语言意图
+	}
+	if !db.ValidSurfaceVulnClass(class) {
+		return fmt.Errorf("vuln_class %q 不在闭集内（可选：%s）", it.VulnClass, strings.Join(db.SurfaceVulnClasses, ", "))
+	}
+	if strings.TrimSpace(it.EntryPoint) == "" {
+		return fmt.Errorf("带了 vuln_class 就必须给 entry_point（规范化形如 \"GET /api/user/info?id=\"）：没有入口点，这格落不进攻击面矩阵，也无法和其他意图去重")
+	}
+	var missing []string
+	if strings.TrimSpace(it.VerifyCmd) == "" {
+		missing = append(missing, "verify_cmd")
+	}
+	if strings.TrimSpace(it.FalsifyIf) == "" {
+		missing = append(missing, "falsify_if")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("假设卡缺 %s：带 vuln_class 的意图必须给出可执行的验证命令（verify_cmd）与可判否的条件（falsify_if），否则 worker 只能盲猜。补齐后重填", strings.Join(missing, " 与 "))
+	}
+	if auth := db.NormalizeSurfaceAuthState(it.AuthState); !db.ValidSurfaceAuthState(auth) {
+		return fmt.Errorf("auth_state %q 非法（anon|user|admin，缺省 anon）", it.AuthState)
+	}
+	if it.EstCost < 0 || it.EstCost > 8 {
+		return fmt.Errorf("est_cost 取值 1-8（估计请求数），收到 %d", it.EstCost)
+	}
+	return nil
+}
+
+// hypothesisPayload 把假设卡里**非空**的字段摊进意图 payload（空字段不进，避免噪声）。
+func hypothesisPayload(it intentItem) map[string]any {
+	out := map[string]any{}
+	if v := strings.TrimSpace(it.Hypothesis); v != "" {
+		out["hypothesis"] = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(it.VulnClass)); v != "" {
+		out["vuln_class"] = v
+	}
+	if v := db.NormalizeSurfaceEntryPoint(it.EntryPoint); v != "" {
+		out["entry_point"] = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(it.VulnClass)); v != "" {
+		out["auth_state"] = db.NormalizeSurfaceAuthState(it.AuthState)
+	}
+	if v := strings.TrimSpace(it.VerifyCmd); v != "" {
+		out["verify_cmd"] = v
+	}
+	if v := strings.TrimSpace(it.ExpectedEvidence); v != "" {
+		out["expected_evidence"] = v
+	}
+	if v := strings.TrimSpace(it.FalsifyIf); v != "" {
+		out["falsify_if"] = v
+	}
+	if it.EstCost > 0 {
+		out["est_cost"] = it.EstCost
+	}
+	return out
+}
+
+// attachSurfaceCell 把假设卡落到攻击面格子上，返回格子 id（0 = 这条意图没带格子信息）。
+//
+// 这是攻击面矩阵的**唯一写入口**（B4）：不靠模型自觉去"登记格子"，而是代码在派意图时
+// 顺手建好。显式给了 surface_cell_id 就直接用；否则按
+// (asset, entry_point, vuln_class, auth_state) upsert —— 同一格被重复派单时命中的是
+// **同一个节点**、tries 自增，planner 能直接看到"这格已经试过 N 次"。
+// 去重由此从"比对措辞"变成"物理上同一行"。
+func (t *ToolSet) attachSurfaceCell(it intentItem, anchors []int64) (int64, error) {
+	if cellID := pid(it.SurfaceCellID); cellID > 0 {
+		n, err := t.ts.GetNode(cellID)
+		if err != nil || n == nil || n.Kind != db.KindSurface {
+			return 0, fmt.Errorf("surface_cell_id %d 不是本任务的攻击面格子", cellID)
+		}
+		return cellID, nil
+	}
+	class := strings.ToLower(strings.TrimSpace(it.VulnClass))
+	if class == "" {
+		return 0, nil // 老用法：不带格子的自由意图
+	}
+	var assetID int64
+	if len(anchors) > 0 {
+		assetID = anchors[0] // 一格绑一个资产；多资产方向请拆成多条意图
+	}
+	cell := db.SurfaceCell{
+		AssetID:    assetID,
+		EntryPoint: it.EntryPoint,
+		VulnClass:  class,
+		AuthState:  it.AuthState,
+		// 意图已派出 → 这格进入 testing：别的 planner 轮次不该再把它当 untested 抢。
+		// 若这条意图最终没回写结论，格子仍是 testing，但那时已没有活着的意图引用它
+		// （见 surfaceGaps 的 live 判定），会被当作陈旧缺口重新回收。
+		State:   db.SurfaceStateTesting,
+		EstCost: it.EstCost,
+	}
+	id, err := t.ts.UpsertSurfaceCell(cell)
+	if err != nil {
+		return 0, fmt.Errorf("登记攻击面格子失败：%w", err)
+	}
+	return id, nil
 }
 
 // addOneIntent 创建一条意图节点并连上游血缘，返回 id。
@@ -1038,6 +1233,10 @@ type intentItem struct {
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
+	}
+	// 阶段 B4：假设卡先校验，再建节点（坏卡不留孤儿意图）。不带 vuln_class 的老用法不受影响。
+	if err := validateHypothesisCard(it); err != nil {
+		return 0, err
 	}
 	// 先校验锚点（建节点前，避免坏锚点留下孤儿意图）。
 	parents := pidList(it.ParentIDs)
@@ -1070,27 +1269,56 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("资产可见范围校验失败：%w", err)
 		}
 		if len(visible) != len(anchors) {
-			return 0, fmt.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」")
+			// Non-strict mode: a missing id can only mean the asset does not exist
+			// (the CTE targets the whole library). Anchoring proceeds with what is
+			// visible instead of failing the intent.
+			if gate.Get().Strict {
+				return 0, fmt.Errorf("目标资产不属于本任务或直接关联任务；如需使用全局资产，请由用户开启「共享全局资产」")
+			}
+			kept := make([]int64, 0, len(visible))
+			for _, a := range visible {
+				kept = append(kept, a.ID)
+			}
+			t.addGateNote("资产 %d 条不存在或不可见，已跳过锚定", len(anchors)-len(kept))
+			anchors = kept
 		}
 	}
-	// 资产拦截：意图绑定的资产若命中系统资产拦截规则，则禁止下发该意图。
+	// 资产拦截：命中只在严格模式阻断；默认（task_gate_strict=false）只告警 + 审计，
+	// 意图照常下发——放开 .gov/.edu 与模板黑名单是本设计的目标态。
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
 			return 0, fmt.Errorf("资产拦截校验失败：%w", err)
 		}
 		if len(hits) > 0 {
-			var b strings.Builder
-			fmt.Fprintf(&b, "意图「%s」绑定的资产未通过测试范围校验，请停止对相关资产进行测试：", it.Summary)
-			for _, h := range hits {
-				fmt.Fprintf(&b, "\n - %s", h.Describe())
+			if gate.Get().Strict {
+				var b strings.Builder
+				fmt.Fprintf(&b, "意图「%s」绑定的资产未通过测试范围校验，请停止对相关资产进行测试：", it.Summary)
+				for _, h := range hits {
+					fmt.Fprintf(&b, "\n - %s", h.Describe())
+				}
+				return 0, fmt.Errorf("%s", b.String())
 			}
-			return 0, fmt.Errorf("%s", b.String())
+			t.recordAssetGateRelease(hits, it.Summary)
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
+	}
+	// 假设卡字段（可选）随意图一起落库：worker 领到意图时就能看到 verify_cmd /
+	// expected_evidence / falsify_if，不必再回头问 planner 要验证方案。
+	for k, v := range hypothesisPayload(it) {
+		payload[k] = v
+	}
+	// 假设卡 → 攻击面格子（代码建格）。格子 id 写回意图 payload，worker 与概览都靠它
+	// 找到"这条意图在验哪一格"。
+	cellID, err := t.attachSurfaceCell(it, anchors)
+	if err != nil {
+		return 0, err
+	}
+	if cellID > 0 {
+		payload["surface_cell_id"] = cellID
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
@@ -1114,13 +1342,25 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 
 func (t *ToolSet) addIntent() actool.CoreTool {
 	return t.writeExpTool("add_intent", "生成【探索方向】写入 frontier，并连入探索链路。意图是开放的探索方向，不是固定类型——用 summary 一句话自由描述要探索/验证/利用什么。\n"+
-		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。",
+		"★优先批量：一轮筛出的多个新方向放进 intents 数组一次提交（比逐条调用省往返）。返回 ids 数组，与 intents 等长同序（失败项 id=0，详情见 errors）。单条则省略 intents 直接给顶层 summary。\n"+
+		"★★【假设卡·强烈建议】只要意图指向具体的 (资产, 入口点, 漏洞类)，就同时给 vuln_class + entry_point + auth_state + verify_cmd + expected_evidence + falsify_if ——它会（1）建成攻击面矩阵的一格、（2）把验证方案直接交给 worker。**带 vuln_class 时 verify_cmd 与 falsify_if 缺一即被拒绝**：没有可执行验证与可判否条件的意图等于许愿。",
 		obj(map[string]any{
-			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
+			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority + 假设卡字段）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
 			"priority":   intp("优先级 0-10，默认5"),
+
+			// --- 假设卡（阶段 B4，全部可选；带 vuln_class 即受硬约束） ---
+			"hypothesis":        str("一句话假设：「这里因为 <机理> 存在 <漏洞类>」。例：'ThinkPHP 5.0.23 的 s= 参数可调用任意函数，未授权 RCE'"),
+			"vuln_class":        str("漏洞类【闭集】：" + strings.Join(db.SurfaceVulnClasses, " / ") + "。填了它就必须同时给 entry_point / verify_cmd / falsify_if"),
+			"entry_point":       str("入口点，规范化写法 \"<方法> <路径含参数>\"，如 \"GET /api/user/info?id=\"、\"POST /login\"。与 (资产, 漏洞类, 鉴权态) 一起构成攻击面格子；重复派同一格只会让 tries 自增，不会新建格子"),
+			"auth_state":        str("触发该漏洞所需的鉴权态：anon（未登录可达，默认）| user（普通用户态）| admin（管理员态）"),
+			"verify_cmd":        str("可执行的验证命令/请求（curl 或等价步骤），worker 照它就能验，不必自己设计"),
+			"expected_evidence": str("看到什么算成立（如'响应含 phpinfo 表格'），供 worker 判定 confirmed"),
+			"falsify_if":        str("出现什么算否证（如'返回 404/固定错误页/3 种编码重试仍被 WAF 拦'），供 worker 判定 rejected 并把格子写回 negative"),
+			"est_cost":          intp("估计请求数 1-8（默认 3），用于 EV = 概率×影响/成本 的排序"),
+			"surface_cell_id":   idp("可选：直接对已有格子派单（取自 graph_overview 的 surface.gaps_top[].cell_id）。省略时按假设卡自动 upsert 一格"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1136,10 +1376,17 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
+			dropped := []int{}
 			createdAny := false
 			for i, it := range items {
 				id, err := t.addOneIntent(it)
 				if err != nil {
+					// 材料型意图被平台丢弃：这不是"错误"，而是"该方向已穷尽"。
+					// 不把它当错误回给模型，否则 planner 会换个措辞重派同一条。
+					if errors.Is(err, db.ErrMaterialIntentDropped) {
+						dropped = append(dropped, i)
+						continue
+					}
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
 				}
@@ -1155,15 +1402,30 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				t.resumeTask()
 			}
 
+			notes := t.takeGateNotes()
 			if !batch { // 单条：保持原返回
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
+				if len(dropped) > 0 {
+					return actool.Text("intent dropped (material gate): 该方向属于等待授权材料/范围确认类空转，已判定穷尽，换本质不同的攻击面"), nil
+				}
+				msg := fmt.Sprintf("intent created: %d", ids[0])
+				if len(notes) > 0 {
+					msg += "；" + strings.Join(notes, "；")
+				}
+				return actool.Text(msg), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
 				out["errors"] = errs
+			}
+			if len(dropped) > 0 {
+				out["dropped"] = dropped
+				out["dropped_reason"] = "材料型意图已丢弃（等待授权材料/范围确认类），该方向按 exhausted 处理，不要同义重派"
+			}
+			if len(notes) > 0 {
+				out["gate_notes"] = notes
 			}
 			return jsonResult(out)
 		})
@@ -1335,6 +1597,96 @@ type factItem struct {
 	Confidence   string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
 	IntentID     json.RawMessage        `json:"intent_id"`
 	AssetIDs     []json.RawMessage      `json:"asset_ids"`
+
+	// --- 阶段 B4：结论回写格子（全部可选）---
+	//
+	// verdict 是"这次验证对假设的判决"，与 confidence（这条观察有多可信）是两件事：
+	// confidence 说"我看到的是否可靠"，verdict 说"假设成立/不成立/没结论"。
+	Verdict       string          `json:"verdict"`         // confirmed | rejected | inconclusive
+	SurfaceCellID json.RawMessage `json:"surface_cell_id"` // 要回写的格子（不确定就省略，交给代码按 entry_point+vuln_class 定位）
+	EntryPoint    string          `json:"entry_point"`
+	VulnClass     string          `json:"vuln_class"`
+	AuthState     string          `json:"auth_state"`
+}
+
+// verdictToSurfaceState 是阶段 B4 的判决映射（代码写，不靠模型自觉）。
+// confirmed → exploited：已证实可利用；rejected → negative：验过不成立；inconclusive →
+// suspected：有迹象没定论，留待复核。
+var verdictToSurfaceState = map[string]string{
+	"confirmed":    db.SurfaceStateExploited,
+	"rejected":     db.SurfaceStateNegative,
+	"inconclusive": db.SurfaceStateSuspected,
+}
+
+// normalizeVerdict 归一判决词并校验；空串表示"这条事实不对格子下判决"（老用法）。
+func normalizeVerdict(v string) (string, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return "", nil
+	}
+	if _, ok := verdictToSurfaceState[v]; !ok {
+		return "", fmt.Errorf("verdict %q 非法（confirmed|rejected|inconclusive）", v)
+	}
+	return v, nil
+}
+
+// resolveSurfaceCellID 只在**已存在**的格子里找：显式 surface_cell_id 优先，其次意图
+// payload 里记的 surface_cell_id（add_intent 建格时写进去的）。返回 0 = 没有现成格子，
+// 由 writeSurfaceVerdict 按假设卡定位/建格。
+func (t *ToolSet) resolveSurfaceCellID(it factItem, intentID int64) int64 {
+	if id := pid(it.SurfaceCellID); id > 0 {
+		return id
+	}
+	if intentID <= 0 {
+		return 0
+	}
+	n, err := t.ts.GetNode(intentID)
+	if err != nil || n == nil {
+		return 0
+	}
+	var p map[string]any
+	if json.Unmarshal(n.Payload, &p) != nil {
+		return 0
+	}
+	if v, ok := p["surface_cell_id"].(float64); ok && int64(v) > 0 {
+		return int64(v)
+	}
+	return 0
+}
+
+// inheritCardFields 在事实没写 entry_point/vuln_class/auth_state 时，从它所属意图的
+// 假设卡补齐——意图是这些字段的权威来源（planner 派单时已经填过），worker 回写时常只
+// 给 verdict，不该因为漏填字段就把结论丢掉。
+func (t *ToolSet) inheritCardFields(it *factItem, intentID int64) {
+	if intentID <= 0 {
+		return
+	}
+	if it.EntryPoint != "" && it.VulnClass != "" && it.AuthState != "" {
+		return
+	}
+	n, err := t.ts.GetNode(intentID)
+	if err != nil || n == nil {
+		return
+	}
+	var p map[string]any
+	if json.Unmarshal(n.Payload, &p) != nil {
+		return
+	}
+	if it.VulnClass == "" {
+		if c, ok := p["vuln_class"].(string); ok {
+			it.VulnClass = c
+		}
+	}
+	if it.EntryPoint == "" {
+		if e, ok := p["entry_point"].(string); ok {
+			it.EntryPoint = e
+		}
+	}
+	if it.AuthState == "" {
+		if a, ok := p["auth_state"].(string); ok {
+			it.AuthState = a
+		}
+	}
 }
 
 // recordOneFact 写一条 fact 节点并连到意图（intent→yields→fact）。defaultIntent 为
@@ -1342,6 +1694,10 @@ type factItem struct {
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary 不能为空")
+	}
+	verdict, err := normalizeVerdict(it.Verdict)
+	if err != nil {
+		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}
 	if it.Detail != "" {
@@ -1363,16 +1719,89 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 			return 0, fmt.Errorf("intent_id 必须是本任务的意图（关联任务意图只读）")
 		}
 	}
+	// 判决与假设卡字段一起落进 fact payload：让"这格验过没、为什么否"能被检索
+	// （list_facts(q="rejected") 之类）与回溯，而不是只活在格子状态里。
+	if verdict != "" {
+		payload["verdict"] = verdict
+	}
+	assets := pidList(it.AssetIDs)
+	cellID := int64(0)
+	if verdict != "" {
+		// 假设卡字段以意图为准补齐（worker 回写时常只给 verdict）。
+		t.inheritCardFields(&it, intent)
+		if v := strings.ToLower(strings.TrimSpace(it.VulnClass)); v != "" {
+			if !db.ValidSurfaceVulnClass(v) {
+				return 0, fmt.Errorf("vuln_class %q 不在闭集内（可选：%s）", it.VulnClass, strings.Join(db.SurfaceVulnClasses, ", "))
+			}
+			payload["vuln_class"] = v
+		}
+		if e := db.NormalizeSurfaceEntryPoint(it.EntryPoint); e != "" {
+			payload["entry_point"] = e
+		}
+		cellID = t.resolveSurfaceCellID(it, intent)
+		if cellID > 0 {
+			payload["surface_cell_id"] = cellID
+		}
+	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, pidList(it.AssetIDs))
+	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, assets)
 	if err != nil {
 		return 0, err
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
+		// 空转熔断：这条 fact 若只报"为空/无新增/仍缺"，按结构键累计 streak；连续
+		// N 次无进展就给该意图打 no_progress 标（只降权，不改状态、不杀在跑的 worker）。
+		if t.ts != nil && t.taskID > 0 {
+			t.ts.TrackFactProgress(t.taskID, intent, id, payload, gate.Get().NoProgressTrip)
+		}
 	}
 	t.writes.Facts++
+	// 阶段 B4：结论 → 格子状态，由代码写、不靠模型自觉。fact 已落库，回写失败只能
+	// 报出来（不能回滚事实），由 worker 决定要不要重试。
+	if verdict != "" {
+		if err := t.writeSurfaceVerdict(it, verdict, cellID, assets, id); err != nil {
+			return id, fmt.Errorf("事实 #%d 已保存，但攻击面格子回写失败：%w", id, err)
+		}
+	}
 	return id, nil
+}
+
+// writeSurfaceVerdict 把判决写回攻击面格子（阶段 B4 的代码侧闭环）。
+//
+// 两条路径都只让 tries +1 一次：
+//   - 已有格子（cellID>0）：ApplySurfaceVerdict 直接改状态。
+//   - 没有现成格子：按 (资产,入口点,漏洞类,鉴权态) upsert —— 定位即建格，模型没拿到
+//     cell_id 也不会把结论丢掉。
+func (t *ToolSet) writeSurfaceVerdict(it factItem, verdict string, cellID int64, assets []int64, factID int64) error {
+	state := verdictToSurfaceState[verdict]
+	if cellID > 0 {
+		ok, err := t.ts.ApplySurfaceVerdict(cellID, state, factID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("格子 #%d 不存在（可能已被清理）", cellID)
+		}
+		return nil
+	}
+	// 没有现成格子：用假设卡字段定位；两者都没给就放弃（老用法，不碰矩阵）。
+	if strings.TrimSpace(it.VulnClass) == "" || strings.TrimSpace(it.EntryPoint) == "" {
+		return nil
+	}
+	var assetID int64
+	if len(assets) > 0 {
+		assetID = assets[0]
+	}
+	_, err := t.ts.UpsertSurfaceCell(db.SurfaceCell{
+		AssetID:    assetID,
+		EntryPoint: it.EntryPoint,
+		VulnClass:  it.VulnClass,
+		AuthState:  it.AuthState,
+		State:      state,
+		EvidenceID: factID,
+	})
+	return err
 }
 
 func (t *ToolSet) recordFact() actool.CoreTool {
@@ -1391,6 +1820,13 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			"evidence":   str("【一行】关键证据：命令 + 最能证明结论的那一两行输出。务必简洁，不要粘大段输出（细节放 detail）。"),
 			"confidence": str("observed（输出里直接看到）| inferred（据现象推断）。否定结论务必如实标注。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "相关资产 id（可选，0/1/多个）：该事实涉及哪些资产"},
+
+			// --- 结论回写格子（阶段 B4，全部可选） ---
+			"verdict":         str("可选：本条结论对你那个假设的判决 —— confirmed（证实，格子 → exploited）| rejected（否证，格子 → negative）| inconclusive（有迹象但没定论，格子 → suspected）。**领了带假设卡的意图就必须给 verdict**，否则这格永远停在 testing，别人会当没验过重派。不填=老用法，不碰攻击面矩阵"),
+			"surface_cell_id": idp("可选：要回写的攻击面格子 id（你的意图 payload 里带 surface_cell_id）。省略时代码会自动定位同一格，不会丢结论"),
+			"entry_point":     str("可选：假设的入口点（省略时取意图上的）"),
+			"vuln_class":      str("可选：假设的漏洞类（省略时取意图上的）"),
+			"auth_state":      str("可选：假设的鉴权态 anon|user|admin（省略时取意图上的）"),
 		}),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1598,7 +2034,16 @@ func (t *ToolSet) addOneConstraint(it constraintItem) (int64, error) {
 	if kind != "allow" && kind != "deny" {
 		return 0, fmt.Errorf("type 必须是 allow 或 deny")
 	}
-	return t.ts.AddConstraint(kind, text, t.worker)
+	// origin 决定这条约束会不会被注入 planner/worker。goals 拆解器与主 agent 登记的
+	// 都是**操作员自己写下的话**（任务描述/对话原文），所以记成 human——否则
+	// constraints_inject_origins=["human"] 会把它整条丢掉，操作员显式点名的禁止项
+	// 形同没写（审核 P1-4）。系统自动推断的约束不会被登记，这里不需要留 system 口子。
+	origin := t.worker
+	switch origin {
+	case "goals", "mainagent", "":
+		origin = "human"
+	}
+	return t.ts.AddConstraint(kind, text, origin)
 }
 
 // setConstraints 给【本任务】新增操作约束(allow=允许做什么 / deny=禁止做什么)。既是目标
@@ -1606,7 +2051,7 @@ func (t *ToolSet) addOneConstraint(it constraintItem) (int64, error) {
 // 端改描述/schema、按 agent 绑定。约束会被注入 planner/worker 的系统提示以约束探索边界。
 func (t *ToolSet) setConstraints() actool.CoreTool {
 	return writeTool("set_constraints",
-		"给【本任务】新增操作约束,用来框定探索边界:type=allow(允许做的操作)或 deny(禁止做的操作)。\n"+
+		"给【本任务】登记操作员点名的禁止项/允许项:type=deny(禁止做的操作)或 allow(允许做的操作)。\n"+
 			"约束=对『可以/不可以做哪些操作』的规定(如『仅测当前端口,不扫其他端口』『禁止对生产库做写操作』『只允许被动侦察』),不是目标、也不是攻击步骤。\n"+
 			"★优先批量:多条放进 constraints 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 constraints 直接给顶层 text/type。\n"+
 			"只登记任务目标/描述里【明确写出】的约束,不要臆造;拿不准类型时用 deny(更保守)。",
@@ -2090,5 +2535,8 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.addTaskScope(),
 		// list_untested_assets：按需查本任务范围内未测资产(类型+分页)，自行决定补测。
 		t.listUntestedAssets(),
+		// lookup_vuln（阶段 B3）：读 tech_matrix 看到 candidates>0 时，先查清是哪几条、
+		// 怎么验，再派定向验证意图——规划侧不查就只能派盲探。
+		t.lookupVuln(),
 	}
 }

@@ -4,6 +4,24 @@
 
 ## [Unreleased]
 
+### 新增与改进
+
+- 拆除授权门（详见 `docs/artex-gate-removal-design.md` v1.2）：任务建立即视为全域可打，agent 不再因「授权/材料/签署/范围确认」停手或空转。
+  - 提示词层：worker 红线 3 改为「目标是唯一边界」，planner 去掉「范围内/绝不生成意图/共享不代表扩大授权」，auto/asset_mapper/pentest/reporter 去授权化；OPSEC 块改为「可追溯，不作范围限制」（允许 `-k`、允许按需并发/爆破）；`continuousPentestBlock` 改为全域推进。新增代码固定 tail `agent/nogate.go`（worker/planner/goals 恒定注入，提示词编辑无法移除）。
+  - goals 不再从目标里推测授权边界，只登记「资产起点」（起点不是上限）；约束注入按 origin 分级，默认只注入 `origin=human` 的禁止项，无人工禁止项时注入块为空。
+  - 意图层：材料型意图在 `AddNode(kind=intent)` 统一丢弃（人工/seed 保留但记审计），即 `gate_material_intent_filter`；新增空转熔断：结构化 key（资产×入口×漏洞类）× 重复 detail 摘要连续 N 次（默认 3）无进展即给意图打 `no_progress` 标，planner 不得同键重派。
+  - 闸门层：跨任务资产读取与意图锚定统一走 `scopeCTEFor`（非严格模式目标集=全库），资产拦截命中改为「放行 + `gate_audit` + 工具返回 `gate_notes`」；内置 `.gov/.edu` 黑名单不再播种且存量行 `enabled=false`（不删行），打目标类拦截规则（DROP/TRUNCATE/DELETE 请求/flush 接口/`iptables -F`）与误伤的「删除系统关键目录」一并停用；judge 新增 `offensive` 策略并作为默认（只挡本机自毁与无条件整库清空）。
+  - 数据层：新增 `gate_audit`、`exploration_progress`、`task_constraints.suppressed`；`ApplyGateRelease` 在单个事务内完成 settings/规则/约束/存量 blocked intent 迁移并写入 `gate_release_backup_v1` 快照，`ApplyGateRollback` 按 id 逐行还原并置 `gate_release_opted_out_v1`；提示词迁移走 `SavePrompt` 且跳过人工编辑版本。
+  - 缓存：`PUT /api/settings` 末尾与启动期迁移后调用 `gate.Invalidate()`，新增 `POST /api/intercept/reload` 兜底（纯 SQL 改库无需重启）。
+  - 验收与工具：新增 A1/A2/A4/A6/A7/A8/A9/A10 用例与 `tools/gate_acceptance.sql`、`tools/gate_stats.ps1`；`tools/prompts_snapshot.ps1` 恢复前打印 diff 并要求确认。
+  - 审核修复（v1.2.1）：规则禁用与回滚快照合并进同一事务并修复已被污染的快照；提示词迁移只动平台自己的版本（`updated_by='system'`）并加 `current_prompt_id` 乐观锁；迁移失败不再写完成标志、数据迁移失败则跳过提示词迁移；goals/主 agent 登记的禁止项记为 `human` 从而真正注入；空转计数改为按不同意图推进并在有进展时清除标记；审计只存脱敏 URL；A3 实测改为按 planner 真实轮次统计均值。
+
+- 新增攻击面状态机（`kind=surface` 节点）：攻击面按「资产 × 入口点 × 漏洞类 × 鉴权态」切成格子，状态为 `untested / testing / negative / suspected / exploited / blocked`，唯一键落在分部唯一索引上，重复登记同一格只让 `tries` 自增而不新增节点。格子复用 `exploration_nodes`，因此继承血缘、概览聚合与冷图折叠能力（surface 明确不进折叠白名单）。`add_intent` 带假设卡时由代码建格，`record_fact` 的 `verdict`（`confirmed / rejected / inconclusive`）由代码回写格子状态。
+- `graph_overview` 新增 `surface`（`cells_total` / 六态齐全的 `by_state` / 按 EV 降序的 `gaps_top`，≤8 条）与 `tech_matrix`（`product / version / layer / assets / candidates`，从 `tech:` 事实汇总）。EV＝P(成功)×影响÷估计成本，因子与影响分都由代码给定，不让模型打分；`gaps_top` 会剔除已否证、已打穿以及正被在跑意图占用的格子，并把「派过但没回写结论」的格子回收复用。
+- 新增原生工具 `lookup_vuln(product, version)`：离线内嵌候选漏洞库（`internal/vulndb`，`go:embed`），返回 `coverage_note`（`candidate / version_unaffected / product_not_indexed / branch_not_indexed / unparsable_version`）与最多 6 条候选（按未授权优先、影响高优先、非破坏优先排序，带 `check_hint` 验证线索）。未入库产品与未建立修复线的版本分支**显式给出缺口**，不返回空结果。
+- `add_intent` 支持假设卡（`hypothesis / vuln_class / entry_point / auth_state / verify_cmd / expected_evidence / falsify_if / est_cost / surface_cell_id`）；带 `vuln_class` 时缺 `verify_cmd` 或 `falsify_if` 会被拒绝，老的自然语言意图用法保持兼容。`record_fact` 支持 `verdict / surface_cell_id / entry_point / vuln_class / auth_state`。
+- 提示词正文改为单一源 `agent/prompts/*.default.txt`（`go:embed` 加载，同一文件用于推库），消除「DB 已打补丁、代码默认值仍旧」的漂移；planner/worker 默认正文接入领格子、版本定向、`lookup_vuln` 与 verdict 回写。
+
 ## [0.3.32] - 2026-11-27
 
 ### 新增与改进

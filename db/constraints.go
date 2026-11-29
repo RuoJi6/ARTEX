@@ -9,18 +9,19 @@ import (
 // (permitted operations) or kind=deny (forbidden operations), free-text. Stored in
 // task_constraints, keyed by exploration_id (cascades with the exploration).
 type Constraint struct {
-	ID        int64     `json:"id"`
-	Kind      string    `json:"kind"` // allow | deny
-	Text      string    `json:"text"`
-	Origin    string    `json:"origin,omitempty"` // goals | human | system
-	CreatedAt time.Time `json:"created_at"`
+	ID         int64     `json:"id"`
+	Kind       string    `json:"kind"` // allow | deny
+	Text       string    `json:"text"`
+	Origin     string    `json:"origin,omitempty"` // goals | human | system
+	Suppressed bool      `json:"suppressed"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // ListConstraints returns this exploration's constraints, allow before deny, oldest
 // first within each group (stable render order for the prompt block + UI).
 func (s *ExplorationStore) ListConstraints() ([]Constraint, error) {
 	rows, err := s.db.Query(`
-SELECT id, kind, text, COALESCE(origin,''), created_at
+SELECT id, kind, text, COALESCE(origin,''), suppressed, created_at
 FROM task_constraints WHERE exploration_id=$1
 ORDER BY (kind='deny'), id`, s.expID)
 	if err != nil {
@@ -30,7 +31,7 @@ ORDER BY (kind='deny'), id`, s.expID)
 	var out []Constraint
 	for rows.Next() {
 		var c Constraint
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin, &c.Suppressed, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -62,6 +63,20 @@ func (s *ExplorationStore) UpdateConstraint(id int64, kind, text string) error {
 	res, err := s.db.Exec(`
 UPDATE task_constraints SET kind=$1, text=$2, updated_at=now()
 WHERE id=$3 AND exploration_id=$4`, kind, text, id, s.expID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("约束不存在")
+	}
+	return nil
+}
+
+// SetConstraintSuppressed changes whether a constraint participates in prompt
+// injection while retaining the original row for audit and rollback.
+func (s *ExplorationStore) SetConstraintSuppressed(id int64, suppressed bool) error {
+	res, err := s.db.Exec(`UPDATE task_constraints SET suppressed=$1, updated_at=now()
+WHERE id=$2 AND exploration_id=$3`, suppressed, id, s.expID)
 	if err != nil {
 		return err
 	}

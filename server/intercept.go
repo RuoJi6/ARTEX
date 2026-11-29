@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/intercept/jev"
+	"github.com/Autumn-27/artex/internal/gate"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -226,8 +227,28 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
-func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
+// interceptReloadCaches drops every in-process cache that depends on settings or
+// rules (gate policy + intercept rules + enabled tools). It exists so a manual SQL
+// edit can be applied without restarting the container.
+func (s *Server) interceptReloadCaches(w http.ResponseWriter, r *http.Request) {
+	gate.Invalidate()
+	if s.m.interceptor != nil {
+		s.m.interceptor.Invalidate()
+	}
+	p := gate.Get()
+	writeJSON(w, 200, map[string]any{
+		"reloaded":                 true,
+		"task_gate_strict":         p.Strict,
+		"gate_material_filter":     p.MaterialFilter,
+		"gate_no_progress_trip":    p.NoProgressTrip,
+		"constraints_inject_origin": p.ConstraintOrigins,
+		"mcp_tool_require_approval": p.MCPRequireApproval,
+		"llm_judge_policy":         p.JudgePolicy,
+		"command_floor_enabled":    p.FloorEnabled,
+	})
+}
+
+func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {	pg := s.pg(w)
 	if pg == nil {
 		return
 	}

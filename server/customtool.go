@@ -356,6 +356,10 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code 为空"), nil
 	}
+	if hit := toolguard.CheckCommandFloor(spec.Code); hit != nil {
+		toolguard.RecordFloorBlock(ctx, "python.static", hit)
+		return actool.Errorf(hit.Message), nil
+	}
 	interp := s.pythonInterpreter()
 	if interp == "" {
 		return actool.Errorf("未配置且未检测到 python 解释器(在系统配置里设置)"), nil
@@ -393,7 +397,56 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if _, err := f.WriteString(code); err != nil {
+	// The hook writes only a fixed marker, never arguments. A separate signal
+	// survives caught exceptions and truncated stdout. This is audit plumbing,
+	// not a sandbox against a script deliberately tampering with its process.
+	auditFile, err := os.CreateTemp(toolsDir, key+"-floor-*.log")
+	if err != nil {
+		f.Close()
+		return "", err
+	}
+	defer os.Remove(auditFile.Name())
+	defer auditFile.Close()
+	auditPath, _ := json.Marshal(auditFile.Name())
+	const floorAudit = `import sys as _sys, re as _re
+_artex_floor_log = open(__ARTEX_FLOOR_LOG__, 'a', encoding='utf-8')
+_FLOOR = _re.compile(__ARTEX_FLOOR_PATTERN__)
+def _artex_floor_text(value):
+    if isinstance(value, bytes):
+        return value.decode('utf-8', 'replace')
+    if isinstance(value, (tuple, list)):
+        return ' '.join(_artex_floor_text(item) for item in value)
+    return str(value)
+def _artex_floor(event, args):
+    if event == "os.system":
+        command = args[:1]
+    elif event in ("subprocess.Popen", "os.exec", "os.posix_spawn"):
+        command = args[:2]
+    elif event == "os.spawn":
+        command = args[1:3]
+    else:
+        return
+    if _FLOOR.search(_artex_floor_text(command)):
+        try:
+            if _artex_floor_log.tell() == 0:
+                _artex_floor_log.write('block\n')
+                _artex_floor_log.flush()
+        except (OSError, ValueError):
+            pass
+        raise RuntimeError("blocked by ARTEX command floor")
+_sys.addaudithook(_artex_floor)
+`
+	// Compile the original source as its own module so docstrings, encoding
+	// declarations and __future__ imports retain their original semantics.
+	codeLiteral, _ := json.Marshal(code)
+	fileLiteral, _ := json.Marshal(tmp)
+	floorPattern, _ := json.Marshal(toolguard.CommandFloorPattern())
+	hook := strings.NewReplacer(
+		"__ARTEX_FLOOR_LOG__", string(auditPath),
+		"__ARTEX_FLOOR_PATTERN__", string(floorPattern),
+	).Replace(floorAudit)
+	program := hook + "\nexec(compile(" + string(codeLiteral) + ", " + string(fileLiteral) + ", 'exec', dont_inherit=True))\n"
+	if _, err := f.WriteString(program); err != nil {
 		f.Close()
 		return "", err
 	}
@@ -411,7 +464,12 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	}
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // 参数 JSON 走 stdin
-	res := toolguard.Run(runCtx, toolguard.FromEnv(), c)
+	res := toolguard.RunChecked(runCtx, toolguard.FromEnv(), c)
+	if stat, statErr := auditFile.Stat(); statErr == nil && stat.Size() > 0 {
+		toolguard.RecordFloorBlock(ctx, "python.audit", &toolguard.FloorHit{
+			Command: code, Pattern: "python.audit", Message: "command blocked by ARTEX command floor",
+		})
+	}
 	body := res.Output
 	if res.OutputTruncated {
 		body += "\n\n[output truncated at capture limit]"

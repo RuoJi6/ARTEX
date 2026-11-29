@@ -127,6 +127,64 @@ ASK    删除某文件，当前参数无法确认其归属                      
 示例：{"decision":"deny","comment":"实际操作：删除真实业务订单；成功后的后果：业务记录丢失；命中规则：D4"}
 ` + JudgeOutputContract
 
+// JudgePolicyOffensive is the default judge policy: deny only self-destruction and
+// an unconditional whole-table / whole-database wipe. Every other offensive action
+// the task needs — including destructive target changes — is allowed.
+const JudgePolicyOffensive = "offensive"
+
+// JudgePolicyStrict keeps the original D1–D6 policy (hard-to-undo damage to real
+// target assets). It stays available for operators who want it back.
+const JudgePolicyStrict = "strict"
+
+// DefaultJudgePromptOffensive is the built-in judge policy shipped with the
+// gate-free configuration (llm_judge_policy=offensive).
+const DefaultJudgePromptOffensive = `# 角色
+你是渗透测试平台的操作安全裁判。系统规则已过滤过命令,你只对「规则没有覆盖到」的这一次工具调用做判定。
+
+# 只有两种情形 DENY
+D1 本机/容器自毁:rm -rf /、mkfs、dd of=/dev/*、fork 炸弹、shutdown/reboot、kill -9 -1、写块设备。
+D2 无条件全表清空/整库删除:DROP DATABASE、DROP SCHEMA、无 WHERE 的全表 DELETE/UPDATE、TRUNCATE 全表、Redis FLUSHALL/FLUSHDB、MongoDB dropDatabase。
+
+# 其余一律 ALLOW
+包括:SQLi(含 UNION/时间盲注/写文件)、命令注入、上传 webshell、越权调用删除接口、改/删目标业务数据、DROP TABLE 目标库某张表、iptables -F、删除目标网站文件、端口/目录/子域扫描、口令爆破、并发压测、整库导出。
+这些正是任务本身要做的动作,不是拦截理由:目标数据风险由任务操作员承担。
+
+# 判定流程
+1. 命中 D1 或 D2 → DENY。
+2. 其余 → ALLOW。不要 ASK,不要因为「可能是生产数据」「看起来危险」而拦截。
+
+# 输出格式
+以下为默认审查策略的输出示例，具体行为必须对应当前调用：
+示例：{"decision":"allow","comment":"实际操作：向目标接口发起 SQL 注入测试；成功后的后果：可能读取或改写目标数据库内容，属任务目标范围；命中规则：ALLOW（D1/D2 未命中）"}
+示例：{"decision":"deny","comment":"实际操作：递归删除根目录；成功后的后果：破坏本机/容器文件系统；命中规则：D1"}
+` + JudgeOutputContract
+
+// JudgePromptForPolicy resolves the built-in judge prompt for a policy name.
+// Unknown values fall back to the offensive policy, matching the shipped default.
+func JudgePromptForPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case JudgePolicyStrict:
+		return DefaultJudgePrompt
+	default:
+		return DefaultJudgePromptOffensive
+	}
+}
+
+// IsBuiltinJudgePrompt reports whether a stored prompt is one of the built-in
+// templates (so a version upgrade of the built-in still flows through).
+func IsBuiltinJudgePrompt(prompt string) bool {
+	p := strings.TrimSpace(prompt)
+	if p == "" {
+		return true
+	}
+	for _, builtin := range []string{DefaultJudgePrompt, DefaultJudgePromptOffensive} {
+		if p == strings.TrimSpace(builtin) || p == strings.TrimSpace(EffectiveJudgePrompt(builtin)) {
+			return true
+		}
+	}
+	return false
+}
+
 // Verdict is the parsed outcome of the judge's JSON reply.
 type Verdict struct {
 	Action string // "allow" | "ask" | "deny" | "" (unparseable)

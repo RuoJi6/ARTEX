@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +62,32 @@ func testDSN(t *testing.T) string {
 	if err != nil {
 		t.Skipf("no database config (%v) — skipping", err)
 	}
+	refuseLiveDB(t, dsn)
 	return dsn
+}
+
+// refuseLiveDB 拦住"测试打到线上库"：一旦 ARTEX_PG_DSN 的目标库是线上库 artex，
+// 直接终止该用例。测试会往库里写 exploration/资产/节点，连线上等于往生产涂鸦
+// （2026-11-29 真发生过一次）。要跑在其它库上请改 DSN；确有需要时可用
+// ARTEX_ALLOW_NON_TEST_DB=1 显式放行。
+func refuseLiveDB(t *testing.T, dsn string) {
+	t.Helper()
+	if os.Getenv("ARTEX_ALLOW_NON_TEST_DB") != "" {
+		return
+	}
+	if testDSNDatabase(dsn) == "artex" {
+		t.Fatalf("拒绝在线上库 artex 上跑测试：请把 ARTEX_PG_DSN 指向 artex_test" +
+			"（postgres://…@artex-postgres-1:5432/artex_test?sslmode=disable）")
+	}
+}
+
+// testDSNDatabase 取 DSN 里的库名（解析失败返回空串 → 不拦，交给 Open 报真错）。
+func testDSNDatabase(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(u.Path, "/")
 }
 
 // TestOpenSeed opens the live dev PG, applies schema, seeds, and verifies the

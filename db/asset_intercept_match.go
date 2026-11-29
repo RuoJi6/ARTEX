@@ -159,6 +159,39 @@ func (a *Asset) InterceptLabel() string {
 	return fmt.Sprintf("资产#%d[%s] %s", a.ID, a.Type, target)
 }
 
+// InterceptAuditLabel 是 InterceptLabel 的脱敏版本，供 gate_audit 等长期留存的位置
+// 使用：URL 只保留 scheme://host/path，丢掉 userinfo 与 query/fragment，避免把 URL 中
+// 的凭据或查询串令牌额外落进审计表（审核 P2-6）。
+func (a *Asset) InterceptAuditLabel() string {
+	var target string
+	switch {
+	case a.Domain != "":
+		target = a.Domain
+	case a.URL != "":
+		target = redactURLAudit(a.URL)
+	case a.IP != "":
+		target = a.IP
+	default:
+		target = fmt.Sprintf("#%d", a.ID)
+	}
+	return fmt.Sprintf("资产#%d[%s] %s", a.ID, a.Type, target)
+}
+
+// redactURLAudit strips credentials and query/fragment from a URL.
+func redactURLAudit(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			return raw[:i]
+		}
+		return strings.TrimSpace(raw)
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 // hasEnabledRule 判断规则集里是否存在任一启用规则。
 func hasEnabledRule(rules []AssetInterceptRule) bool {
 	for _, r := range rules {

@@ -23,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/gate"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -290,11 +292,24 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 		Description: rt.Description,
 		Schema:      schema,
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.AskUser("call MCP tool " + full + "?")
+			// mcp_tool_require_approval controls the per-call human prompt. Floor
+			// scanning still runs on every call regardless (see Run below).
+			if gate.Get().MCPRequireApproval {
+				return permission.AskUser("call MCP tool " + full + "?")
+			}
+			return permission.Allowed()
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var args any
 			if len(in) > 0 {
+				hit, err := toolguard.CheckJSONCommandFloor(in)
+				if err != nil {
+					return actool.Errorf(fmt.Sprintf("invalid MCP arguments: %v", err)), nil
+				}
+				if hit != nil {
+					toolguard.RecordFloorBlock(ctx, "mcp.http.tool", hit)
+					return actool.Errorf(hit.Message), nil
+				}
 				_ = json.Unmarshal(in, &args)
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
@@ -328,6 +343,18 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 // from Tools(), this bypasses the agent permission (AskUser) layer — it is meant
 // for backend batch jobs (e.g. asset sync) that call MCP tools programmatically.
 func (c *Client) Call(ctx context.Context, tool string, args any) (string, error) {
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return "", fmt.Errorf("invalid MCP arguments: %w", err)
+	}
+	hit, err := toolguard.CheckJSONCommandFloor(rawArgs)
+	if err != nil {
+		return "", fmt.Errorf("invalid MCP arguments: %w", err)
+	}
+	if hit != nil {
+		toolguard.RecordFloorBlock(ctx, "mcp.http.call", hit)
+		return "", fmt.Errorf("%s", hit.Message)
+	}
 	raw, err := c.call(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
 	if err != nil {
 		return "", err

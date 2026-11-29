@@ -809,6 +809,37 @@ func (d *DB) SavePrompt(agentID int64, template, note, by string) (int, error) {
 	return ver, tx.Commit()
 }
 
+// SavePromptIfCurrent appends a new version and switches current_prompt_id ONLY when
+// it is still oldPID (0 = "still NULL"). It returns ok=false — and writes nothing —
+// when another writer moved the pointer in between, which is what keeps an automatic
+// prompt migration from stealing a version an operator just saved (审核 P1-2).
+func (d *DB) SavePromptIfCurrent(agentID, oldPID int64, template, note, by string) (ver int, ok bool, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // commit makes this a no-op
+
+	if err := tx.QueryRow(`SELECT COALESCE(max(version),0)+1 FROM agent_prompts WHERE agent_id=$1`, agentID).Scan(&ver); err != nil {
+		return 0, false, err
+	}
+	var pid int64
+	if err := tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
+VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,'')) RETURNING id`, agentID, ver, template, note, by).Scan(&pid); err != nil {
+		return 0, false, err
+	}
+	res, err := tx.Exec(`UPDATE agents SET current_prompt_id=$1
+WHERE id=$2 AND current_prompt_id IS NOT DISTINCT FROM NULLIF($3,0)::bigint`, pid, agentID, oldPID)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// Someone switched the prompt meanwhile (UI save / restore). Leave their version.
+		return 0, false, nil
+	}
+	return ver, true, tx.Commit()
+}
+
 type PromptVersion struct {
 	Version   int       `json:"version"`
 	Template  string    `json:"template_text"`

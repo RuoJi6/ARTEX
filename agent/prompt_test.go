@@ -8,10 +8,14 @@ import (
 func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	t.Cleanup(func() { PromptOverride = nil })
 
-	// no override → built-in default
+	// no override → built-in default + the code-owned PENTEST EXECUTION MODE tail
+	// (appendContinuousPentestBlock owns that tail for planner/worker/pentest, so a
+	// DB-edited body or this default can never drop it).
 	PromptOverride = nil
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"}); got != "DEFAULT" {
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"}); !strings.HasPrefix(got, "DEFAULT") {
 		t.Fatalf("no override should give default, got %q", got)
+	} else if !strings.Contains(got, continuousPentestBlock) {
+		t.Fatalf("planner default must carry the code-owned pentest block: %q", got)
 	}
 
 	// override → rendered with vars
@@ -21,13 +25,13 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 		}
 		return "", false
 	}
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "拿下X", Scope: "*.x.com"}); got != "目标:拿下X 范围:*.x.com" {
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "拿下X", Scope: "*.x.com"}); !strings.HasPrefix(got, "目标:拿下X 范围:*.x.com") {
 		t.Fatalf("override render: %q", got)
 	}
 
 	// override referencing a non-catalog var → execution error → fallback to default
 	PromptOverride = func(k string) (string, bool) { return "{{.NotInCatalog}}", true }
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "x"}); got != "DEFAULT" {
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "x"}); !strings.HasPrefix(got, "DEFAULT") {
 		t.Fatalf("bad var should fall back to default, got %q", got)
 	}
 

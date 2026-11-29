@@ -194,7 +194,19 @@ func (s *ExplorationStore) Root() (description, goal string, err error) {
 }
 
 // AddNode writes a typed reasoning node with optional anchors to asset ids.
+//
+// Intent creation funnels through here, so the material-intent policy is enforced
+// at this single write point (design §6.2). A future caller that adds another write
+// path still cannot bypass the filter without going through AddNode.
 func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	if kind == KindIntent {
+		if origin == "" {
+			origin = "planner"
+		}
+		if err := s.admitIntent(origin, payload); err != nil {
+			return 0, err
+		}
+	}
 	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -216,7 +228,8 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	return id, tx.Commit()
 }
 
-// AddIntent is a convenience: an open intent.
+// AddIntent is a convenience: an open intent. The material-intent filter lives in
+// AddNode so every intent write path shares one policy.
 func (s *ExplorationStore) AddIntent(payload map[string]any, priority int, anchors []int64, origin string) (int64, error) {
 	if origin == "" {
 		origin = "planner"
