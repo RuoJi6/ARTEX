@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "product": "php",
+  "layer": "runtime",
+  "vendor": "php",
+  "aliases": ["php-fpm", "php-cgi", "mod_php", "frankenphp", "litespeed-php"],
+  "version_matrix": {
+    "8.2": { "fixed_in": "8.2.36" },
+    "8.3": { "fixed_in": "8.3.37" },
+    "8.4": { "fixed_in": "8.4.28" },
+    "8.5": { "fixed_in": "8.5.13" }
+  },
+  "tracked_branches": ["8.2", "8.3", "8.4", "8.5"],
+  "untracked_branches_note": "7.x / 8.0 / 8.1 未建立修复线数据。查询这些分支时必须返回 branch_not_indexed，不得返回 version_unaffected——否则老版本 PHP 会被静默豁免。补齐方式见 README 的采集规则。",
+  "batch": {
+    "name": "phpAfterShell",
+    "released": "2026-11-19",
+    "versions": ["8.2.36", "8.3.37", "8.4.28", "8.5.13"],
+    "total_cves": 18,
+    "critical": 7,
+    "note": "同批修复 18 个漏洞（7 个 critical）。本文件只收录已核实 CVE 编号与描述的子集，其余待增量采集补齐。"
+  },
+  "cves": [
+    {
+      "id": "CVE-2026-129289",
+      "title": "PHP-FPM 未读完请求体导致 HTTP 请求走私",
+      "layer": "runtime",
+      "affected": "PHP < 8.2.36 / 8.3.* < 8.3.37 / 8.4.* < 8.4.28 / 8.5.* < 8.5.13",
+      "fixed_in": { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" },
+      "cvss": { "v4": 9.2 },
+      "auth_required": false,
+      "impact": "smuggling",
+      "data_confidence": "full",
+      "preconditions": [
+        "PHP-FPM 复用 FastCGI 连接（默认行为）",
+        "应用打开 php://input 但未读到底即结束请求"
+      ],
+      "check_available": "none",
+      "destructive": false,
+      "check_hint": "被动判定优先：读取 X-Powered-By / phpinfo 拿版本即可判定。主动验证用两条流水线连接的时序差探测——同一 keep-alive 连接连发两个请求，第二个请求体尾部残留会串到下一请求，观察响应错位或 400/502 差异。判定阈值需先跑 3 次基线，避免把正常复用误判为走私。",
+      "refs": [
+        "https://nvd.nist.gov/vuln/detail/CVE-2026-129289",
+        "https://www.cisecurity.org/advisory/multiple-vulnerabilities-in-php-could-allow-for-remote-code-execution_2026-137"
+      ],
+      "first_seen": "2026-11-19"
+    },
+    {
+      "id": "CVE-2026-129496",
+      "title": "时区缓存释放后重用（UAF）导致远程代码执行",
+      "layer": "runtime",
+      "affected": "PHP < 8.2.36 / 8.3.* < 8.3.37 / 8.4.* < 8.4.28 / 8.5.* < 8.5.13",
+      "fixed_in": { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" },
+      "cvss": { "v4": 9.2 },
+      "auth_required": false,
+      "impact": "rce_cmd",
+      "data_confidence": "full",
+      "preconditions": [
+        "非线程安全（NTS）构建",
+        "进程启动期间有诊断信息写入 PHP 错误日志",
+        "时间区缓存被保留引用"
+      ],
+      "check_available": "none",
+      "destructive": true,
+      "check_hint": "破坏性：主动验证会崩掉 worker（FPM/mod_php/CGI 均受影响），共享或生产目标上默认不做。仅做被动版本判定；需要实测时在隔离环境先复现。",
+      "refs": [
+        "https://www.cve.org/CVERecord?id=CVE-2026-129496",
+        "https://ubuntu.com/security/CVE-2026-129496"
+      ],
+      "first_seen": "2026-11-19"
+    },
+    {
+      "id": "CVE-2026-115560",
+      "title": "会话序列化器不匹配导致远程代码执行",
+      "layer": "runtime",
+      "affected": "PHP 8.2 – 8.5 受影响分支（以各分支 fixed_in 为准）",
+      "fixed_in": { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" },
+      "auth_required": false,
+      "impact": "rce_cmd",
+      "data_confidence": "title",
+      "preconditions": ["session.serialize_handler 配置与应用写入路径不一致"],
+      "check_available": "semi",
+      "destructive": false,
+      "check_hint": "先判定 session.serialize_handler（响应里的 PHPSESSID 行为、错误信息、phpinfo）。若应用把可控数据写入 session 且序列化器与读取端不一致，可构造对象注入；验证到对象存活即可，不必跑完整链。",
+      "refs": ["https://vulnerability.circl.lu/vuln/RLSA-2026:100821"],
+      "first_seen": "2026-11-19"
+    },
+    {
+      "id": "CVE-2026-126714",
+      "title": "会话文件部分覆盖导致远程代码执行",
+      "layer": "runtime",
+      "affected": "PHP 8.2 – 8.5 受影响分支（以各分支 fixed_in 为准）",
+      "fixed_in": { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" },
+      "auth_required": false,
+      "impact": "rce_cmd",
+      "data_confidence": "title",
+      "preconditions": ["文件型 session 存储（files handler）", "session 文件可被部分覆盖"],
+      "check_available": "none",
+      "destructive": false,
+      "check_hint": "无公开验证手法。保持可见，标记待研究；通过 session.save_path 是否可写、上传点是否能落到 session 目录旁证。",
+      "refs": ["https://vulnerability.circl.lu/vuln/RLSA-2026:100821"],
+      "first_seen": "2026-11-19"
+    },
+    {
+      "id": "CVE-2026-109618",
+      "title": "PHP2Shell —— 未授权请求导致 Web 服务器权限命令执行",
+      "layer": "runtime",
+      "affected": "PHP-FPM / Apache mod_php / php-cgi / FrankenPHP / LiteSpeed 部署形态（具体版本区间待核）",
+      "fixed_in": {},
+      "cvss": { "v3": 9.8 },
+      "auth_required": false,
+      "impact": "rce_cmd",
+      "data_confidence": "full",
+      "preconditions": ["PHP 以 Web 方式对外提供请求处理"],
+      "check_available": "template",
+      "template": "http/cves/2026/CVE-2026-109618.yaml",
+      "destructive": false,
+      "check_hint": "有公开 nuclei 模板，可直接跑；mod_php 部署风险最高。",
+      "refs": [
+        "https://www.jpcert.or.jp/at/2026/at260033.html",
+        "https://www.thaicert.or.th/2026/10/22/"
+      ],
+      "first_seen": "2026-10-21"
+    },
+    {
+      "id": "CVE-2026-109619",
+      "title": "PHP2Shell 关联漏洞（同批披露）",
+      "layer": "runtime",
+      "affected": "PHP 8.x（细节以公告为准）",
+      "fixed_in": {},
+      "auth_required": false,
+      "impact": "rce_cmd",
+      "data_confidence": "title",
+      "preconditions": ["同 CVE-2026-109618 部署形态"],
+      "check_available": "template",
+      "template": "http/cves/2026/CVE-2026-109619.yaml",
+      "destructive": false,
+      "check_hint": "与 109618 同批，模板存在则优先复用其请求结构。",
+      "refs": ["https://www.jpcert.or.jp/at/2026/at260033.html"],
+      "first_seen": "2026-10-21"
+    }
+  ]
+}

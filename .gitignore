@@ -1,5 +1,7 @@
 # backend
-/data/
+/data/*
+# FAST 数据层需要进版本控制（vulndb 是资产，不是运行产物）
+!/data/vulndb/
 *.db
 *.db-wal
 *.db-shm
@@ -27,7 +29,9 @@ web/public/demo-version.json
 *.swo
 
 # docs
-/docs/
+/docs/*
+# 例外：FAST（快车道）设计与协同文档要随仓库走
+!/docs/fastlane/
 
 # os
 .DS_Store

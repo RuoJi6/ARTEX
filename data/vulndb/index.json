@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "generated_at": "2026-11-29",
+  "note": "lookup_vuln 的入口索引。入库产品必须在此登记，未登记的产品查询时返回 product_not_indexed（不静默返回空）。",
+  "products": {
+    "php": {
+      "file": "php.json",
+      "layer": "runtime",
+      "vendor": "php",
+      "aliases": ["php-fpm", "php-cgi", "mod_php", "frankenphp", "litespeed-php"],
+      "cves": 6,
+      "has_matrix": true
+    }
+  }
+}
