@@ -50,6 +50,9 @@ func (e *Engine) inflightCounter(taskID string) *int64 {
 func (e *Engine) beginTaskOperation(taskID string) bool {
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
+	if _, recovering := e.recovering.Load(taskID); recovering {
+		return false
+	}
 	if e.IsDeleting(taskID) {
 		return false
 	}

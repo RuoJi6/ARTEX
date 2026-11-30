@@ -37,6 +37,9 @@ func (e *Engine) desiredWorkerSlots(t *Task) []WorkerSlot {
 func (e *Engine) ReconcileWorkers(t *Task) {
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
+	if _, recovering := e.recovering.Load(t.ID); recovering {
+		return
+	}
 	if e.IsDeleting(t.ID) {
 		return
 	}

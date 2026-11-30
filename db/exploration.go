@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,7 @@ func jsonbClean(b []byte) []byte {
 
 // Node is a typed reasoning node (= old task_nodes). kind ∈ goal|intent|finding|hint.
 type Node struct {
+	RunGeneration int64           `json:"-"`                    // set by execution admission, not graph reads
 	FindingID     int64           `json:"finding_id,omitempty"` // populated by finding-aware reads; never inferred from ID
 	FindingNodeID int64           `json:"finding_node_id,omitempty"`
 	TrafficCount  int             `json:"traffic_count,omitempty"`
@@ -310,7 +312,11 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // backend restart or crashed worker goroutine left it stuck) would otherwise spin
 // forever in the UI. Workers resume from their transcript, so reopening is safe.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
+	return s.ResetRunningIntentsContext(context.Background())
+}
+
+func (s *ExplorationStore) ResetRunningIntentsContext(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='running'`, s.expID)
 	if err != nil {
 		return 0, err
@@ -363,7 +369,9 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, state, id, s.expID, termin
 func (s *ExplorationStore) CompareAndSetIntentState(id int64, expected, state string) (bool, error) {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END
+SET state=$1, blocked_reason=NULL, content_version=content_version+1,
+run_generation=run_generation+CASE WHEN $1='running' THEN 1 ELSE 0 END,
+completed_at = CASE WHEN $5 THEN now() ELSE NULL END
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, state, id, s.expID, expected, terminal)
 	if err != nil {
 		return false, err
@@ -1171,13 +1179,52 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open')`, s.expID).Scan(&exist
 
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'`, owner, id, s.expID)
-	if err != nil {
-		return false, err
+	_, ok, err := s.BeginIntentRun(context.Background(), id, "open", owner)
+	return ok, err
+}
+
+// BeginIntentRun returns a durable execution fence in the same atomic claim.
+func (s *ExplorationStore) BeginIntentRun(ctx context.Context, id int64, expected, owner string) (int64, bool, error) {
+	var generation int64
+	err := s.db.QueryRowContext(ctx, `UPDATE exploration_nodes SET state='running',owner=$1,
+run_generation=run_generation+1 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4
+RETURNING run_generation`, owner, id, s.expID, expected).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	return generation, err == nil, err
+}
+
+// SettleIntent is idempotent after a lost commit acknowledgement. A newer run or
+// a concurrent control transition is never overwritten by a delayed settlement.
+func (s *ExplorationStore) SettleIntent(ctx context.Context, id, generation int64, expected, state, reason string) error {
+	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET state=$1,
+blocked_reason=NULLIF($2,''),content_version=content_version+1,
+completed_at=CASE WHEN $7 THEN now() ELSE NULL END
+WHERE id=$3 AND exploration_id=$4 AND kind='intent' AND state=$5 AND run_generation=$6`,
+		state, reason, id, s.expID, expected, generation, terminal)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 1 {
+		return err
+	}
+	var current string
+	var actual int64
+	err = s.db.QueryRowContext(ctx, `SELECT state,run_generation FROM exploration_nodes
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id, s.expID).Scan(&current, &actual)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrIntentStateConflict
+	}
+	if err != nil {
+		return err
+	}
+	if current == state && actual == generation {
+		return nil
+	}
+	return ErrIntentStateConflict
 }
 
 // Stats returns node counts grouped by kind (for dashboard).
