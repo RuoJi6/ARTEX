@@ -297,6 +297,9 @@ func TestGeminiCompleteAndThoughtSignatureCacheWithoutThoughtText(t *testing.T) 
 	if seen[0].GenerationConfig == nil || seen[0].GenerationConfig.ThinkingConfig == nil || seen[0].GenerationConfig.ThinkingConfig.ThinkingLevel != "high" {
 		t.Fatalf("expected thinkingLevel=high for gemini-3, got %+v", seen[0].GenerationConfig)
 	}
+	if len(seen[0].SafetySettings) != 4 || seen[0].SafetySettings[0].Threshold != "BLOCK_NONE" {
+		t.Fatalf("expected BLOCK_NONE safetySettings, got %+v", seen[0].SafetySettings)
+	}
 
 	msg2, stop2, _, err := prov.Complete(context.Background(), llm.CompletionRequest{
 		Messages: []llm.Message{
@@ -381,6 +384,13 @@ func TestSanitizeGeminiSchemaEdgeCases(t *testing.T) {
 			"const_field": map[string]any{
 				"const": "fixed",
 			},
+			"enum_with_empty": map[string]any{
+				"type": "string",
+				"enum": []string{"", "low", "medium"},
+			},
+			"empty_const": map[string]any{
+				"const": "",
+			},
 		},
 	}
 	got := sanitizeGeminiTopSchema(raw)
@@ -401,5 +411,13 @@ func TestSanitizeGeminiSchemaEdgeCases(t *testing.T) {
 	cf := props["const_field"].(map[string]any)
 	if cf["type"] != "string" || len(cf["enum"].([]string)) != 1 || cf["enum"].([]string)[0] != "fixed" {
 		t.Fatalf("const_field=%v", cf)
+	}
+	ee := props["enum_with_empty"].(map[string]any)
+	if gotEnum, ok := ee["enum"].([]string); !ok || len(gotEnum) != 2 || gotEnum[0] != "low" || gotEnum[1] != "medium" {
+		t.Fatalf("enum_with_empty=%v", ee)
+	}
+	ec := props["empty_const"].(map[string]any)
+	if ec["type"] != "string" || ec["enum"] != nil {
+		t.Fatalf("empty_const=%v", ec)
 	}
 }

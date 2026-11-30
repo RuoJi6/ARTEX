@@ -676,6 +676,10 @@ type LLMProfileDTO struct {
 	// 0=继承全局策略 | -1=关闭该层重试 | >0=次数；interval_ms: 0=用默认指数退避 |
 	// >0=改用该固定毫秒间隔。全 0 = 完全跟随全局，即历史行为。
 	Retry db.RetryOverride `json:"retry"`
+	// Vertex AI fields (only used when Format == "vertex").
+	VertexProject  string `json:"vertex_project,omitempty"`
+	VertexLocation string `json:"vertex_location,omitempty"`
+	VertexAuthMode string `json:"vertex_auth_mode,omitempty"`
 }
 
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
@@ -700,6 +704,9 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		MaxTokensField:   p.MaxTokensField,
 		SessionHeaderKey: p.SessionHeaderKey,
 		Retry:            p.Retry,
+		VertexProject:    p.VertexProject,
+		VertexLocation:   p.VertexLocation,
+		VertexAuthMode:   p.VertexAuthMode,
 	}
 }
 
