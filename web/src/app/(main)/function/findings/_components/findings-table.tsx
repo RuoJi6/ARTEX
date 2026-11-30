@@ -279,12 +279,15 @@ export function FindingsTable({
                         href={`/function/findings/detail?id=${f.finding_id}`}
                         onClick={(e) => e.stopPropagation()}
                         className="truncate font-medium hover:text-primary hover:underline"
-                        title={ui("screen.232a97b3cf149e")}
+                        title={f.name || f.vulnclass || ui("screen.54b89f90127458")}
                       >
                         {f.name || f.vulnclass || ui("screen.54b89f90127458")}
                       </Link>
                     ) : (
-                      <span className="truncate font-medium">
+                      <span
+                        className="truncate font-medium"
+                        title={f.name || f.vulnclass || ui("screen.54b89f90127458")}
+                      >
                         {f.name || f.vulnclass || ui("screen.54b89f90127458")}
                       </span>
                     )}

@@ -1249,7 +1249,9 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "记录确认的漏洞，用 evidence 提供命令输出、日志等可验证证据。任务上下文传当前 intent_id。返回的 finding_id 是独立漏洞记录 ID，finding_node_id 是探索节点 ID（第一行保留该节点编号）。", obj(map[string]any{
-		"vulnclass": str("漏洞类别"), "name": str("漏洞名称"), "severity": str("critical|high|medium|low"), "summary": str("发现摘要"),
+		"vulnclass": str("简短标准漏洞类别，不要写长句或嵌套说明。推荐词：SQL注入、SSRF、越权访问(IDOR)、未授权访问、命令执行(RCE)、任意文件上传、任意文件读取、反序列化、XSS、XXE、弱口令、认证绕过、信息泄露、业务逻辑漏洞、配置缺陷"),
+		"name":      str("漏洞报告标题，不是发现摘要。推荐 20-40 个字符，最多 60 个字符（超长会被自动截断）。格式：产品/资产 [版本] [功能/模块] 漏洞类型漏洞（示例：JeecgBoot 3.9.6 Pro Online图形报表SQL注入漏洞；JeecgBoot 3.9.6 图片抓取SSRF漏洞）。只写“什么系统、哪个功能、什么问题”；接口路径、参数名、PoC、利用步骤、前置条件、影响范围、账号权限一律放 summary/evidence/详细报告；不要写严重等级，不要用冒号或括号拼接长句。"),
+		"severity":  str("critical|high|medium|low"), "summary": str("发现摘要"),
 		"intent_id": idp("当前任务的意图 id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "受影响资产 id"},
 		"evidence":         str("证据/PoC 文本"),
 		"evidence_hint_id": idp("可选：本任务中对应此漏洞的提示节点 ID，自动携带其结构化 traffic_refs；不能引用继承提示或其他漏洞的提示"),
