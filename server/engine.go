@@ -156,6 +156,13 @@ type Engine struct {
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness    func() bool
 	proxyFailure func(taskID string, err error)
+
+	// Creation-race guard: the goalless settle must not fire before the initial
+	// goals breakdown completes (the breakdown is asynchronous relative to early
+	// engine starts — resume admission and Set active run the loop while the
+	// goals agent is still in flight). Set by startTaskEngine after createGoals
+	// and by restoreTaskRuntimes.
+	goalsReady sync.Map // taskID -> bool, initial goals breakdown completed
 }
 
 func (e *Engine) SetProxyFailureHandler(fn func(string, error)) { e.proxyFailure = fn }
@@ -416,6 +423,19 @@ func NewEngine(m *Manager) *Engine {
 		m.SetWorkerConfigChangedCallback(e.ReconcileDefaultWorkers)
 	}
 	return e
+}
+
+// MarkGoalsReady records that a task's initial goals breakdown has completed
+// (goal nodes persisted, or none produced). Until then the goalless settle must
+// not run: it would terminate a freshly created task before its goals exist.
+func (e *Engine) MarkGoalsReady(id string) { e.goalsReady.Store(id, true) }
+
+// GoalsReady reports whether the initial goals breakdown completed for this
+// task. Restored tasks are marked by restoreTaskRuntimes — their breakdown
+// predates this process, so the creation race cannot occur.
+func (e *Engine) GoalsReady(id string) bool {
+	v, _ := e.goalsReady.Load(id)
+	return v == true
 }
 
 // registerWork records the cancel for the work currently running intentID.
@@ -918,6 +938,14 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
+			// Wait for the initial goals breakdown before settling: admission and
+			// Set-active paths can start this loop before the asynchronous
+			// breakdown writes the first goal node. Without this gate a fresh
+			// task settles to done with zero model calls (race: done at +0.85s,
+			// goal node written at +80s into a terminal task).
+			if !e.GoalsReady(t.ID) {
+				return
+			}
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的

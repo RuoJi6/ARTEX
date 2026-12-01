@@ -50,6 +50,7 @@ func (s *Server) startTaskEngine(t *Task) {
 	goals := s.createGoals(ctx, t, func(r db.Activity) {
 		s.engine.emitActivity(t, r)
 	})
+	s.engine.MarkGoalsReady(t.ID) // breakdown complete: the goalless settle may now judge this task
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
