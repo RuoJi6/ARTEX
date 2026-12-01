@@ -81,6 +81,26 @@ type Config struct {
 	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
 	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
 	Retry RetryConfig
+
+	// Vertex AI fields (used when Format == FormatVertex).
+	VertexProject  string
+	VertexLocation string
+	VertexAuthMode string // "" | "adc" | "service_account"
+}
+
+// HasCredentials reports whether the Config has enough credential/location info
+// to attempt provider construction.
+func (c Config) HasCredentials() bool {
+	if c.Format == FormatVertex {
+		if strings.TrimSpace(c.VertexProject) == "" {
+			return false
+		}
+		if strings.TrimSpace(c.VertexAuthMode) == "service_account" {
+			return strings.TrimSpace(c.APIKey) != ""
+		}
+		return true
+	}
+	return strings.TrimSpace(c.APIKey) != ""
 }
 
 // RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
@@ -154,6 +174,14 @@ func FromEnv() (Config, bool) {
 	if geminiKey == "" {
 		geminiKey = os.Getenv("GOOGLE_API_KEY")
 	}
+	vertexProject := strings.TrimSpace(os.Getenv("VERTEX_PROJECT"))
+	if vertexProject == "" {
+		vertexProject = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	}
+	vertexLocation := strings.TrimSpace(os.Getenv("VERTEX_LOCATION"))
+	if vertexLocation == "" {
+		vertexLocation = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
+	}
 
 	if prov == "" {
 		switch {
@@ -163,6 +191,8 @@ func FromEnv() (Config, bool) {
 			prov = "openai"
 		case geminiKey != "":
 			prov = "gemini"
+		case os.Getenv("VERTEX_PROJECT") != "":
+			prov = "vertex"
 		default:
 			return Config{}, false
 		}
@@ -195,6 +225,19 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = defaultGeminiModel
 		}
+	case "vertex":
+		c.Format = FormatVertex
+		c.BaseURL = NormalizeVertexBaseURL(c.BaseURL)
+		c.VertexProject = vertexProject
+		c.VertexLocation = vertexLocation
+		if c.VertexLocation == "" {
+			c.VertexLocation = defaultVertexLocation
+		}
+		c.VertexAuthMode = strings.TrimSpace(os.Getenv("VERTEX_AUTH_MODE"))
+		c.APIKey = strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+		if c.Model == "" {
+			c.Model = defaultGeminiModel
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -202,7 +245,7 @@ func FromEnv() (Config, bool) {
 			c.Model = "claude-opus-4-8"
 		}
 	}
-	if c.APIKey == "" {
+	if !c.HasCredentials() {
 		return Config{}, false
 	}
 	return c, true
@@ -246,6 +289,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = defaultGeminiModel
 		}
+	case "vertex":
+		c.Format = FormatVertex
+		c.BaseURL = NormalizeVertexBaseURL(c.BaseURL)
+		c.VertexLocation = defaultVertexLocation
+		if c.Model == "" {
+			c.Model = defaultGeminiModel
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -279,6 +329,8 @@ func (c Config) Provider() string {
 		return "openai-responses"
 	case FormatGemini:
 		return "gemini"
+	case FormatVertex:
+		return "vertex"
 	}
 	return "anthropic"
 }
@@ -312,6 +364,12 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	if c.Format == FormatGemini {
 		return newGeminiProvider(c, client)
+	}
+	if c.Format == FormatVertex {
+		if isVertexGeminiModel(c.Model) {
+			return newGeminiProvider(c, client)
+		}
+		return newVertexOpenAIProvider(c, client)
 	}
 	lc := llm.Config{
 		Format:     c.Format,

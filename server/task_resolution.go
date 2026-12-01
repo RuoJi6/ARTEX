@@ -29,7 +29,16 @@ func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMR
 		Model:     p.Model,
 		Source:    source,
 	}
-	if p.APIKey == "" {
+	if p.Format == "vertex" {
+		if p.VertexProject == "" {
+			result.Reason = "Vertex AI 配置未设置 GCP Project"
+			return result
+		}
+		if p.VertexAuthMode == "service_account" && p.APIKey == "" {
+			result.Reason = "Vertex AI 配置未提供 Service Account JSON"
+			return result
+		}
+	} else if p.APIKey == "" {
 		result.Reason = "LLM 配置未设置 API Key"
 		return result
 	}

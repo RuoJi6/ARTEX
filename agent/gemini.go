@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/llmhttp"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -109,11 +110,14 @@ func isGeminiV1(base string) bool {
 // generateContent REST API, translating between norma's Anthropic-shaped
 // content-block model and Gemini's contents/parts/functionDeclarations format.
 type geminiProvider struct {
-	cfg     Config
-	client  *http.Client
-	baseURL string
-	model   string
-	v1      bool
+	cfg         Config
+	client      *http.Client
+	baseURL     string
+	model       string
+	v1          bool
+	project     string
+	location    string
+	tokenSource *vertexTokenSource
 
 	callSeq atomic.Uint64
 
@@ -123,11 +127,48 @@ type geminiProvider struct {
 }
 
 func newGeminiProvider(cfg Config, client *http.Client) (*geminiProvider, error) {
-	baseURL := GeminiBaseWithVersion(cfg.BaseURL)
 	model := strings.TrimPrefix(strings.TrimSpace(cfg.Model), "models/")
 	if model == "" {
 		model = defaultGeminiModel
 	}
+	if cfg.Format == FormatVertex {
+		loc := strings.TrimSpace(cfg.VertexLocation)
+		if loc == "" {
+			loc = defaultVertexLocation
+		}
+		baseURL := VertexBaseWithVersion(cfg.BaseURL, loc)
+		tokenClient, err := llmhttp.NewClient(cfg.Proxy)
+		if err != nil {
+			return nil, err
+		}
+		tokenClient.Timeout = 30 * time.Second
+		ts, err := newVertexTokenSource(cfg, tokenClient)
+		if err != nil {
+			return nil, err
+		}
+		project := strings.TrimSpace(cfg.VertexProject)
+		if project == "" {
+			project = strings.TrimSpace(ts.creds.ProjectID)
+		}
+		if project == "" {
+			project = strings.TrimSpace(ts.creds.QuotaProject)
+		}
+		if project == "" {
+			return nil, fmt.Errorf("vertex: GCP project is required")
+		}
+		return &geminiProvider{
+			cfg:         cfg,
+			client:      client,
+			baseURL:     baseURL,
+			model:       model,
+			v1:          isGeminiV1(baseURL),
+			project:     project,
+			location:    loc,
+			tokenSource: ts,
+			sigCache:    make(map[string]string),
+		}, nil
+	}
+	baseURL := GeminiBaseWithVersion(cfg.BaseURL)
 	return &geminiProvider{
 		cfg:      cfg,
 		client:   client,
@@ -139,6 +180,9 @@ func newGeminiProvider(cfg Config, client *http.Client) (*geminiProvider, error)
 }
 
 func (p *geminiProvider) endpointURL(stream bool) string {
+	if p.cfg.Format == FormatVertex {
+		return VertexEndpointURL(p.baseURL, p.project, p.location, p.model, stream)
+	}
 	u := p.baseURL + "/models/" + url.PathEscape(p.model)
 	if stream {
 		return u + ":streamGenerateContent?alt=sse"
@@ -179,10 +223,23 @@ func (p *geminiProvider) lookupSignature(callID string) string {
 // ---- wire request types ----
 
 type geminiReq struct {
-	SystemInstruction *geminiContent   `json:"systemInstruction,omitempty"`
-	Contents          []geminiContent  `json:"contents"`
-	Tools             []geminiTool     `json:"tools,omitempty"`
-	GenerationConfig  *geminiGenConfig `json:"generationConfig,omitempty"`
+	SystemInstruction *geminiContent        `json:"systemInstruction,omitempty"`
+	Contents          []geminiContent       `json:"contents"`
+	Tools             []geminiTool          `json:"tools,omitempty"`
+	SafetySettings    []geminiSafetySetting `json:"safetySettings,omitempty"`
+	GenerationConfig  *geminiGenConfig      `json:"generationConfig,omitempty"`
+}
+
+type geminiSafetySetting struct {
+	Category  string `json:"category"`
+	Threshold string `json:"threshold"`
+}
+
+var defaultGeminiSafetySettings = []geminiSafetySetting{
+	{Category: "HARM_CATEGORY_HATE_SPEECH", Threshold: "BLOCK_NONE"},
+	{Category: "HARM_CATEGORY_DANGEROUS_CONTENT", Threshold: "BLOCK_NONE"},
+	{Category: "HARM_CATEGORY_HARASSMENT", Threshold: "BLOCK_NONE"},
+	{Category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", Threshold: "BLOCK_NONE"},
 }
 
 type geminiContent struct {
@@ -235,7 +292,8 @@ type geminiThinkingConfig struct {
 
 func (p *geminiProvider) buildBody(req llm.CompletionRequest) ([]byte, error) {
 	body := geminiReq{
-		Contents: p.toGeminiContents(req.Messages),
+		Contents:       p.toGeminiContents(req.Messages),
+		SafetySettings: defaultGeminiSafetySettings,
 	}
 	if sys := joinGeminiSystem(req.System); sys != "" {
 		body.SystemInstruction = &geminiContent{
@@ -603,14 +661,16 @@ func sanitizeGeminiSchema(schema map[string]any) map[string]any {
 
 	if constVal, ok := schema["const"]; ok {
 		if s, ok := constVal.(string); ok {
-			out["enum"] = []string{s}
+			if s != "" {
+				out["enum"] = []string{s}
+			}
 			if schemaType == "" {
 				schemaType = "string"
 				out["type"] = "string"
 			}
 		}
 	} else if rawEnum, ok := schema["enum"]; ok {
-		if enumStrs := toStringSlice(rawEnum); len(enumStrs) > 0 {
+		if enumStrs := nonEmptyStrings(toStringSlice(rawEnum)); len(enumStrs) > 0 {
 			out["enum"] = enumStrs
 			if schemaType == "" {
 				schemaType = "string"
@@ -728,6 +788,19 @@ func toStringSlice(v any) []string {
 	return nil
 }
 
+func nonEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // ---- wire response types ----
 
 type geminiResp struct {
@@ -795,7 +868,15 @@ func (p *geminiProvider) doRequest(ctx context.Context, endpoint string, body []
 			return nil, err
 		}
 		req.Header.Set("content-type", "application/json")
-		req.Header.Set("x-goog-api-key", p.cfg.APIKey)
+		if p.tokenSource != nil {
+			tok, tokErr := p.tokenSource.token(ctx)
+			if tokErr != nil {
+				return nil, tokErr
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+		} else {
+			req.Header.Set("x-goog-api-key", p.cfg.APIKey)
+		}
 		req.Header.Set("accept", accept)
 
 		resp, err := p.client.Do(req)
@@ -807,6 +888,9 @@ func (p *geminiProvider) doRequest(ctx context.Context, endpoint string, body []
 		switch {
 		case err != nil:
 			retryable = ctx.Err() == nil
+		case resp.StatusCode == http.StatusUnauthorized && p.tokenSource != nil && attempt == 0:
+			p.tokenSource.invalidate()
+			retryable = true
 		case isGeminiRetryableStatus(resp.StatusCode):
 			retryable = true
 		}

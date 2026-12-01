@@ -408,8 +408,13 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.VertexProject = p.VertexProject
+	if p.VertexLocation != "" {
+		cfg.VertexLocation = p.VertexLocation
+	}
+	cfg.VertexAuthMode = p.VertexAuthMode
 	s.applyProfileRetry(&cfg, p)
-	if cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
 		return cfg, false
 	}
 	s.cfgMu.Lock()
@@ -455,7 +460,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey,
-		Retry: retry,
+		Retry: retry, VertexProject: cfg.VertexProject, VertexLocation: cfg.VertexLocation, VertexAuthMode: cfg.VertexAuthMode,
 	})
 	if err != nil {
 		return err
@@ -597,8 +602,13 @@ func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
+	cfg.VertexProject = p.VertexProject
+	if p.VertexLocation != "" {
+		cfg.VertexLocation = p.VertexLocation
+	}
+	cfg.VertexAuthMode = p.VertexAuthMode
 	s.applyProfileRetry(&cfg, p)
-	if cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
 		return cfg, false
 	}
 	return cfg, true
@@ -1588,6 +1598,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		ContextWindowK  int     `json:"context_window_k"`
 		ThinkingType    string  `json:"thinking_type"`
 		ReasoningEffort string  `json:"reasoning_effort"`
+		VertexProject   string  `json:"vertex_project"`
+		VertexLocation  string  `json:"vertex_location"`
+		VertexAuthMode  string  `json:"vertex_auth_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1597,6 +1610,11 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
+	cfg.VertexProject = strings.TrimSpace(req.VertexProject)
+	if loc := strings.TrimSpace(req.VertexLocation); loc != "" {
+		cfg.VertexLocation = loc
+	}
+	cfg.VertexAuthMode = strings.TrimSpace(req.VertexAuthMode)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
@@ -1605,11 +1623,13 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.APIKey == "" {
 		s.cfgMu.Lock()
-		cfg.APIKey = s.llmCfg.APIKey // keep existing key if not re-entered
+		if cfg.Format == s.llmCfg.Format && !(cfg.Format == agent.FormatVertex && cfg.VertexAuthMode == "adc") {
+			cfg.APIKey = s.llmCfg.APIKey // keep existing key if not re-entered
+		}
 		s.cfgMu.Unlock()
 	}
-	if cfg.APIKey == "" {
-		writeErr(w, 400, "api_key required")
+	if !cfg.HasCredentials() {
+		writeErr(w, 400, "credentials required")
 		return
 	}
 	// Validate provider construction before persisting it as the active profile.
@@ -1647,6 +1667,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		ProfileID        *int64 `json:"profile_id"`         // 测已存 profile 时传入：api_key 为空则用它存的 key
 		Streaming        *bool  `json:"streaming"`          // 省略=流式，与保存 profile 时同一套默认
 		SessionHeaderKey string `json:"session_header_key"` // 非空=测试时也带该自定义会话头，值为一次性随机 session id
+		VertexProject    string `json:"vertex_project"`
+		VertexLocation   string `json:"vertex_location"`
+		VertexAuthMode   string `json:"vertex_auth_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1705,10 +1728,15 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 见 TestConnection)。opencode zen 等强制要求 x-opencode-session 的端点，缺了它
 	// 直接 400，必须在测试路径上也带上，否则"对话通、测试 400"。
 	cfg.SessionHeaderKey = req.SessionHeaderKey
+	cfg.VertexProject = strings.TrimSpace(req.VertexProject)
+	if loc := strings.TrimSpace(req.VertexLocation); loc != "" {
+		cfg.VertexLocation = loc
+	}
+	cfg.VertexAuthMode = strings.TrimSpace(req.VertexAuthMode)
 	// API Key 解析优先级：表单输入 > 指定 profile 存的 key > 全局配置的 key。
 	// 已存 profile 的 key 不回传浏览器，所以测试已存配置时表单为空，需从 DB 取。
 	// 会话头名同理：表单未带时用已存 profile 的值兜底。
-	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "") {
+	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "" || cfg.VertexProject == "" || cfg.VertexAuthMode == "") {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			if cfg.APIKey == "" {
 				cfg.APIKey = p.APIKey
@@ -1716,15 +1744,28 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			if cfg.SessionHeaderKey == "" {
 				cfg.SessionHeaderKey = p.SessionHeaderKey
 			}
+			if cfg.VertexProject == "" {
+				cfg.VertexProject = p.VertexProject
+			}
+			if strings.TrimSpace(req.VertexLocation) == "" && p.VertexLocation != "" {
+				cfg.VertexLocation = p.VertexLocation
+			}
+			if cfg.VertexAuthMode == "" {
+				cfg.VertexAuthMode = p.VertexAuthMode
+			}
 		}
 	}
-	if cfg.APIKey == "" {
+	if cfg.APIKey == "" && cfg.Format != agent.FormatVertex {
 		s.cfgMu.Lock()
 		cfg.APIKey = s.llmCfg.APIKey
 		s.cfgMu.Unlock()
 	}
-	if cfg.APIKey == "" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key"})
+	if !cfg.HasCredentials() {
+		if cfg.Format == agent.FormatVertex && cfg.VertexProject == "" {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 GCP Project"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key / 凭证"})
 		return
 	}
 	// 重试参数【不】带进连接测试:测试有 30s 硬超时,把配置的重试次数/长间隔叠上去
