@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Progress } from "@/components/ui/progress";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
@@ -46,6 +47,7 @@ import type {
   UsageStats,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { DashboardMobileView } from "@/mobile/views/dashboard-mobile";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -162,6 +164,7 @@ function SectionTitle({
 // ── page ─────────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+  const isMobile = useIsMobile();
   const { t: translate } = useLiveTranslation();
   const dailyTrendConfig = {
     input: { label: translate("overview.input"), color: "hsl(217 91% 60%)" },
@@ -555,6 +558,46 @@ export default function DashboardPage() {
   }
 
   // ── render ────────────────────────────────────────────────────────────────
+
+  if (isMobile) {
+    return (
+      <DashboardMobileView
+        stats={stats}
+        settings={settings}
+        systemMetrics={systemMetrics}
+        tasks={tasks}
+        findings={findings}
+        activity={activity}
+        traffic={traffic}
+        pending={pending}
+        llmProfiles={llmProfiles}
+        activeProfile={activeProfile}
+        tasksByStatus={tasksByStatus}
+        findingsBySev={findingsBySev}
+        sortedTasks={sortedTasks}
+        recentFindings={recentFindings}
+        recentActivity={recentActivity}
+        totalAssets={totalAssets}
+        assetByType={assetByType}
+        assetMax={assetMax}
+        assetTypeLabels={ASSET_TYPE_LABELS}
+        trafficByCodes={trafficByCodes}
+        trafficMax={trafficMax}
+        recentTraffic={recentTraffic}
+        tokenVersion={tokenVersion}
+        setTokenVersion={setTokenVersion}
+        tokenTab={tokenTab}
+        setTokenTab={setTokenTab}
+        tokenDays={tokenDays}
+        setTokenDays={setTokenDays}
+        tokenByProfile={tokenByProfile}
+        defaultProfileId={defaultProfileId}
+        displayedTokens={displayedTokens}
+        dailyTokenData={dailyTokenData}
+        dailyTrendConfig={dailyTrendConfig}
+      />
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col gap-4 pb-6">

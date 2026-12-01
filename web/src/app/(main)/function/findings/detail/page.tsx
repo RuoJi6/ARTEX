@@ -228,10 +228,10 @@ function FindingDetailInner() {
     <>
       <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
         {/* Sticky header */}
-        <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+        <header className="sticky top-12 z-10 flex flex-col gap-2 border-b bg-background/95 px-3 py-2.5 backdrop-blur md:top-0 md:px-4 lg:px-6">
           <div className="flex flex-wrap items-center gap-2">
-            <SidebarTrigger className="-ml-1" />
-            <Button asChild variant="ghost" size="icon" className="size-7">
+            <SidebarTrigger className="-ml-1 hidden md:inline-flex" />
+            <Button asChild variant="ghost" size="icon" className="hidden size-7 md:inline-flex">
               <Link href={backHref}>
                 <ArrowLeftIcon />
               </Link>
@@ -383,8 +383,8 @@ function FindingDetailInner() {
                 )}
               </div>
 
-              {/* 右栏：状态区 */}
-              <div className="flex min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:self-start">
+              {/* 右栏：状态区（移动端优先置顶便于单手改严重度与状态） */}
+              <div className="order-first flex min-w-0 flex-col gap-4 lg:sticky lg:top-24 lg:order-none lg:self-start">
                 <Card className="h-fit">
                   <CardHeader>
                     <CardTitle className="text-sm">{ui("screen.6320b4a8722a85")}</CardTitle>

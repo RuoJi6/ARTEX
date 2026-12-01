@@ -76,10 +76,10 @@ export function FindingCaseMemberRow({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-3 py-3 text-sm",
+        "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 text-sm sm:flex-nowrap sm:gap-3",
         nested
           ? "relative rounded-lg border bg-background px-3 before:absolute before:top-1/2 before:-left-4 before:w-4 before:border-border before:border-t sm:before:-left-5 sm:before:w-5"
-          : "border-b px-4 last:border-b-0",
+          : "border-b px-3.5 last:border-b-0 sm:px-4",
         !matched && "bg-muted/30",
       )}
     >
@@ -91,19 +91,19 @@ export function FindingCaseMemberRow({
         />
       ) : null}
       <StatusBadge domain="severity" value={f.severity} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <div className="order-last flex w-full min-w-0 flex-col gap-1 sm:order-none sm:w-auto sm:flex-1">
         <Link
-          className="truncate font-medium hover:underline"
+          className="line-clamp-2 font-medium leading-snug hover:underline sm:truncate"
           href={`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`}
         >
           #{id} {[f.name, f.vulnclass].find((v) => v?.trim()) ?? ui("screen.54b89f90127458")}
         </Link>
-        <span className="truncate text-muted-foreground text-xs">{f.summary}</span>
+        <span className="line-clamp-2 text-muted-foreground text-xs leading-relaxed sm:truncate">{f.summary}</span>
       </div>
       {!matched ? <Badge variant="outline">{ui("screen.7852ff0b787df8")}</Badge> : null}
       {f.inherited ? <Badge variant="outline">{ui("screen.44630dd91821d1")}</Badge> : null}
       <StatusBadge domain="finding" value={f.status} />
-      <Button asChild variant="ghost" size="sm">
+      <Button asChild variant="ghost" size="sm" className="ml-auto h-7 px-2 text-xs sm:ml-0 sm:h-8 sm:px-3 sm:text-sm">
         <Link href={`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`}>
           {ui("screen.a08bfa0c50e289")}
         </Link>
@@ -509,7 +509,7 @@ export function FindingCaseFolder({
             <FolderIcon className="size-5 shrink-0 text-muted-foreground" />
           )}
           <div className="flex min-w-0 flex-1 basis-2/3 flex-col gap-1 sm:basis-auto">
-            <CardTitle className="truncate text-sm">
+            <CardTitle className="line-clamp-2 text-sm leading-snug sm:truncate">
               <Link
                 className="hover:underline"
                 href={`/function/findings/case?id=${group.id}${contextTask ? `&context_task=${contextTask}` : ""}`}

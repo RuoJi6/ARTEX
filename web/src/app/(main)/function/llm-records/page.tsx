@@ -29,12 +29,15 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { LLMRecordDetail, LLMRecordItem, LLMTask } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { LLMRecordsMobileView } from "@/mobile/views/llm-records-mobile";
 
 function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -120,6 +123,7 @@ const PAGE_SIZES = [25, 50, 100];
 
 export default function LLMRecordsPage() {
   const { ui } = useUITranslation();
+  const isMobile = useIsMobile();
 
   const [page, setPage] = React.useState(0);
   const [size, setSize] = React.useState(50);
@@ -275,309 +279,446 @@ export default function LLMRecordsPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <RadioIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-xl font-semibold tracking-tight">{ui("screen.13d91ca2425df8")}</h1>
-          <Badge variant="secondary">{total}</Badge>
-        </div>
-      </div>
+      {isMobile ? (
+        <LLMRecordsMobileView
+          records={records}
+          loading={loading}
+          total={total}
+          session={session}
+          onSessionChange={setSession}
+          model={model}
+          onModelChange={setModel}
+          tasks={tasks}
+          pickedTask={pickedTask}
+          onPickedTaskChange={setPickedTask}
+          size={size}
+          onSizeChange={setSize}
+          pageSizes={PAGE_SIZES}
+          recEnabled={recEnabled}
+          recBusy={recBusy}
+          onToggleRecording={toggleRecording}
+          deleting={deleting}
+          onOpenDelete={() => setDeleteOpen(true)}
+          selectedId={selected?.id}
+          onSelect={setSelected}
+          formatTime={(ts) => fmtTime(ts, ui)}
+          formatLatency={fmtLatency}
+          formatTokens={fmtTokens}
+          page={page}
+          totalPages={totalPages}
+          rangeStart={rangeStart}
+          rangeEnd={rangeEnd}
+          onPageChange={setPage}
+        />
+      ) : (
+        <>
+          {/* Header */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <RadioIcon className="h-5 w-5 text-muted-foreground" />
+              <h1 className="text-xl font-semibold tracking-tight">{ui("screen.13d91ca2425df8")}</h1>
+              <Badge variant="secondary">{total}</Badge>
+            </div>
+          </div>
 
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={ui("screen.1d657e2e360859")}
-            value={session}
-            onChange={(e) => setSession(e.target.value)}
-            className="h-8 pl-8"
-          />
-        </div>
-        <Input placeholder="Model" className="h-8 w-48" value={model} onChange={(e) => setModel(e.target.value)} />
-        <Select value={pickedTask} onValueChange={setPickedTask}>
-          <SelectTrigger size="sm" className="w-56">
-            <SelectValue placeholder={ui("screen.09d99720f8d526")} />
-          </SelectTrigger>
-          <SelectContent>
-            {tasks.length === 0 ? (
-              <SelectItem value="__none__" disabled>
-                {ui("screen.e393f849bfa17d")}
-              </SelectItem>
-            ) : (
-              tasks.map((t) => (
-                <SelectItem key={t.task_id} value={t.task_id}>
-                  <span className="font-mono">#{t.task_id}</span>
-                  <span className="ml-2 text-muted-foreground">
-                    {ui("punctuation.da047c04c9")}
-                    {t.count}
-                    {ui("punctuation.f2e44c6c95")}
-                  </span>
-                </SelectItem>
-              ))
-            )}
-          </SelectContent>
-        </Select>
-        <Button
-          variant="destructive"
-          size="sm"
-          className="h-8"
-          disabled={!pickedTask || deleting}
-          title={pickedTask ? undefined : ui("screen.b53228399bde7f")}
-          onClick={() => setDeleteOpen(true)}
-        >
-          <Trash2Icon className="size-3.5" />
-          {ui("screen.4031e9aeef8be4")}
-        </Button>
-        <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PAGE_SIZES.map((n) => (
-              <SelectItem key={n} value={String(n)}>
-                {n} {ui("screen.785e3cd53901f4")}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {/* Recording on/off — off means no LLM calls are recorded */}
-        <div className="flex items-center gap-2 rounded-md border px-2.5 py-1">
-          <Switch
-            id="llm-rec-toggle"
-            size="sm"
-            checked={recEnabled}
-            onCheckedChange={toggleRecording}
-            disabled={recBusy}
-          />
-          <label
-            htmlFor="llm-rec-toggle"
-            className={cn(
-              "cursor-pointer text-xs font-medium select-none",
-              recEnabled ? "text-foreground" : "text-muted-foreground",
-            )}
-          >
-            {recEnabled ? ui("screen.2224a30ee2cdf9") : ui("screen.6744b4c6a9aa00")}
-          </label>
-        </div>
-
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {rangeStart}–{rangeEnd} / {total}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page <= 0}
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-          >
-            <ChevronLeftIcon />
-          </Button>
-          <span className="tabular-nums">
-            {page + 1} / {totalPages}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page + 1 >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-          >
-            <ChevronRightIcon />
-          </Button>
-        </div>
-      </div>
-
-      {/* History table + inline detail (Burp-style split) */}
-      <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col gap-3">
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-[130px]">{ui("screen.8b6ff498515bcc")}</TableHead>
-                  <TableHead className="w-[60px]">{ui("screen.5253040db8643c")}</TableHead>
-                  <TableHead className="w-[90px]">Worker</TableHead>
-                  <TableHead className="w-[100px]">Profile</TableHead>
-                  <TableHead className="w-[140px]">Model</TableHead>
-                  <TableHead className="w-[70px]">{ui("screen.18045b8c40f135")}</TableHead>
-                  <TableHead className="w-[90px]">Tokens</TableHead>
-                  <TableHead className="w-[60px]">{ui("screen.6320b4a8722a85")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading && records.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : records.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {ui("screen.d4b9daf8e0b415")}
-                    </TableCell>
-                  </TableRow>
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative max-w-sm flex-1">
+              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder={ui("screen.1d657e2e360859")}
+                value={session}
+                onChange={(e) => setSession(e.target.value)}
+                className="h-8 pl-8"
+              />
+            </div>
+            <Input placeholder="Model" className="h-8 w-48" value={model} onChange={(e) => setModel(e.target.value)} />
+            <Select value={pickedTask} onValueChange={setPickedTask}>
+              <SelectTrigger size="sm" className="w-56">
+                <SelectValue placeholder={ui("screen.09d99720f8d526")} />
+              </SelectTrigger>
+              <SelectContent>
+                {tasks.length === 0 ? (
+                  <SelectItem value="__none__" disabled>
+                    {ui("screen.e393f849bfa17d")}
+                  </SelectItem>
                 ) : (
-                  records.map((rec) => (
-                    <TableRow
-                      key={rec.id}
-                      className={cn("cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
-                      onClick={() => setSelected(rec)}
-                    >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {fmtTime(rec.ts, ui)}
-                      </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">
-                        {rec.task_id ? `#${rec.task_id}` : "-"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-xs font-mono">
-                          {rec.worker || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <span className="text-xs">{rec.profile_name || "-"}</span>
-                      </TableCell>
-                      <TableCell>
-                        <span className="text-xs font-mono">{rec.model || "-"}</span>
-                      </TableCell>
-                      <TableCell>
-                        <span className={cn("text-xs", rec.latency_ms > 30000 && "text-amber-500")}>
-                          {fmtLatency(rec.latency_ms)}
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        <span className="text-xs">
-                          {fmtTokens(rec.input_tokens)} / {fmtTokens(rec.output_tokens)}
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        {rec.status === "ok" ? (
-                          <Badge variant="secondary" className="text-xs text-emerald-600">
-                            OK
-                          </Badge>
-                        ) : (
-                          <Badge variant="destructive" className="text-xs">
-                            Error
-                          </Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
+                  tasks.map((t) => (
+                    <SelectItem key={t.task_id} value={t.task_id}>
+                      <span className="font-mono">#{t.task_id}</span>
+                      <span className="ml-2 text-muted-foreground">
+                        {ui("punctuation.da047c04c9")}
+                        {t.count}
+                        {ui("punctuation.f2e44c6c95")}
+                      </span>
+                    </SelectItem>
                   ))
                 )}
-              </TableBody>
-            </Table>
-          </div>
-        </Card>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="destructive"
+              size="sm"
+              className="h-8"
+              disabled={!pickedTask || deleting}
+              title={pickedTask ? undefined : ui("screen.b53228399bde7f")}
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2Icon className="size-3.5" />
+              {ui("screen.4031e9aeef8be4")}
+            </Button>
+            <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
+              <SelectTrigger size="sm" className="w-28">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZES.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n} {ui("screen.785e3cd53901f4")}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-        {/* Inline detail panel */}
-        {selected && (
-          <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
-            {/* Detail header */}
-            <div className="flex items-center gap-2 border-b px-3 py-2">
-              <Badge variant="outline" className="text-xs font-mono">
-                #{selected.id}
-              </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
-                {selected.profile_name || "-"}
-              </Badge>
-              <Badge variant="outline" className="text-xs font-mono">
-                {selected.model || "-"}
-              </Badge>
-              {selected.task_id && (
-                <Badge variant="outline" className="text-xs font-mono">
-                  {ui("screen.e5b1cc0dc459e5")}
-                  {selected.task_id}
-                </Badge>
-              )}
-              <span className="text-xs text-muted-foreground">{fmtTime(selected.ts, ui)}</span>
-              <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
-                {fmtLatency(selected.latency_ms)}
-              </span>
-              {selected.status === "ok" ? (
-                <Badge variant="secondary" className="text-xs text-emerald-600">
-                  OK
-                </Badge>
-              ) : (
-                <Badge variant="destructive" className="text-xs">
-                  Error
-                </Badge>
-              )}
-              {/* 原文视图开关。旧记录没有原文，此时禁用而非静默回退，避免看着像
-                  「原文与解析一致」。 */}
-              <Button
-                variant={showRaw ? "secondary" : "ghost"}
+            {/* Recording on/off — off means no LLM calls are recorded */}
+            <div className="flex items-center gap-2 rounded-md border px-2.5 py-1">
+              <Switch
+                id="llm-rec-toggle"
                 size="sm"
-                className="ml-auto h-7 shrink-0 text-xs"
-                disabled={!hasRaw}
-                title={hasRaw ? ui("screen.19f79173a59136") : ui("screen.c482170f4a8b54")}
-                onClick={() => setRawView((v) => !v)}
+                checked={recEnabled}
+                onCheckedChange={toggleRecording}
+                disabled={recBusy}
+              />
+              <label
+                htmlFor="llm-rec-toggle"
+                className={cn(
+                  "cursor-pointer text-xs font-medium select-none",
+                  recEnabled ? "text-foreground" : "text-muted-foreground",
+                )}
               >
-                {ui("screen.354b28c8533345")}
+                {recEnabled ? ui("screen.2224a30ee2cdf9") : ui("screen.6744b4c6a9aa00")}
+              </label>
+            </div>
+
+            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {rangeStart}–{rangeEnd} / {total}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page <= 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                <ChevronLeftIcon />
               </Button>
-              <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => setSelected(null)}>
-                <XIcon />
+              <span className="tabular-nums">
+                {page + 1} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page + 1 >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              >
+                <ChevronRightIcon />
               </Button>
             </div>
-            {/* Request / Response split */}
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
-              <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
-                  <span>Request{showRaw && ui("screen.9dfd168391d829")}</span>
-                  <CopyButton text={reqText || ""} />
-                </div>
-                <div className="min-h-0 flex-1 overflow-auto">
-                  {detailLoading ? (
-                    <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      {ui("screen.44acd119459d6d")}
-                    </div>
-                  ) : (
-                    <pre className="p-3 font-mono text-xs break-all whitespace-pre-wrap">
-                      <HttpPacketSyntax
-                        raw={reqText || ""}
-                        lineNumbers={false}
-                        emptyFallback={ui("screen.fa8bc5e925f9f7")}
-                      />
-                    </pre>
-                  )}
-                </div>
+          </div>
+
+          {/* History table + inline detail (Burp-style split) */}
+          <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col gap-3">
+            <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+              <div className="min-h-0 flex-1 overflow-auto">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-card">
+                    <TableRow>
+                      <TableHead className="w-[130px]">{ui("screen.8b6ff498515bcc")}</TableHead>
+                      <TableHead className="w-[60px]">{ui("screen.5253040db8643c")}</TableHead>
+                      <TableHead className="w-[90px]">Worker</TableHead>
+                      <TableHead className="w-[100px]">Profile</TableHead>
+                      <TableHead className="w-[140px]">Model</TableHead>
+                      <TableHead className="w-[70px]">{ui("screen.18045b8c40f135")}</TableHead>
+                      <TableHead className="w-[90px]">Tokens</TableHead>
+                      <TableHead className="w-[60px]">{ui("screen.6320b4a8722a85")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {loading && records.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-12 text-center">
+                          <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                        </TableCell>
+                      </TableRow>
+                    ) : records.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
+                          {ui("screen.d4b9daf8e0b415")}
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      records.map((rec) => (
+                        <TableRow
+                          key={rec.id}
+                          className={cn("cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
+                          onClick={() => setSelected(rec)}
+                        >
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            {fmtTime(rec.ts, ui)}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono text-muted-foreground">
+                            {rec.task_id ? `#${rec.task_id}` : "-"}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-xs font-mono">
+                              {rec.worker || "-"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <span className="text-xs">{rec.profile_name || "-"}</span>
+                          </TableCell>
+                          <TableCell>
+                            <span className="text-xs font-mono">{rec.model || "-"}</span>
+                          </TableCell>
+                          <TableCell>
+                            <span className={cn("text-xs", rec.latency_ms > 30000 && "text-amber-500")}>
+                              {fmtLatency(rec.latency_ms)}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <span className="text-xs">
+                              {fmtTokens(rec.input_tokens)} / {fmtTokens(rec.output_tokens)}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            {rec.status === "ok" ? (
+                              <Badge variant="secondary" className="text-xs text-emerald-600">
+                                OK
+                              </Badge>
+                            ) : (
+                              <Badge variant="destructive" className="text-xs">
+                                Error
+                              </Badge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
               </div>
-              <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
-                  <span>Response{showRaw && ui("screen.0513fa2ad8e0e3")}</span>
-                  <CopyButton text={respText || ""} />
-                </div>
-                <div className="min-h-0 flex-1 overflow-auto">
-                  {detailLoading ? (
-                    <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      {ui("screen.44acd119459d6d")}
-                    </div>
+            </Card>
+
+            {/* Inline detail panel */}
+            {selected && (
+              <Card className="flex h-[42%] min-h-0 flex-col overflow-hidden py-0">
+                {/* Detail header */}
+                <div className="flex items-center gap-2 border-b px-3 py-2">
+                  <Badge variant="outline" className="text-xs font-mono">
+                    #{selected.id}
+                  </Badge>
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {selected.profile_name || "-"}
+                  </Badge>
+                  <Badge variant="outline" className="text-xs font-mono">
+                    {selected.model || "-"}
+                  </Badge>
+                  {selected.task_id && (
+                    <Badge variant="outline" className="text-xs font-mono">
+                      {ui("screen.e5b1cc0dc459e5")}
+                      {selected.task_id}
+                    </Badge>
+                  )}
+                  <span className="text-xs text-muted-foreground">{fmtTime(selected.ts, ui)}</span>
+                  <span className={cn("text-xs", selected.latency_ms > 30000 && "text-amber-500")}>
+                    {fmtLatency(selected.latency_ms)}
+                  </span>
+                  {selected.status === "ok" ? (
+                    <Badge variant="secondary" className="text-xs text-emerald-600">
+                      OK
+                    </Badge>
                   ) : (
-                    <pre
-                      className={cn(
-                        "p-3 font-mono text-xs break-all whitespace-pre-wrap",
-                        selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                    <Badge variant="destructive" className="text-xs">
+                      Error
+                    </Badge>
+                  )}
+                  {/* 原文视图开关。旧记录没有原文，此时禁用而非静默回退，避免看着像
+                  「原文与解析一致」。 */}
+                  <Button
+                    variant={showRaw ? "secondary" : "ghost"}
+                    size="sm"
+                    className="ml-auto h-7 shrink-0 text-xs"
+                    disabled={!hasRaw}
+                    title={hasRaw ? ui("screen.19f79173a59136") : ui("screen.c482170f4a8b54")}
+                    onClick={() => setRawView((v) => !v)}
+                  >
+                    {ui("screen.354b28c8533345")}
+                  </Button>
+                  <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => setSelected(null)}>
+                    <XIcon />
+                  </Button>
+                </div>
+                {/* Request / Response split */}
+                <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
+                  <div className="flex min-h-0 min-w-0 flex-col">
+                    <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                      <span>Request{showRaw && ui("screen.9dfd168391d829")}</span>
+                      <CopyButton text={reqText || ""} />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto">
+                      {detailLoading ? (
+                        <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                          {ui("screen.44acd119459d6d")}
+                        </div>
+                      ) : (
+                        <pre className="p-3 font-mono text-xs break-all whitespace-pre-wrap">
+                          <HttpPacketSyntax
+                            raw={reqText || ""}
+                            lineNumbers={false}
+                            emptyFallback={ui("screen.fa8bc5e925f9f7")}
+                          />
+                        </pre>
                       )}
-                    >
-                      <HttpPacketSyntax
-                        raw={respText || ""}
-                        lineNumbers={false}
-                        emptyFallback={ui("screen.fa8bc5e925f9f7")}
-                      />
-                    </pre>
-                  )}
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 min-w-0 flex-col">
+                    <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                      <span>Response{showRaw && ui("screen.0513fa2ad8e0e3")}</span>
+                      <CopyButton text={respText || ""} />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto">
+                      {detailLoading ? (
+                        <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                          {ui("screen.44acd119459d6d")}
+                        </div>
+                      ) : (
+                        <pre
+                          className={cn(
+                            "p-3 font-mono text-xs break-all whitespace-pre-wrap",
+                            selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                          )}
+                        >
+                          <HttpPacketSyntax
+                            raw={respText || ""}
+                            lineNumbers={false}
+                            emptyFallback={ui("screen.fa8bc5e925f9f7")}
+                          />
+                        </pre>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-          </Card>
-        )}
-      </div>
+              </Card>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* 移动端详情抽屉 */}
+      {isMobile && (
+        <Sheet open={selected !== null} onOpenChange={(open) => !open && setSelected(null)}>
+          <SheetContent className="w-full! max-w-none! gap-0 p-0">
+            {selected && (
+              <>
+                <SheetHeader className="border-b px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-1.5 pr-8">
+                    <Badge variant="outline" className="font-mono text-xs">
+                      #{selected.id}
+                    </Badge>
+                    {selected.status === "ok" ? (
+                      <Badge variant="secondary" className="text-emerald-600 text-xs">
+                        OK
+                      </Badge>
+                    ) : (
+                      <Badge variant="destructive" className="text-xs">
+                        Error
+                      </Badge>
+                    )}
+                    <span className={cn("text-xs tabular-nums", selected.latency_ms > 30000 && "text-amber-500")}>
+                      {fmtLatency(selected.latency_ms)}
+                    </span>
+                    <Button
+                      variant={showRaw ? "secondary" : "outline"}
+                      size="sm"
+                      className="ml-auto h-7 text-xs"
+                      disabled={!hasRaw}
+                      onClick={() => setRawView((v) => !v)}
+                    >
+                      {ui("screen.354b28c8533345")}
+                    </Button>
+                  </div>
+                  <SheetTitle className="break-all font-mono text-sm">{selected.model || "-"}</SheetTitle>
+                  <SheetDescription className="flex flex-wrap items-center gap-2 text-xs">
+                    <span>{fmtTime(selected.ts, ui)}</span>
+                    {selected.profile_name && <span>{selected.profile_name}</span>}
+                    {selected.task_id && (
+                      <span className="font-mono">
+                        {ui("screen.e5b1cc0dc459e5")}
+                        {selected.task_id}
+                      </span>
+                    )}
+                  </SheetDescription>
+                </SheetHeader>
+                <div className="grid min-h-0 flex-1 grid-rows-2 divide-y">
+                  <div className="flex min-h-0 min-w-0 flex-col">
+                    <div className="flex items-center justify-between border-b px-4 py-1.5 font-medium text-muted-foreground text-xs">
+                      <span>Request{showRaw && ui("screen.9dfd168391d829")}</span>
+                      <CopyButton text={reqText || ""} />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto">
+                      {detailLoading ? (
+                        <div className="flex items-center gap-2 p-4 text-muted-foreground text-xs">
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                          {ui("screen.44acd119459d6d")}
+                        </div>
+                      ) : (
+                        <pre className="break-all whitespace-pre-wrap p-4 font-mono text-xs">
+                          <HttpPacketSyntax
+                            raw={reqText || ""}
+                            lineNumbers={false}
+                            emptyFallback={ui("screen.fa8bc5e925f9f7")}
+                          />
+                        </pre>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 min-w-0 flex-col">
+                    <div className="flex items-center justify-between border-b px-4 py-1.5 font-medium text-muted-foreground text-xs">
+                      <span>Response{showRaw && ui("screen.0513fa2ad8e0e3")}</span>
+                      <CopyButton text={respText || ""} />
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-auto">
+                      {detailLoading ? (
+                        <div className="flex items-center gap-2 p-4 text-muted-foreground text-xs">
+                          <Loader2Icon className="size-3.5 animate-spin" />
+                          {ui("screen.44acd119459d6d")}
+                        </div>
+                      ) : (
+                        <pre
+                          className={cn(
+                            "break-all whitespace-pre-wrap p-4 font-mono text-xs",
+                            selected.status !== "ok" && "text-red-600 dark:text-red-400",
+                          )}
+                        >
+                          <HttpPacketSyntax
+                            raw={respText || ""}
+                            lineNumbers={false}
+                            emptyFallback={ui("screen.fa8bc5e925f9f7")}
+                          />
+                        </pre>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </SheetContent>
+        </Sheet>
+      )}
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>

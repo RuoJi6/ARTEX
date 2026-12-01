@@ -89,7 +89,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex h-dvh">
+    <div className="flex min-h-dvh">
       {/* Left panel */}
       <div className="hidden flex-col items-center justify-center bg-primary p-12 text-center lg:flex lg:w-1/3">
         <div className="relative flex items-center justify-center">
@@ -102,11 +102,15 @@ export default function LoginPage() {
       </div>
 
       {/* Right panel */}
-      <div className="flex w-full items-center justify-center bg-background p-8 lg:w-2/3">
-        <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
-          <div className="space-y-4 text-center">
+      <div className="mobile-safe-top mobile-safe-bottom flex w-full items-center justify-center overflow-y-auto bg-background px-5 py-12 sm:p-8 lg:w-2/3">
+        <div className="w-full max-w-md space-y-7 py-4 sm:space-y-10 sm:py-16 lg:py-32">
+          <div className="space-y-3 text-center sm:space-y-4">
+            <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary shadow-sm lg:hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/logo.png" alt="ARTEX" width={36} height={36} className="size-9 brightness-0 invert" />
+            </div>
             <h2 className="text-2xl font-medium tracking-tight">{t("auth.login")}</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">{t("auth.welcome")}</p>
+            <p className="mx-auto max-w-xl text-sm text-muted-foreground sm:text-base">{t("auth.welcome")}</p>
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">

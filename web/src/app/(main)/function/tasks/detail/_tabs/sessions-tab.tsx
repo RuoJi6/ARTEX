@@ -1607,14 +1607,14 @@ export function SessionsTab({
         沿用 13rem 会白白吃掉 3rem 的记录高度。 */}
       <div
         className={cn(
-          "grid h-[calc(100svh-10rem)] min-h-0 grid-cols-1 gap-4",
+          "grid h-[calc(100dvh-9.5rem)] min-h-0 grid-cols-1 gap-3",
           listOpen ? "grid-rows-[minmax(0,40svh)_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]",
-          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)]",
+          "lg:h-[calc(100svh-13rem)] lg:grid-cols-[18rem_1fr] lg:grid-rows-[minmax(0,1fr)] lg:gap-4",
         )}
       >
         {/* Left: session list */}
         <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card">
-          <div className="border-b px-3 py-2">
+          <div className={cn("px-3 py-2", listOpen ? "border-b" : "lg:border-b")}>
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1665,7 +1665,12 @@ export function SessionsTab({
             {taskTokens && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  <div
+                    className={cn(
+                      "mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground",
+                      !listOpen && "hidden lg:flex",
+                    )}
+                  >
                     <span>{ui("screen.a6304c4eebab4b")}</span>
                     <span>·</span>
                     <TokenMetrics

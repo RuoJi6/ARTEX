@@ -43,6 +43,7 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { LLMProfile, Task } from "@/lib/types";
 import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
+import { TaskDetailMobileHeader } from "@/mobile/views/task-detail-mobile-header";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -481,8 +482,99 @@ function TaskDetailInner() {
       }}
       className="flex flex-1 flex-col gap-0"
     >
-      {/* Top fixed area */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+      {/* Mobile compact sticky header */}
+      <TaskDetailMobileHeader
+        task={task}
+        terminal={terminal}
+        engineMode={engineMode}
+        activeTab={tab}
+        onSelectTab={(value) => {
+          setTab(value);
+          const params = new URLSearchParams(searchParams.toString());
+          params.set("tab", value);
+          params.delete("session");
+          router.replace(`/function/tasks/detail?${params.toString()}`, { scroll: false });
+        }}
+        tabs={TABS(ui)}
+        interceptPendingCount={interceptPendingCount}
+        controlButton={
+          <Button size="sm" variant={controlVariant} className="h-7 rounded-full px-2.5 text-xs" onClick={togglePause} disabled={terminal}>
+            {controlIcon}
+            {controlLabel}
+          </Button>
+        }
+        llmControlSlot={<TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
+        workerControlSlot={
+          <TaskWorkerControl
+            key={`mobile-worker-${task.id}`}
+            task={task}
+            onUpdated={(updated) => {
+              setTask(updated);
+              load();
+            }}
+          />
+        }
+        archiveControlSlot={
+          canArchive ? (
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="sm" variant="outline" disabled={archiving}>
+                  {archiving ? <Spinner /> : <ArchiveIcon />}
+                  {ui("screen.3eecd09d0bae8f")}
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {ui("screen.298f599bebbbb5")}
+                    {task.id}
+                    {ui("punctuation.d6a4e79b56")}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>{ui("screen.edf90f6ca73fe6")}</AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>{ui("screen.2cd0f3be8738a8")}</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void archiveTask()}>
+                    {ui("screen.7850c90df42f60")}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          ) : null
+        }
+        pauseBannerSlot={
+          task.paused && task.pause_reason ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+              <span>
+                {ui("screen.1d14080c509213")}
+                {task.pause_reason === "paused_by_proxy" ? ui("screen.18d8e0c91ff80d") : task.pause_reason}
+              </span>
+              {task.pause_reason === "paused_by_proxy" && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="ml-auto h-6 px-2 text-[11px]"
+                  onClick={() =>
+                    api
+                      .testTaskProxy(task.id)
+                      .then((r) =>
+                        r.ok
+                          ? (toast.success(ui("screen.1eb30f37b2b98e")), load())
+                          : toast.error(r.error || ui("screen.d930b3659bf944")),
+                      )
+                      .catch((e) => toast.error((e as Error).message))
+                  }
+                >
+                  {ui("screen.75babbd492ea66")}
+                </Button>
+              )}
+            </div>
+          ) : undefined
+        }
+      />
+
+      {/* Top fixed area (desktop) */}
+      <header className="sticky top-0 z-10 hidden flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur md:flex lg:px-6">
         <div className="flex items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">

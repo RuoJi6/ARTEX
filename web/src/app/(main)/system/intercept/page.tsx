@@ -774,23 +774,23 @@ export default function InterceptPage() {
   // ---- render ----
 
   return (
-    <div className="flex flex-1 flex-col gap-5 p-6">
+    <div className="flex flex-1 flex-col gap-4 p-0 md:gap-5 md:p-6">
       {/* ---- header ---- */}
       <div className="flex items-center gap-2.5">
-        <ShieldAlertIcon className="h-5 w-5 shrink-0" />
+        <ShieldAlertIcon className="hidden h-5 w-5 shrink-0 md:block" />
         <div>
-          <h1 className="text-lg font-semibold leading-tight">{ui("screen.52619a5f4ae8ed")}</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">{ui("screen.d9bb36ccdd362b")}</p>
+          <h1 className="hidden text-lg font-semibold leading-tight md:block">{ui("screen.52619a5f4ae8ed")}</h1>
+          <p className="text-muted-foreground text-xs md:mt-0.5 md:text-sm">{ui("screen.d9bb36ccdd362b")}</p>
         </div>
       </div>
 
       {/* ---- 拦截范围信息条（规则匹配与模型兜底共用：不在范围内的工具两者都不介入）---- */}
       <div
-        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${
+        className={`flex flex-col items-stretch justify-between gap-2.5 rounded-lg border px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:px-4 ${
           scopeTools.length === 0 ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : "bg-muted/40"
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:flex-nowrap sm:text-sm">
           <ListFilterIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium">{ui("screen.7c341811f166c3")}</span>
           {scopeTools.length === 0 ? (
@@ -800,7 +800,7 @@ export default function InterceptPage() {
               <Badge variant="secondary" className="shrink-0">
                 {scopeTools.length} {ui("screen.e43b2a10830f3e")}
               </Badge>
-              <span className="truncate text-muted-foreground" title={scopeTools.join("、")}>
+              <span className="break-words text-muted-foreground sm:truncate" title={scopeTools.join("、")}>
                 {scopeTools.join("、")}
               </span>
             </>
@@ -809,7 +809,7 @@ export default function InterceptPage() {
         <Button
           variant={scopeTools.length === 0 ? "default" : "outline"}
           size="sm"
-          className="shrink-0"
+          className="w-full shrink-0 sm:w-auto"
           onClick={openScope}
         >
           <ListFilterIcon className="h-4 w-4" />
@@ -824,8 +824,8 @@ export default function InterceptPage() {
         </TabsList>
 
         {/* ---- tab: 拦截规则 ---- */}
-        <TabsContent value="rules" className="mt-4 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-3">
+        <TabsContent value="rules" className="mt-4 flex flex-col gap-3 md:gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 md:gap-3">
             <p className="text-xs text-muted-foreground">{ui("screen.5a8998803f2d97")}</p>
             <Button onClick={openNew} size="sm" className="shrink-0">
               <PlusIcon className="h-4 w-4" />
@@ -833,7 +833,65 @@ export default function InterceptPage() {
             </Button>
           </div>
 
-          <Card>
+          {/* 移动端卡片流 */}
+          <div className="flex flex-col gap-2 md:hidden">
+            {loading ? (
+              <Card className="p-6 text-muted-foreground text-sm">{ui("screen.4927a53bcc886a")}</Card>
+            ) : rules.length === 0 ? (
+              <Card className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
+                <p className="text-muted-foreground text-sm">{ui("screen.ee2d5612330ee7")}</p>
+                <Button size="sm" variant="outline" onClick={openNew}>
+                  <PlusIcon className="h-4 w-4" />
+                  {ui("screen.319141119ec9d7")}
+                </Button>
+              </Card>
+            ) : (
+              rules.map((rule) => (
+                <Card key={rule.id} className={`gap-2 p-3 ${!rule.enabled ? "opacity-50" : ""}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="h-5 px-1.5 font-mono text-[11px] tabular-nums">
+                        #{rule.priority}
+                      </Badge>
+                      <ActionBadge action={rule.action} />
+                      <Badge variant="secondary" className="h-5 px-1.5 font-normal text-[10px]">
+                        {rule.match_target === "tool_name" ? ui("screen.71e75afde6e4cb") : ui("screen.6495aeb002d4bd")}
+                      </Badge>
+                      <Badge variant="secondary" className="h-5 px-1.5 font-normal text-[10px]">
+                        {rule.match_type === "regex" ? ui("screen.75b304aa942099") : ui("screen.6aaf0b1804f99c")}
+                      </Badge>
+                    </div>
+                    <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+                  </div>
+
+                  <div className="break-words font-medium text-sm">{rule.name}</div>
+
+                  <code className="block break-all rounded-md bg-muted/70 px-2 py-1.5 font-mono text-xs">
+                    {rule.pattern}
+                  </code>
+
+                  <div className="flex items-center justify-end gap-1 border-t pt-1.5">
+                    <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-xs" onClick={() => openEdit(rule)}>
+                      <PencilIcon className="h-3.5 w-3.5" />
+                      {ui("screen.5651346f0b04f5")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 gap-1 px-2 text-destructive text-xs hover:text-destructive"
+                      onClick={() => handleDelete(rule.id)}
+                    >
+                      <Trash2Icon className="h-3.5 w-3.5" />
+                      {ui("screen.a3ea3c17b401bd")}
+                    </Button>
+                  </div>
+                </Card>
+              ))
+            )}
+          </div>
+
+          <Card className="hidden md:block">
             <CardContent className="p-0">
               {loading ? (
                 <p className="p-6 text-sm text-muted-foreground">{ui("screen.4927a53bcc886a")}</p>

@@ -43,6 +43,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -58,6 +59,7 @@ import type {
   Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { FindingsMobileView } from "@/mobile/views/findings-mobile";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
 import {
@@ -138,6 +140,7 @@ const EMPTY_STATS: FindingStats = {
 };
 
 export default function FindingsPage() {
+  const isMobile = useIsMobile();
   const { ui, liveUI } = useUITranslation();
 
   const { t } = useTranslation();
@@ -982,7 +985,7 @@ export default function FindingsPage() {
 
   // 平铺视图与资产视图右侧是同一张表 + 同一份分页,只是筛选条件不同。
   const flatListCard = (
-    <Card className="gap-0 py-0">
+    <Card className="gap-0 overflow-hidden py-0">
       <CardContent className="px-0">
         {flat.loading && !flat.loaded ? (
           <div className="flex min-h-36 items-center justify-center">
@@ -1016,178 +1019,237 @@ export default function FindingsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">{ui("screen.10493d06b90f6b")}</h1>
-          <p className="text-muted-foreground text-sm">{ui("screen.ca66d0605ee54c")}</p>
-        </div>
-        <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
-          <TabsList>
-            <TabsTrigger value="cases">{ui("screen.f8524eae6e2203")}</TabsTrigger>
-            <TabsTrigger value="flat">{ui("screen.69c04c96fe6017")}</TabsTrigger>
-            <TabsTrigger value="grouped">{ui("screen.db5e08278bfd13")}</TabsTrigger>
-            <TabsTrigger value="asset">{ui("screen.ee7a3d75fc91e4")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </div>
-      <div className="flex flex-1 flex-col gap-4 md:gap-6">
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          {statCards.map((stat) => {
-            const StatIcon = stat.icon;
-            return (
-              <Card key={stat.label} className="gap-1 py-4">
-                <CardHeader className="px-4">
-                  <CardDescription>{stat.label}</CardDescription>
-                  <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
-                    <StatIcon className="size-5" aria-hidden="true" />
-                    {stat.value}
-                  </CardTitle>
-                </CardHeader>
-              </Card>
-            );
-          })}
-        </div>
-
-        <div className="scrollbar-none flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
-          <InputGroup className="w-72 shrink-0">
-            <InputGroupInput
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder={ui("screen.3e04372feb7849")}
-              aria-label={ui("screen.3e04372feb7849")}
+      {isMobile ? (
+        <FindingsMobileView
+          view={view}
+          onViewChange={setView}
+          stats={stats}
+          search={search}
+          onSearchChange={setSearch}
+          severity={severity}
+          onSeverityChange={setSeverity}
+          status={status}
+          onStatusChange={setStatus}
+          vulnclass={vulnclass}
+          onVulnclassChange={setVulnclass}
+          task={task}
+          onTaskChange={setTask}
+          sort={sort}
+          onSortChange={setSort}
+          findingStatuses={FINDING_STATUSES}
+          unassignedTaskValue={UNASSIGNED_TASK}
+          dateFilterSlot={<FindingDateFilter value={dateRange} onChange={setDateRange} />}
+          reviewPanelSlot={
+            <FindingCaseReviewPanel
+              taskId={task === "all" || task === UNASSIGNED_TASK ? undefined : task}
+              refreshKey={reviewRefreshKey}
+              onChange={refreshAfterAutoMerge}
             />
-            <InputGroupAddon>
-              <SearchIcon aria-hidden="true" />
-            </InputGroupAddon>
-          </InputGroup>
-
-          <ToggleGroup
-            type="single"
-            value={severity}
-            onValueChange={(value) => value && setSeverity(value as "all" | Severity)}
-            variant="outline"
-            size="sm"
-            spacing={0}
-          >
-            {SEVERITY_FILTER_OPTIONS.map(([val]) => (
-              <ToggleGroupItem
-                key={val}
-                value={val}
-                aria-label={ui("screen.53d32aa661fad3", {
-                  v0: val === "all" ? t("common.all") : t(`status.severity.${val}`),
-                })}
-              >
-                {val === "all" ? t("common.all") : t(`status.severity.${val}`)}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-
-          <Select value={status} onValueChange={(v) => setStatus(v as "all" | FindingStatus)}>
-            <SelectTrigger size="sm" className="w-32 shrink-0">
-              <SelectValue placeholder={ui("screen.6320b4a8722a85")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{ui("screen.0a379c1e7398fb")}</SelectItem>
-              {FINDING_STATUSES.map((st) => (
-                <SelectItem key={st} value={st}>
-                  {statusMeta("finding", st, t).label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select value={vulnclass} onValueChange={setVulnclass}>
-            <SelectTrigger size="sm" className="w-40 shrink-0">
-              <SelectValue placeholder={ui("screen.5600494fad709b")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{ui("screen.267c4a7a86dd18")}</SelectItem>
-              {stats.vulnclasses.map((vc) => (
-                <SelectItem key={vc} value={vc}>
-                  {vc}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select value={task} onValueChange={setTask}>
-            <SelectTrigger size="sm" className="w-48 shrink-0">
-              <SelectValue placeholder={ui("screen.5253040db8643c")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{ui("screen.6ff947356394e3")}</SelectItem>
-              <SelectItem value={UNASSIGNED_TASK}>{ui("screen.dde6973aeb2ebd")}</SelectItem>
-              {(stats.tasks ?? []).map((t) => {
-                const id = String(t.id);
-                const label = t.name || t.description || ui("screen.7745921f06386f", { v0: id });
+          }
+          flatItems={flat.items}
+          flatLoading={flat.loading}
+          flatLoaded={flat.loaded}
+          flatPaginationSlot={
+            <TablePagination
+              page={flatPage}
+              pageSize={flatPageSize}
+              total={flat.total}
+              onPageChange={setFlatPage}
+              onPageSizeChange={(nextSize) => {
+                setFlatPageSize(nextSize);
+                setFlatPage(1);
+              }}
+              pageSizeOptions={[10, 20, 50, 100]}
+            />
+          }
+          reviewing={reviewing}
+          canAutoMerge={!(statsLoaded && stats.total < 2)}
+          onAutoMerge={() => void doAutoMerge()}
+          onExport={openExport}
+          onCleanup={openCleanup}
+          canCleanup={!(cleaning || (statsLoaded && !hasActiveFilters && stats.total === 0 && selectedIds.size === 0))}
+          onStatusItemChange={(f, nextSt) => void updateStatus(f, nextSt)}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">{ui("screen.10493d06b90f6b")}</h1>
+            <p className="text-muted-foreground text-sm">{ui("screen.ca66d0605ee54c")}</p>
+          </div>
+          <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
+            <TabsList>
+              <TabsTrigger value="cases">{ui("screen.f8524eae6e2203")}</TabsTrigger>
+              <TabsTrigger value="flat">{ui("screen.69c04c96fe6017")}</TabsTrigger>
+              <TabsTrigger value="grouped">{ui("screen.db5e08278bfd13")}</TabsTrigger>
+              <TabsTrigger value="asset">{ui("screen.ee7a3d75fc91e4")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+      )}
+      <div className="flex flex-1 flex-col gap-4 md:gap-6">
+        {!isMobile && (
+          <>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+              {statCards.map((stat) => {
+                const StatIcon = stat.icon;
                 return (
-                  <SelectItem key={id} value={id}>
-                    <span className="flex w-full items-center gap-2">
-                      <span className="max-w-[14rem] truncate" title={label}>
-                        {label}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
-                        <BugIcon className="size-3.5" aria-hidden="true" />
-                        {t.count}
-                      </span>
-                    </span>
-                  </SelectItem>
+                  <Card key={stat.label} className="gap-1 py-4">
+                    <CardHeader className="px-4">
+                      <CardDescription>{stat.label}</CardDescription>
+                      <CardTitle className={cn("flex items-center gap-2 text-2xl tabular-nums", stat.tone)}>
+                        <StatIcon className="size-5" aria-hidden="true" />
+                        {stat.value}
+                      </CardTitle>
+                    </CardHeader>
+                  </Card>
                 );
               })}
-            </SelectContent>
-          </Select>
+            </div>
 
-          <FindingDateFilter value={dateRange} onChange={setDateRange} />
+            <div className="scrollbar-none flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+              <InputGroup className="w-72 shrink-0">
+                <InputGroupInput
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={ui("screen.3e04372feb7849")}
+                  aria-label={ui("screen.3e04372feb7849")}
+                />
+                <InputGroupAddon>
+                  <SearchIcon aria-hidden="true" />
+                </InputGroupAddon>
+              </InputGroup>
 
-          <Select value={sort} onValueChange={(v) => setSort(v as "severity" | "time")}>
-            <SelectTrigger size="sm" className="w-36 shrink-0">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="severity">{ui("screen.51b3f7e930e994")}</SelectItem>
-              <SelectItem value="time">{ui("screen.5f622df4ed5693")}</SelectItem>
-            </SelectContent>
-          </Select>
+              <ToggleGroup
+                type="single"
+                value={severity}
+                onValueChange={(value) => value && setSeverity(value as "all" | Severity)}
+                variant="outline"
+                size="sm"
+                spacing={0}
+              >
+                {SEVERITY_FILTER_OPTIONS.map(([val]) => (
+                  <ToggleGroupItem
+                    key={val}
+                    value={val}
+                    aria-label={ui("screen.53d32aa661fad3", {
+                      v0: val === "all" ? t("common.all") : t(`status.severity.${val}`),
+                    })}
+                  >
+                    {val === "all" ? t("common.all") : t(`status.severity.${val}`)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
 
-          <div className="ml-auto flex shrink-0 items-center gap-3">
-            {selectedIds.size > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {ui("screen.7ecf1cde648680")}
-                {selectedIds.size} {ui("screen.f004f1d84cf962")}
-              </span>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={reviewing || (statsLoaded && stats.total < 2)}
-              onClick={doAutoMerge}
-            >
-              {reviewing ? <Spinner /> : <SparklesIcon />}
-              {reviewing ? t("findingsAutoMerge.running") : t("findingsAutoMerge.button")}
-            </Button>
-            <Button size="sm" variant="outline" onClick={openExport}>
-              <DownloadIcon /> {ui("screen.76420433f22d1c")}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={cleaning || (statsLoaded && !hasActiveFilters && stats.total === 0 && selectedIds.size === 0)}
-              onClick={openCleanup}
-            >
-              <Trash2Icon /> {t("findingsCleanup.button")}
-            </Button>
-          </div>
-        </div>
+              <Select value={status} onValueChange={(v) => setStatus(v as "all" | FindingStatus)}>
+                <SelectTrigger size="sm" className="w-32 shrink-0">
+                  <SelectValue placeholder={ui("screen.6320b4a8722a85")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{ui("screen.0a379c1e7398fb")}</SelectItem>
+                  {FINDING_STATUSES.map((st) => (
+                    <SelectItem key={st} value={st}>
+                      {statusMeta("finding", st, t).label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-        <FindingCaseReviewPanel
-          taskId={task === "all" || task === UNASSIGNED_TASK ? undefined : task}
-          refreshKey={reviewRefreshKey}
-          onChange={refreshAfterAutoMerge}
-        />
+              <Select value={vulnclass} onValueChange={setVulnclass}>
+                <SelectTrigger size="sm" className="w-40 shrink-0">
+                  <SelectValue placeholder={ui("screen.5600494fad709b")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{ui("screen.267c4a7a86dd18")}</SelectItem>
+                  {stats.vulnclasses.map((vc) => (
+                    <SelectItem key={vc} value={vc}>
+                      {vc}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
 
-        {view === "flat" && flatListCard}
+              <Select value={task} onValueChange={setTask}>
+                <SelectTrigger size="sm" className="w-48 shrink-0">
+                  <SelectValue placeholder={ui("screen.5253040db8643c")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{ui("screen.6ff947356394e3")}</SelectItem>
+                  <SelectItem value={UNASSIGNED_TASK}>{ui("screen.dde6973aeb2ebd")}</SelectItem>
+                  {(stats.tasks ?? []).map((t) => {
+                    const id = String(t.id);
+                    const label = t.name || t.description || ui("screen.7745921f06386f", { v0: id });
+                    return (
+                      <SelectItem key={id} value={id}>
+                        <span className="flex w-full items-center gap-2">
+                          <span className="max-w-[14rem] truncate" title={label}>
+                            {label}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
+                            <BugIcon className="size-3.5" aria-hidden="true" />
+                            {t.count}
+                          </span>
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+
+              <FindingDateFilter value={dateRange} onChange={setDateRange} />
+
+              <Select value={sort} onValueChange={(v) => setSort(v as "severity" | "time")}>
+                <SelectTrigger size="sm" className="w-36 shrink-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="severity">{ui("screen.51b3f7e930e994")}</SelectItem>
+                  <SelectItem value="time">{ui("screen.5f622df4ed5693")}</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <div className="ml-auto flex shrink-0 items-center gap-3">
+                {selectedIds.size > 0 && (
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {ui("screen.7ecf1cde648680")}
+                    {selectedIds.size} {ui("screen.f004f1d84cf962")}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={reviewing || (statsLoaded && stats.total < 2)}
+                  onClick={doAutoMerge}
+                >
+                  {reviewing ? <Spinner /> : <SparklesIcon />}
+                  {reviewing ? t("findingsAutoMerge.running") : t("findingsAutoMerge.button")}
+                </Button>
+                <Button size="sm" variant="outline" onClick={openExport}>
+                  <DownloadIcon /> {ui("screen.76420433f22d1c")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={
+                    cleaning || (statsLoaded && !hasActiveFilters && stats.total === 0 && selectedIds.size === 0)
+                  }
+                  onClick={openCleanup}
+                >
+                  <Trash2Icon /> {t("findingsCleanup.button")}
+                </Button>
+              </div>
+            </div>
+
+            <FindingCaseReviewPanel
+              taskId={task === "all" || task === UNASSIGNED_TASK ? undefined : task}
+              refreshKey={reviewRefreshKey}
+              onChange={refreshAfterAutoMerge}
+            />
+
+            {view === "flat" && flatListCard}
+          </>
+        )}
 
         {view === "asset" && (
           <div className="grid min-h-0 items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)]">
@@ -1272,34 +1334,34 @@ export default function FindingsPage() {
               };
               return (
                 <Card key={key} className="gap-0 py-0">
-                  <CardHeader className="px-4 py-3">
-                    <div className="flex min-w-0 flex-wrap items-center gap-3">
+                  <CardHeader className="px-3.5 py-3 sm:px-4">
+                    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        className="flex w-full min-w-0 items-start gap-2.5 text-left sm:w-auto sm:flex-1 sm:items-center sm:gap-3"
                         aria-expanded={groupOpen}
                         onClick={() => toggleGroup(key)}
                       >
                         <ChevronRightIcon
                           className={cn(
-                            "size-4 shrink-0 text-muted-foreground transition-transform",
+                            "mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform sm:mt-0",
                             groupOpen && "rotate-90",
                           )}
                         />
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <CardTitle className="truncate text-sm">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <CardTitle className="line-clamp-2 text-sm leading-snug sm:truncate">
                             {group.task_id === null
                               ? ui("screen.dde6973aeb2ebd")
                               : group.task_name
                                 ? ui("screen.e618ab1e086a8c", { v0: group.task_name, v1: group.task_id })
                                 : ui("screen.f4fc8dc74e621b", { v0: group.task_id })}
                           </CardTitle>
-                          <CardDescription className="truncate" title={group.task_description}>
+                          <CardDescription className="line-clamp-2 sm:truncate" title={group.task_description}>
                             {group.task_description || ui("screen.bec39379e8824b")}
                           </CardDescription>
                         </div>
                       </button>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex w-full flex-wrap items-center gap-2 pl-6.5 sm:w-auto sm:pl-0">
                         {group.task_status && (
                           <StatusBadge
                             domain="task"
@@ -1322,7 +1384,7 @@ export default function FindingsPage() {
                           {fmtTime(group.last_found_at, ui)}
                         </span>
                         {group.task_id !== null && (
-                          <Button size="icon-sm" variant="ghost" asChild>
+                          <Button size="icon-sm" variant="ghost" className="ml-auto sm:ml-0" asChild>
                             <Link
                               href={`/function/tasks/detail?id=${group.task_id}`}
                               aria-label={ui("screen.d0f996cde6afde", { v0: group.task_id })}
