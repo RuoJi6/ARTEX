@@ -164,6 +164,10 @@ export const settingsMessages = {
     "MCP 服务端 访问令牌 token 智能体 编排 外部 bot 审计 白名单 来源 IP",
     "mcp server access token agent orchestration external bot audit allowlist whitelist source ip",
   ],
+  "settings.keywords.sandbox": [
+    "沙箱 容器 隔离 docker 镜像 内存 cpu 进程 生命周期 停机 清理",
+    "sandbox container isolation docker image memory cpu pids lifecycle stop prune",
+  ],
   "settings.trafficCapture": ["流量捕获", "Traffic capture"],
   "settings.trafficCaptureHelp": [
     "开启后，所有 Agent 的 HTTP 流量经记录代理全量落库，并向 Agent 注入 traffic_search / traffic_get 工具与代理配置（提示词含代理说明）。",

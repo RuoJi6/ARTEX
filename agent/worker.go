@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -372,6 +373,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	displayRunDir := runDir
+	sbMgr := sandbox.Default()
+	sandboxActive := sbMgr != nil && sbMgr.Enabled()
+	if sandboxActive {
+		sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(taskID, 10)}
+		sbMgr.Acquire(sbTarget)
+		defer sbMgr.Release(sbTarget)
+		ctx = sandbox.WithTarget(ctx, sbTarget)
+		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		base = wrapSandboxFileTools(base, hostRoot, fmt.Sprintf("i%d", intent.ID))
+		displayRunDir = sandbox.HostToContainerPath(hostRoot, runDir)
+	}
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
@@ -379,22 +392,25 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
-	// 意图是 worker 的【唯一职责、贯穿整个 run 的不变量】→ 连同启动指令、意图锚定的目标资产
-	// 原始数据一起放进 system prompt：system 每次 run 都重新拼一遍、绝不会被 compaction 压掉，
-	// 长 run 里意图永远在场，续跑时也不依赖 transcript 历史是否留住那条首消息。代价是 system
-	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
-	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
-	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	proxyAddr := w.proxyAddr
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()
 	}
-	sysBody := workerSystem(proxyAddr, w.proxyCACert, w.workDir, runDir)
+	sysProxyAddr, sysCACert, sysDataDir := proxyAddr, w.proxyCACert, w.workDir
+	bashEnv := proxyEnv(proxyAddr, w.proxyCACert)
+	if sandboxActive {
+		if proxyAddr != "" && sbMgr.Config().ProxyURL != "" {
+			sysProxyAddr = sbMgr.Config().ProxyURL
+			sysCACert = sandbox.ContainerCACertPath
+		}
+		sysDataDir = sandbox.ContainerWorkDir
+		bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+	}
+	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
 	sysBody += renderIntentTask(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
@@ -444,9 +460,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		TavilySearchAPIKey: w.webSearch.TavilyKey,
 		WebSearchProxy:     w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(proxyAddr, w.proxyCACert),
+		BashEnv:    bashEnv,
 		WorkingDir: runDir,
-		MaxTurns:   w.maxTurns, // 0 = unlimited (configurable in agent management)
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,
 		// 距 deadline 剩余),让本 run 在任务到点时自然进收尾(见 taskclock.go)。
 		MaxDuration: maxDur,

@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -2052,12 +2053,16 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 		})
 	}
 	m.mu.Unlock()
+	if pgdb.IsTerminal(status) {
+		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+			mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: id})
+		}
+	}
 	if err := m.syncTaskRuntime(id, n); err != nil {
 		return true, err
 	}
 	return true, nil
 }
-
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2097,12 +2102,19 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		})
 	}
 	m.mu.Unlock()
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: id}
+		if pgdb.IsTerminal(status) {
+			mgr.RequestIdleStop(target)
+		} else {
+			mgr.ClearIdleStop(target)
+		}
+	}
 	if err := m.syncTaskRuntime(id, n); err != nil {
 		return err
 	}
 	return nil
 }
-
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is

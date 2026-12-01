@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -131,13 +133,31 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
+	displayWorkDir := mainDir
+	displayDataDir := m.workDir
+	sbMgr := sandbox.Default()
+	sandboxActive := sbMgr != nil && sbMgr.Enabled() && taskID > 0
+	if sandboxActive {
+		sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(taskID, 10)}
+		sbMgr.Acquire(sbTarget)
+		defer sbMgr.Release(sbTarget)
+		ctx = sandbox.WithTarget(ctx, sbTarget)
+		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		base = wrapSandboxFileTools(base, hostRoot, "")
+		displayWorkDir = sandbox.ContainerWorkDir
+		displayDataDir = sandbox.ContainerWorkDir
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
-	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
+	system, boundary := deferredSystem(mainAgentSystem(goal, displayDataDir, displayWorkDir), def)
 	proxyAddr := m.proxyAddr
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()
+	}
+	bashEnv := proxyEnv(proxyAddr, m.proxyCACert)
+	if sandboxActive {
+		bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
 	}
 	opts := agentcore.Options{
 		Provider:        m.prov,
@@ -157,10 +177,10 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BraveSearchAPIKey:  m.webSearch.BraveKey,
 		TavilySearchAPIKey: m.webSearch.TavilyKey,
 		WebSearchProxy:     m.webSearch.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:         mainDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA
+		WorkingDir:         mainDir, // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      cmdOutDir(mainDir),
-		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
+		MaxTurns:           m.maxTurns, // 0 = unlimited (configurable in agent management)
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window
 		Todos:              actool.NewTodoStore(),                  // 会话级临时待办（TodoWrite），纯规划用，退出即丢
 		// 命中预算(步数)→ SDK 跑收尾:向用户输出一句进展总结。Prompt 与收尾轮数可后台编辑(默认 10 轮)。

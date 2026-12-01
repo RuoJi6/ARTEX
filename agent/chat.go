@@ -9,6 +9,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -111,9 +112,20 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		ws.Enabled = false
 	}
 
+	sbMgr := sandbox.Default()
+	sandboxActive := sbMgr != nil && sbMgr.Enabled()
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID}
+	if preset, ok := sandbox.TargetFrom(ctx); ok && preset.Valid() {
+		sbTarget = preset
+	}
+
 	// Per-session working directory: <workDir>/sessions/<sessionID>/
-	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
+	// When bound to a task sandbox (e.g. task-scoped reporter screenshots), use
+	// that task's workspace root so screenshots land directly in tasks/<id>/.
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
+	if sandboxActive && sbTarget.Scope == sandbox.ScopeTask {
+		sessionWorkDir = sbMgr.Config().LocalRootFor(sbTarget)
+	}
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
@@ -121,14 +133,29 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := guardedDefaultTools()
+	displayWorkDir := sessionWorkDir
+	displayDataDir := c.workDir
+	if sandboxActive {
+		sbMgr.Acquire(sbTarget)
+		defer sbMgr.Release(sbTarget)
+		ctx = sandbox.WithTarget(ctx, sbTarget)
+		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		base = wrapSandboxFileTools(base, hostRoot, "")
+		displayWorkDir = sandbox.ContainerWorkDir
+		displayDataDir = sandbox.ContainerWorkDir
+	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	system, boundary := deferredSystem(chatSystem(agentKey, displayDataDir, displayWorkDir), def)
 	proxyAddr := c.proxyAddr
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
+	}
+	bashEnv := proxyEnv(proxyAddr, c.proxyCACert)
+	if sandboxActive {
+		bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
 	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
@@ -148,9 +175,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		BraveSearchAPIKey:  ws.BraveKey,
 		TavilySearchAPIKey: ws.TavilyKey,
 		WebSearchProxy:     ws.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         sessionWorkDir,
-		MaxTurns:           maxTurns,
 		MaxDuration:        maxDuration,
 		Compaction:         compactionConfig(c.window),
 		Todos:              actool.NewTodoStore(),

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/mcp"
 	"github.com/Autumn-27/norma/permission"
@@ -93,14 +94,45 @@ type stdioMCPClient struct {
 	pending map[int]chan stdioRPCResponse
 	closeCh chan struct{}
 	once    sync.Once
-
-	cmd       *exec.Cmd
-	stdin     io.Closer
-	stderr    *tailBuffer
-	closeOnce sync.Once
+	cmd         *exec.Cmd
+	stream      *sandbox.StreamSession
+	stdin       io.Closer
+	stderr      *tailBuffer
+	releaseSlot func()
+	closeOnce   sync.Once
 }
 
+const maxSandboxBrowserMCPPerTarget = 2
+
+var (
+	sandboxBrowserSlotsMu sync.Mutex
+	sandboxBrowserSlots   = map[string]chan struct{}{}
+)
+
+func acquireSandboxBrowserSlot(ctx context.Context, targetKey string) (func(), error) {
+	sandboxBrowserSlotsMu.Lock()
+	ch, ok := sandboxBrowserSlots[targetKey]
+	if !ok {
+		ch = make(chan struct{}, maxSandboxBrowserMCPPerTarget)
+		sandboxBrowserSlots[targetKey] = ch
+	}
+	sandboxBrowserSlotsMu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-ch })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 func newStdioMCPClient(ctx context.Context, server, workDir, command string, env map[string]string, args ...string) (*stdioMCPClient, error) {
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		if target, ok := sandbox.TargetFrom(ctx); ok {
+			return newSandboxStdioMCPClient(ctx, mgr, target, server, workDir, command, env, args...)
+		}
+	}
 	cmd := exec.Command(command, args...)
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
@@ -134,6 +166,54 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 		stderr:  stderr,
 	}
 	go c.readLoop(stdout)
+	if err := c.initialize(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target sandbox.Target, server, workDir, command string, env map[string]string, args ...string) (*stdioMCPClient, error) {
+	var releaseSlot func()
+	if server == browserMCPName && target.Scope == sandbox.ScopeTask {
+		rel, err := acquireSandboxBrowserSlot(ctx, target.Key())
+		if err != nil {
+			return nil, fmt.Errorf("wait browser sandbox slot for %s: %w", target.Key(), err)
+		}
+		releaseSlot = rel
+	}
+	containerWorkDir := sandbox.ContainerWorkDir
+	if strings.TrimSpace(workDir) != "" {
+		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), workDir)
+	}
+	envSlice := append([]string{}, mgr.ProxyEnv(true)...)
+	for k, v := range env {
+		envSlice = append(envSlice, k+"="+v)
+	}
+	stream, err := mgr.ExecStream(ctx, target, sandbox.ExecSpec{
+		Cmd:     append([]string{command}, args...),
+		WorkDir: containerWorkDir,
+		Env:     envSlice,
+	})
+	if err != nil {
+		if releaseSlot != nil {
+			releaseSlot()
+		}
+		return nil, err
+	}
+	stderr := newTailBuffer(4096)
+	go func() { _, _ = io.Copy(stderr, stream.Stderr) }()
+	c := &stdioMCPClient{
+		server:      server,
+		w:           stream.Stdin,
+		pending:     map[int]chan stdioRPCResponse{},
+		closeCh:     make(chan struct{}),
+		stream:      stream,
+		stdin:       stream.Stdin,
+		stderr:      stderr,
+		releaseSlot: releaseSlot,
+	}
+	go c.readLoop(stream.Stdout)
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -287,9 +367,15 @@ func (c *stdioMCPClient) Close() error {
 		if c.stdin != nil {
 			_ = c.stdin.Close()
 		}
+		if c.stream != nil {
+			_ = c.stream.Close()
+		}
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 			_ = c.cmd.Wait()
+		}
+		if c.releaseSlot != nil {
+			c.releaseSlot()
 		}
 	})
 	return nil

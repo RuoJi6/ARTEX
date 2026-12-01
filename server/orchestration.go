@@ -79,6 +79,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolListWorkerTraces(),
 		s.toolSearchWorkerTraces(),
 		s.toolGetTaskNodeDetail(),
+		s.toolReadTaskFile(),
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
@@ -273,6 +274,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "可选：任务级超时(秒)。到点后触发优雅收尾并进入 timeout 终态；留空或 0 = 不限时"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "可选：planner 心跳触发间隔(秒)。距上轮规划结束/任务开始满该值且期间无触发 → 触发一轮规划(兜底死锁 + 唤醒去监督飞行中的 worker)。留空或 0 = 默认 600(10min)；"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "可选：对于简单任务可开启，创建时直接下发一条种子意图(内容=描述+目标)让 worker 免等首轮 planner 直接开跑测试；默认 false(走标准先规划再执行)。"},
+			"attachments":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "可选：要从当前对话工作区附带到新任务工作区(/workspace/uploads/)的文件路径列表，如 [\"uploads/targets.txt\"]。"},
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -287,8 +289,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
+				Attachments          []string        `json:"attachments"`
 			}
-			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
 				a.Description = "未命名任务"
 			}
@@ -378,6 +380,16 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				t.ParentRef = a.ParentRef
 				if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil {
 					_ = s.m.PG().SetParentRef(id, a.ParentRef)
+				}
+			}
+			if sessID := agent.RunInfoFrom(ctx).SessionID; sessID != "" {
+				newDesc, newGoal, copied := transferSessionAttachmentsToTask(s.m.dir, sessID, t.ID, a.Attachments, a.Description, a.Goal)
+				if copied > 0 {
+					a.Description, a.Goal = newDesc, newGoal
+					t.Description, t.Goal = newDesc, newGoal
+					if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil && s.m.pg != nil {
+						_, _ = s.m.pg.Exec(`UPDATE tasks SET description=$2, goal=$3 WHERE id=$1`, id, newDesc, newGoal)
+					}
 				}
 			}
 			// 共享的建后流程,与 HTTP 建任务(server.go createTask)复用同一段 launchTask:
@@ -1144,11 +1156,11 @@ func (s *Server) seedWorkerReadbackRebind() {
 // before Auto existed still give Auto its default toolset — without re-adding it
 // after a user deliberately unbinds.
 func (s *Server) seedAutoDefaultBindings() {
-	const flag = "auto_default_bindings_v3" // v3: 替换旧资产工具名，加入 insert_assets/add_company_scope
+	const flag = "auto_default_bindings_v4" // v4: 加入 read_task_file 只读跨容器产物查看工具
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	keys := make([]string, 0, len(platformToolKeys)+12)
+	keys := make([]string, 0, len(platformToolKeys)+13)
 	for _, t := range s.orchestrationTools() {
 		keys = append(keys, t.Name())
 	}

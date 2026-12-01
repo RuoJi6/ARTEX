@@ -172,6 +172,21 @@ type Traffic struct {
 	upstream        atomic.Pointer[url.URL]
 	upstreamMu      sync.RWMutex
 	upstreamFailure func(error)
+	ssrf            atomic.Pointer[ssrfGuard]
+}
+
+// EnableSSRFGuard installs an outbound destination filter on the recording
+// proxy so sandboxed workloads cannot pivot to localhost, cloud metadata, or
+// ARTEX's own management/database endpoints.
+func (t *Traffic) EnableSSRFGuard(cfg SSRFGuardConfig) {
+	if t == nil {
+		return
+	}
+	if !cfg.Enabled {
+		t.ssrf.Store(nil)
+		return
+	}
+	t.ssrf.Store(newSSRFGuard(cfg))
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -220,17 +235,58 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	// Dial-time rejection. Requestheaders can answer a plain HTTP proxy request
+	// with 403, but a CONNECT (HTTPS) still dials the target unless this returns
+	// an error: go-mitmproxy ignores a synthetic response on the CONNECT path.
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if err := t.rejectBlockedDestination(req); err != nil {
+			return nil, err
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
+	// Blocked destinations stay intercepted so the addon can return 403 before dial.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		_, tunnel := t.pass.Load(hostOnly(req.Host))
+		if g := t.ssrf.Load(); g != nil && req != nil && g.Check(req.Host) != "" {
+			return true
+		}
+		host := ""
+		if req != nil {
+			host = req.Host
+		}
+		_, tunnel := t.pass.Load(hostOnly(host))
 		return !tunnel
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
 	return t, nil
+}
+
+// rejectBlockedDestination refuses to dial loopback, metadata, and the hosts
+// configured on the SSRF guard. An empty host is left to the caller: some
+// internal proxy requests have no target yet, and blocking those would drop
+// legitimate traffic.
+func (t *Traffic) rejectBlockedDestination(req *http.Request) error {
+	if t == nil || req == nil {
+		return nil
+	}
+	g := t.ssrf.Load()
+	if g == nil {
+		return nil
+	}
+	host := req.Host
+	if host == "" && req.URL != nil {
+		host = req.URL.Host
+	}
+	if strings.TrimSpace(host) == "" {
+		return nil
+	}
+	if reason := g.Check(host); reason != "" {
+		return fmt.Errorf("blocked by ARTEX proxy SSRF guard: %s", reason)
+	}
+	return nil
 }
 
 // initIndex applies the schema on a single pinned connection. Pinning is what
@@ -426,6 +482,25 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
+	if s.t != nil {
+		if g := s.t.ssrf.Load(); g != nil {
+			host := ""
+			if f.Request.URL != nil {
+				host = f.Request.URL.Host
+			}
+			if host == "" && f.Request.Header != nil {
+				host = f.Request.Header.Get("Host")
+			}
+			if reason := g.Check(host); reason != "" {
+				f.Response = &mproxy.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}},
+					Body:       []byte("blocked by ARTEX proxy SSRF guard: " + reason),
+				}
+				return
+			}
+		}
+	}
 	if f.Request.Header == nil {
 		f.Request.Header = make(http.Header)
 	}
@@ -434,6 +509,16 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 }
 
+func (s *sink) ServerConnected(connCtx *mproxy.ConnContext) {
+	if connCtx == nil || connCtx.ServerConn == nil || s.t == nil {
+		return
+	}
+	if g := s.t.ssrf.Load(); g != nil {
+		if reason := g.Check(connCtx.ServerConn.Address); reason != "" && connCtx.ServerConn.Conn != nil {
+			_ = connCtx.ServerConn.Conn.Close()
+		}
+	}
+}
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return

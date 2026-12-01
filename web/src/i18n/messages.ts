@@ -62,6 +62,7 @@ export const messages = {
   "nav.intercept": ["拦截规则", "Interception rules"],
   "nav.asset-intercept": ["资产拦截", "Asset interception"],
   "nav.approvals": ["审批记录", "Approval history"],
+  "nav.sandbox": ["沙箱容器", "Sandbox"],
   "nav.logs": ["日志", "Logs"],
   "nav.settings": ["系统配置", "Settings"],
   "search.placeholder": ["搜索页面与功能…", "Search pages and features…"],

@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -230,6 +231,13 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		go func(sessionID string) {
+			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID})
+		}(s.convBusyKey(c.ID))
+	}
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
@@ -290,6 +298,16 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && len(deleted) > 0 {
+		deletedCopy := append([]int64(nil), deleted...)
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			for _, id := range deletedCopy {
+				_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: s.convBusyKey(id)})
+			}
+		}()
 	}
 	deletedSet := make(map[int64]struct{}, len(deleted))
 	for _, id := range deleted {
@@ -512,11 +530,13 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	}
 	_ = pg.TouchConversation(c.ID)
 
-	// Append the uploaded files' ABSOLUTE paths so the ChatAgent opens them with its
-	// Read/Bash tools. baseDir = the agent's per-session CWD (<workDir>/sessions/
-	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
-	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
+	// Append the uploaded files' paths so the ChatAgent opens them with its
+	// Read/Bash tools. In Docker sandbox mode the session directory is mounted
+	// at /workspace, so emit container paths (/workspace/uploads/...).
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		baseDir = sandbox.ContainerWorkDir
+	}
 	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
@@ -549,8 +569,11 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // run ends (clearing busyKey). runConversation wraps it in a goroutine for the
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, presetTarget ...sandbox.Target) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if len(presetTarget) > 0 && presetTarget[0].Valid() {
+		ctx = sandbox.WithTarget(ctx, presetTarget[0])
+	}
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -918,6 +941,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		message:   b.String(),
 		taskID:    first.taskID,
 		mergeable: true,
+		multiTask: len(order) > 1,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -958,7 +982,26 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
+	var preset sandbox.Target
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		if item.agentKey == "reporter" && item.taskID > 0 && !item.multiTask {
+			preset = sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(item.taskID, 10)}
+		}
+	}
+	if preset.Valid() {
+		s.runConversationSync(c, msg, busyKey, preset)
+		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+			if t, ok := s.m.Task(preset.OwnerID); !ok || s.resolvedTaskStatus(t) != "running" {
+				mgr.RequestIdleStop(preset)
+			}
+		}
+		return
+	}
 	s.runConversationSync(c, msg, busyKey)
+	// Triggered one-shot sessions (no bound task) do not need to sit idle for 20m.
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: busyKey})
+	}
 }
 
 // firstLine returns a single-line, length-capped preview (shared with summaries).

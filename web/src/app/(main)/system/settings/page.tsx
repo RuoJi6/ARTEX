@@ -33,8 +33,8 @@ import { useEgressIp } from "../../_components/egress-ip-banner";
 import { BackupCard } from "./_components/backup-card";
 import { BasicAuthCard } from "./_components/basic-auth-card";
 import { McpServerCard } from "./_components/mcp-server-card";
+import { SandboxCard } from "./_components/sandbox-card";
 import { UpdateCard } from "./_components/update-card";
-
 export default function SystemSettingsPage() {
   const { t, liveT, i18n } = useLiveTranslation();
   const [credentialAgent, setCredentialAgent] = React.useState(false);
@@ -770,7 +770,7 @@ export default function SystemSettingsPage() {
             {isSettingVisible("system", "settings.keywords.backup") ? <BackupCard /> : null}
             {isSettingVisible("system", "settings.keywords.basicAuth") ? <BasicAuthCard /> : null}
             {isSettingVisible("system", "settings.keywords.mcpServer") ? <McpServerCard /> : null}
-
+            {isSettingVisible("system", "settings.keywords.sandbox") ? <SandboxCard /> : null}
             <Card
               className={`${isSettingVisible("traffic", "settings.keywords.trafficCapture") ? "" : "hidden"} mb-4 break-inside-avoid md:mb-6`}
             >

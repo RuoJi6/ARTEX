@@ -2004,3 +2004,56 @@ export interface TaskFileListing {
   truncated: boolean;
   missing: boolean;
 }
+
+// ---- Sandbox Container Isolation ----
+export interface SandboxContainerInfo {
+  scope: "task" | "session" | "ephemeral" | string;
+  owner_id: string;
+  owner_title?: string;
+  task_running?: boolean;
+  name: string;
+  container_id?: string;
+  short_id?: string;
+  image: string;
+  state: "running" | "exited" | "created" | "missing" | "local" | "error" | string;
+  status_text?: string;
+  created_at?: string;
+  started_at?: string;
+  active_runs: number;
+  cpu_percent?: number;
+  mem_usage_bytes?: number;
+  mem_limit_bytes?: number;
+  pids_current?: number;
+  work_dir_container: string;
+  network?: string;
+  runtime?: string;
+  error?: string;
+}
+
+export interface SandboxGlobalStatus {
+  mode: "local" | "docker" | string;
+  enabled: boolean;
+  available: boolean;
+  error?: string;
+  image: string;
+  network: string;
+  runtime: string;
+  memory_mb: number;
+  cpus: number;
+  pids_limit: number;
+  shm_size_mb: number;
+  auto_stop_on_complete: boolean;
+  session_idle_minutes: number;
+  containers: SandboxContainerInfo[];
+}
+
+export interface SandboxRuntimeOverrides {
+  image?: string;
+  memory_mb?: number;
+  cpus?: number;
+  pids_limit?: number;
+  shm_size_mb?: number;
+  runtime?: string;
+  auto_stop_on_complete?: boolean;
+  session_idle_minutes?: number;
+}
