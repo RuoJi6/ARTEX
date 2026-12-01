@@ -32,8 +32,21 @@ if ! docker network inspect "$sandbox_net" >/dev/null 2>&1; then
 fi
 
 sandbox_br=$(bridge_for "$sandbox_net")
-
 ensure INPUT -i "$sandbox_br" -p tcp --dport 8787 -j REJECT
+
+# If the ARTEX control-plane container is directly attached to artex-sandbox
+# (SNAT-free source IP attribution, #218), allow ONLY sandbox -> ARTEX :8788
+# (plus established return packets) while keeping enable_icc=false between
+# sandbox containers and explicitly rejecting :8787.
+artex_ct=$(docker ps --filter "network=$sandbox_net" --format '{{.Names}}' | awk '/artex/ && !/artex-sbx-/ {print; exit}')
+if [ -n "$artex_ct" ]; then
+  artex_sbx_ip=$(docker inspect "$artex_ct" --format "{{with index .NetworkSettings.Networks \"$sandbox_net\"}}{{.IPAddress}}{{end}}")
+  if [ -n "$artex_sbx_ip" ]; then
+    ensure DOCKER-USER -i "$sandbox_br" -o "$sandbox_br" -d "$artex_sbx_ip/32" -p tcp --dport 8787 -j REJECT
+    ensure DOCKER-USER -i "$sandbox_br" -o "$sandbox_br" -s "$artex_sbx_ip/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    ensure DOCKER-USER -i "$sandbox_br" -o "$sandbox_br" -d "$artex_sbx_ip/32" -p tcp --dport 8788 -j ACCEPT
+  fi
+fi
 
 # Compose prefixes the internal network with the project name.
 internal_net=$(docker network ls --format '{{.Name}}' | awk '/artex-internal$/ {print; exit}')
@@ -49,5 +62,13 @@ if [ -n "$internal_net" ]; then
 fi
 
 ensure DOCKER-USER -i "$sandbox_br" -d 169.254.169.254/32 -j REJECT
+
+# Optional transparent gateway mode (#218 Phase 3): allow traffic routed into
+# artex-tun0 (gVisor netstack) and reject any direct outbound NAT bypass.
+if [ "${ARTEX_SANDBOX_TRANSPARENT:-false}" = "true" ] || [ "${ARTEX_SANDBOX_TRANSPARENT:-0}" = "1" ]; then
+  ensure DOCKER-USER -i "$sandbox_br" ! -o "$sandbox_br" -j REJECT
+  ensure DOCKER-USER -i "$sandbox_br" -o artex-tun0 -j ACCEPT
+  ensure DOCKER-USER -i artex-tun0 -o "$sandbox_br" -j ACCEPT
+fi
 
 echo "sandbox firewall applied on $sandbox_br"

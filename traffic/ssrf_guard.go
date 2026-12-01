@@ -24,8 +24,12 @@ type SSRFGuardConfig struct {
 	// addresses stays reachable except AdminPorts, which would reach this process.
 	InfraIPs   []net.IP
 	AdminPorts []int
+	// HostNetworkMode should be set when the guard runs in the Docker host's
+	// network namespace (artex-gateway): local host interface IPs are protected
+	// on AdminPorts (via InfraIPs) rather than blocked on every port, and the
+	// host's LAN router is not treated as a Docker bridge hairpin address.
+	HostNetworkMode bool
 }
-
 type ssrfGuard struct {
 	mu           sync.RWMutex
 	enabled      bool
@@ -108,19 +112,46 @@ func newSSRFGuard(cfg SSRFGuardConfig) *ssrfGuard {
 			}
 		}
 	}
-	// Always block local interface IPs so a sandboxed container cannot use the
-	// recording proxy to reach ARTEX's own management port (:8787) via its container IP.
+	infraSet := make(map[string]struct{}, len(g.infraIPs))
+	for _, ip := range g.infraIPs {
+		infraSet[ip.String()] = struct{}{}
+	}
+	// Protect local interface IPs. Inside the ARTEX container, block all ports on
+	// container IPs (unless explicitly listed in InfraIPs). In host network mode
+	// (artex-gateway), protect all host interface IPs on AdminPorts via infraIPs
+	// so ARTEX :8787/:8788 stay unreachable while other host LAN ports remain scannable.
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP != nil {
-				g.blockedIPs[normalizeIP(ipnet.IP).String()] = struct{}{}
+			ipnet, ok := a.(*net.IPNet)
+			if !ok || ipnet.IP == nil {
+				continue
 			}
+			ip := normalizeIP(ipnet.IP)
+			if ip == nil {
+				continue
+			}
+			if cfg.HostNetworkMode {
+				if _, seen := infraSet[ip.String()]; !seen {
+					g.infraIPs = append(g.infraIPs, ip)
+					infraSet[ip.String()] = struct{}{}
+				}
+				continue
+			}
+			if _, isInfra := infraSet[ip.String()]; isInfra {
+				continue
+			}
+			g.blockedIPs[ip.String()] = struct{}{}
 		}
 	}
-	// The container default gateway is the Docker host bridge. Blocking it stops
-	// the proxy from hairpinning back onto published host ports.
-	if gw := linuxDefaultGatewayIPv4(); gw != nil {
-		g.blockedIPs[gw.String()] = struct{}{}
+	// In container mode, the default gateway is the Docker host bridge; blocking it
+	// stops hairpinning onto published host ports. In host network mode, the default
+	// gateway is the LAN router and must not be blocked on all ports.
+	if !cfg.HostNetworkMode {
+		if gw := linuxDefaultGatewayIPv4(); gw != nil {
+			if _, isInfra := infraSet[gw.String()]; !isInfra {
+				g.blockedIPs[gw.String()] = struct{}{}
+			}
+		}
 	}
 	return g
 }

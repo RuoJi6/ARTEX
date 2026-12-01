@@ -69,8 +69,7 @@ export function SessionSandboxControl({
   conversationId: number;
   running: boolean;
 }) {
-  const { i18n } = useLiveTranslation();
-  const isEn = i18n.language.startsWith("en");
+  const { isEn } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
 
   const ownerID = `conv-${conversationId}`;

@@ -134,3 +134,48 @@ func TestHostToContainerAndDataPathMapping(t *testing.T) {
 		t.Fatalf("HostToContainerPath root = %q", got)
 	}
 }
+
+func TestManagerContainerIPMap(t *testing.T) {
+	m := &Manager{ipMap: map[string]ContainerIdentity{}}
+	m.registerContainerIP("172.28.0.5", ContainerIdentity{
+		Scope:         ScopeTask,
+		OwnerID:       "12",
+		ContainerID:   "abc123def456",
+		ContainerName: "artex-sbx-inst-task-12",
+		IP:            "172.28.0.5",
+	})
+	got, ok := m.ResolveContainerByIP("172.28.0.5:54321")
+	if !ok || got.Scope != ScopeTask || got.OwnerID != "12" || got.ContainerID != "abc123def456" {
+		t.Fatalf("ResolveContainerByIP failed: ok=%v got=%+v", ok, got)
+	}
+	// Re-registering same container with a new IP must evict the stale IP.
+	m.registerContainerIP("172.28.0.9", ContainerIdentity{
+		Scope:         ScopeTask,
+		OwnerID:       "12",
+		ContainerID:   "new999888777",
+		ContainerName: "artex-sbx-inst-task-12",
+		IP:            "172.28.0.9",
+	})
+	if _, stale := m.ResolveContainerByIP("172.28.0.5"); stale {
+		t.Fatalf("stale IP 172.28.0.5 should have been evicted")
+	}
+	if got2, ok2 := m.ResolveContainerByIP("172.28.0.9"); !ok2 || got2.ContainerID != "new999888777" {
+		t.Fatalf("new IP 172.28.0.9 lookup failed: ok=%v got=%+v", ok2, got2)
+	}
+	// Explicit eviction by container name.
+	m.evictContainerIP("artex-sbx-inst-task-12")
+	if _, ok3 := m.ResolveContainerByIP("172.28.0.9"); ok3 {
+		t.Fatalf("evicted container IP should no longer resolve")
+	}
+}
+
+func TestConfigFromEnvAllowNetRaw(t *testing.T) {
+	t.Setenv("ARTEX_SANDBOX_ALLOW_NET_RAW", "")
+	if cfg := ConfigFromEnv(t.TempDir(), ""); !cfg.AllowNetRaw {
+		t.Fatalf("AllowNetRaw should default to true")
+	}
+	t.Setenv("ARTEX_SANDBOX_ALLOW_NET_RAW", "false")
+	if cfg := ConfigFromEnv(t.TempDir(), ""); cfg.AllowNetRaw {
+		t.Fatalf("AllowNetRaw should respect ARTEX_SANDBOX_ALLOW_NET_RAW=false")
+	}
+}

@@ -168,6 +168,11 @@ export const settingsMessages = {
     "沙箱 容器 隔离 docker 镜像 内存 cpu 进程 生命周期 停机 清理",
     "sandbox container isolation docker image memory cpu pids lifecycle stop prune",
   ],
+  "settings.proxyMovedDesc": [
+    "全局出口代理、代理池轮换、出口黑名单与拦截审计已迁移至独立的「代理与出口」管理页。",
+    "Global egress proxy, proxy pool rotation, egress blacklist and block audit have moved to the dedicated Proxy & Egress page.",
+  ],
+  "settings.openProxyPage": ["前往代理与出口", "Open Proxy & Egress"],
   "settings.trafficCapture": ["流量捕获", "Traffic capture"],
   "settings.trafficCaptureHelp": [
     "开启后，所有 Agent 的 HTTP 流量经记录代理全量落库，并向 Agent 注入 traffic_search / traffic_get 工具与代理配置（提示词含代理说明）。",

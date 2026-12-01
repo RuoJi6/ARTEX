@@ -212,6 +212,26 @@ type dockerContainerInspect struct {
 		NetworkMode string `json:"NetworkMode"`
 		Memory      int64  `json:"Memory"`
 	} `json:"HostConfig"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+func (i *dockerContainerInspect) IPOnNetwork(network string) string {
+	if i == nil {
+		return ""
+	}
+	if nw, ok := i.NetworkSettings.Networks[network]; ok && strings.TrimSpace(nw.IPAddress) != "" {
+		return strings.TrimSpace(nw.IPAddress)
+	}
+	for _, nw := range i.NetworkSettings.Networks {
+		if strings.TrimSpace(nw.IPAddress) != "" {
+			return strings.TrimSpace(nw.IPAddress)
+		}
+	}
+	return ""
 }
 
 func (c *dockerClient) InspectContainer(ctx context.Context, idOrName string) (*dockerContainerInspect, error) {
@@ -224,15 +244,34 @@ func (c *dockerClient) InspectContainer(ctx context.Context, idOrName string) (*
 }
 
 type dockerContainerListItem struct {
-	ID      string            `json:"Id"`
-	Names   []string          `json:"Names"`
-	Image   string            `json:"Image"`
-	State   string            `json:"State"`
-	Status  string            `json:"Status"`
-	Created int64             `json:"Created"`
-	Labels  map[string]string `json:"Labels"`
+	ID              string            `json:"Id"`
+	Names           []string          `json:"Names"`
+	Image           string            `json:"Image"`
+	State           string            `json:"State"`
+	Status          string            `json:"Status"`
+	Created         int64             `json:"Created"`
+	Labels          map[string]string `json:"Labels"`
+	NetworkSettings struct {
+		Networks map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
 }
 
+func (i *dockerContainerListItem) IPOnNetwork(network string) string {
+	if i == nil {
+		return ""
+	}
+	if nw, ok := i.NetworkSettings.Networks[network]; ok && strings.TrimSpace(nw.IPAddress) != "" {
+		return strings.TrimSpace(nw.IPAddress)
+	}
+	for _, nw := range i.NetworkSettings.Networks {
+		if strings.TrimSpace(nw.IPAddress) != "" {
+			return strings.TrimSpace(nw.IPAddress)
+		}
+	}
+	return ""
+}
 func (c *dockerClient) ListContainersByLabel(ctx context.Context, labels map[string]string) ([]dockerContainerListItem, error) {
 	labelList := make([]string, 0, len(labels))
 	for k, v := range labels {

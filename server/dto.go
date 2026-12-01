@@ -191,28 +191,40 @@ func completedRFC(unix int64) string {
 
 // ---- TrafficExchange (frontend "TrafficExchange") ---- ts as RFC3339.
 type TrafficExchangeDTO struct {
-	ID          string `json:"id"`
-	TS          string `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
+	ID             string `json:"id"`
+	TS             string `json:"ts"`
+	Host           string `json:"host"`
+	Method         string `json:"method"`
+	URL            string `json:"url"`
+	Status         int    `json:"status"`
+	ContentType    string `json:"content_type"`
+	RespLen        int    `json:"resp_len"`
+	SandboxScope   string `json:"sandbox_scope,omitempty"`
+	SandboxOwnerID string `json:"sandbox_owner_id,omitempty"`
+	ContainerID    string `json:"container_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	IntentID       int64  `json:"intent_id,omitempty"`
+	SrcIP          string `json:"src_ip,omitempty"`
 }
 
 func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 	out := make([]TrafficExchangeDTO, 0, len(ex))
 	for _, e := range ex {
 		out = append(out, TrafficExchangeDTO{
-			ID:          e.ID,
-			TS:          rfc3339(time.Unix(e.TS, 0)),
-			Host:        e.Host,
-			Method:      e.Method,
-			URL:         e.URL,
-			Status:      e.Status,
-			ContentType: e.ContentType,
-			RespLen:     e.RespLen,
+			ID:             e.ID,
+			TS:             rfc3339(time.Unix(e.TS, 0)),
+			Host:           e.Host,
+			Method:         e.Method,
+			URL:            e.URL,
+			Status:         e.Status,
+			ContentType:    e.ContentType,
+			RespLen:        e.RespLen,
+			SandboxScope:   e.SandboxScope,
+			SandboxOwnerID: e.SandboxOwnerID,
+			ContainerID:    e.ContainerID,
+			SessionID:      e.SessionID,
+			IntentID:       e.IntentID,
+			SrcIP:          e.SrcIP,
 		})
 	}
 	return out

@@ -36,6 +36,10 @@ const ContainerWorkDir = "/workspace"
 // ContainerCACertPath is where the recording MITM proxy CA cert is mounted read-only.
 const ContainerCACertPath = "/etc/artex/ca.crt"
 
+// ContainerSystemCABundlePath is where the merged system + ARTEX MITM CA bundle
+// is mounted read-only so static Go binaries and system TLS libraries trust the
+// recording proxy without needing root or runtime update-ca-certificates (#218 Phase 3).
+const ContainerSystemCABundlePath = "/etc/ssl/certs/ca-certificates.crt"
 // Target identifies a logical sandbox instance.
 type Target struct {
 	Scope   Scope
@@ -62,12 +66,16 @@ type Config struct {
 	HostDataDir        string
 	ProxyURL           string
 	CACertPath         string
+	SystemCABundlePath string
+	TransparentGateway bool
+	GatewayDNSIP       string
 	MemoryMB           int
 	CPUs               float64
 	PidsLimit          int
 	ShmSizeMB          int
 	TmpSizeMB          int
 	User               string
+	AllowNetRaw        bool
 	AutoStopOnComplete bool
 	SessionIdleMinutes int
 	InstanceID         string
@@ -129,12 +137,15 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 		HostDataDir:        filepath.Clean(hostDataDir),
 		ProxyURL:           strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_PROXY_URL")),
 		CACertPath:         strings.TrimSpace(caCertPath),
+		TransparentGateway: envBool("ARTEX_SANDBOX_TRANSPARENT", true),
+		GatewayDNSIP:       strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_DNS")),
 		MemoryMB:           envInt("ARTEX_SANDBOX_MEMORY_MB", 2048, 256),
 		CPUs:               envFloat("ARTEX_SANDBOX_CPUS", 2.0, 0.25),
 		PidsLimit:          envInt("ARTEX_SANDBOX_PIDS_LIMIT", 256, 32),
 		ShmSizeMB:          envInt("ARTEX_SANDBOX_SHM_MB", 512, 64),
 		TmpSizeMB:          envInt("ARTEX_SANDBOX_TMP_MB", 512, 64),
 		User:               user,
+		AllowNetRaw:        envBool("ARTEX_SANDBOX_ALLOW_NET_RAW", true),
 		AutoStopOnComplete: envBool("ARTEX_SANDBOX_AUTO_STOP", true),
 		SessionIdleMinutes: envInt("ARTEX_SANDBOX_SESSION_IDLE_MIN", 20, 1),
 		InstanceID:         instanceID,
@@ -178,6 +189,15 @@ func envBool(key string, def bool) bool {
 }
 
 // ContainerInfo describes one sandbox container for API/UI reporting.
+type ContainerIdentity struct {
+	Scope         Scope  `json:"scope"`
+	OwnerID       string `json:"owner_id"`
+	ContainerID   string `json:"container_id"`
+	ShortID       string `json:"short_id"`
+	ContainerName string `json:"container_name"`
+	IP            string `json:"ip"`
+}
+
 type ContainerInfo struct {
 	Scope            Scope   `json:"scope"`
 	OwnerID          string  `json:"owner_id"`
@@ -186,6 +206,7 @@ type ContainerInfo struct {
 	Name             string  `json:"name"`
 	ContainerID      string  `json:"container_id,omitempty"`
 	ShortID          string  `json:"short_id,omitempty"`
+	IPAddress        string  `json:"ip_address,omitempty"`
 	Image            string  `json:"image"`
 	State            string  `json:"state"` // running | exited | created | missing | local | error
 	StatusText       string  `json:"status_text,omitempty"`

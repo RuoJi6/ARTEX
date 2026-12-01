@@ -42,11 +42,26 @@ func (s *Server) initSandbox() {
 		}
 	}
 	sandbox.SetDefault(mgr)
+	// Build merged system + MITM CA bundle so sandbox containers trust the recording
+	// proxy at the system CA store level (/etc/ssl/certs/ca-certificates.crt) without root.
+	if s.m.traffic != nil {
+		if bundle := s.m.traffic.EnsureSystemCABundle(); bundle != "" {
+			mgr.SetSystemCABundlePath(bundle)
+		}
+		s.m.traffic.SetGatewayToken(os.Getenv("ARTEX_GATEWAY_TOKEN"))
+	}
+	// Always load persisted egress blacklist rules, per-container proxy routes,
+	// gateway settings, and task-level egress checker (works in both local & Docker modes).
+	s.syncEgressBlacklist()
+	s.initProxyRoutesAndGateway()
+	if s.m.traffic != nil {
+		s.m.traffic.SetTaskBlacklistChecker(s.checkTaskEgressBlacklist)
+	}
+	s.startEmbeddedTransparentGatewayIfConfigured()
 	if !mgr.Enabled() {
 		log.Printf("[sandbox] mode=local (set ARTEX_SANDBOX_MODE=docker to enable container isolation)")
 		return
 	}
-
 	validTasks := map[string]bool{}
 	for _, t := range s.m.List() {
 		validTasks[t.ID] = true
@@ -85,6 +100,18 @@ func (s *Server) initSandbox() {
 			BlockedHosts: blockedHosts,
 			BlockedCIDRs: mgr.SandboxSubnets(),
 			InfraIPs:     parseProtectIPs(os.Getenv("ARTEX_PROXY_PROTECT_IPS")),
+		})
+		s.m.traffic.SetSourceResolver(func(srcIP string) (traffic.SourceIdentity, bool) {
+			id, ok := mgr.ResolveContainerByIP(srcIP)
+			if !ok {
+				return traffic.SourceIdentity{}, false
+			}
+			return traffic.SourceIdentity{
+				Scope:       string(id.Scope),
+				OwnerID:     id.OwnerID,
+				ContainerID: id.ContainerID,
+				SrcIP:       srcIP,
+			}, true
 		})
 	}
 }

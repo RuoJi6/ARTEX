@@ -63,8 +63,7 @@ function fmtUptime(startedAt?: string): string {
 }
 
 export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTaskUpdated: () => void }) {
-  const { i18n } = useLiveTranslation();
-  const isEn = i18n.language.startsWith("en");
+  const { isEn } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
 
   const [open, setOpen] = React.useState(false);

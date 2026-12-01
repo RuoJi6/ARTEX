@@ -8,6 +8,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -155,9 +156,21 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	if m.proxyAddrFn != nil {
 		proxyAddr = m.proxyAddrFn()
 	}
-	bashEnv := proxyEnv(proxyAddr, m.proxyCACert)
+	srcID := traffic.SourceIdentity{
+		Scope:   "task",
+		OwnerID: strconv.FormatInt(taskID, 10),
+	}
+	webFetchProxy := proxyAddr
+	if m.proxyCACert != "" && proxyAddr != "" && taskID > 0 {
+		webFetchProxy = traffic.FormatProxyContextURL(proxyAddr, srcID)
+	}
+	bashEnv := proxyEnv(webFetchProxy, m.proxyCACert)
 	if sandboxActive {
-		bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+		if proxyAddr != "" && m.proxyCACert != "" && sbMgr.Config().ProxyURL != "" {
+			bashEnv = sbMgr.ProxyEnvWithURL(traffic.FormatProxyContextURL(sbMgr.Config().ProxyURL, srcID))
+		} else {
+			bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+		}
 	}
 	opts := agentcore.Options{
 		Provider:        m.prov,
@@ -168,9 +181,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
-		WebFetchProxy:   proxyAddr,
+		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  m.proxyCACert,
-		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:    m.webSearch.Enabled && m.webSearch.Backend != "deepseek",
 		WebSearchBackend:   m.webSearch.Backend,

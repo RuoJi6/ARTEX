@@ -961,6 +961,12 @@ export interface TrafficExchange {
   status: number;
   content_type: string;
   resp_len: number;
+  sandbox_scope?: string;
+  sandbox_owner_id?: string;
+  container_id?: string;
+  session_id?: string;
+  intent_id?: number;
+  src_ip?: string;
 }
 
 export interface TrafficResp {
@@ -2056,4 +2062,145 @@ export interface SandboxRuntimeOverrides {
   runtime?: string;
   auto_stop_on_complete?: boolean;
   session_idle_minutes?: number;
+}
+
+// ---- Proxy Egress Blacklist (#218) ----
+export interface EgressBlacklistRule {
+  id: string;
+  enabled: boolean;
+  kind: "domain" | "suffix" | "ip" | "cidr" | string;
+  pattern: string;
+  port?: number;
+  note?: string;
+  source?: "custom" | "asset_intercept" | string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EgressBlockEvent {
+  at: string;
+  host: string;
+  port?: string;
+  method?: string;
+  url?: string;
+  src_ip?: string;
+  scope?: string;
+  owner_id?: string;
+  reason: string;
+  rule_kind?: string;
+  rule_id?: string;
+  pattern?: string;
+  source?: "ssrf_guard" | "custom" | "asset_intercept" | string;
+}
+
+export interface EgressBlacklistState {
+  rules: EgressBlacklistRule[];
+  synced_rules: EgressBlacklistRule[];
+  sync_asset_intercept: boolean;
+  events: EgressBlockEvent[];
+}
+
+// ---- Non-HTTP Traffic (TCP/UDP/TLS Flows & DNS Queries, #218 Phase 3/4) ----
+export interface TrafficNetFlow {
+  id: string;
+  ts: number;
+  ended_at?: number;
+  duration_ms: number;
+  protocol: "tcp" | "tls" | "udp" | string;
+  dst_ip: string;
+  dst_port: number;
+  dst_host?: string;
+  sni?: string;
+  action: "allow" | "block" | "error" | "passthrough" | string;
+  block_reason?: string;
+  upstream_proxy?: string;
+  bytes_tx: number;
+  bytes_rx: number;
+  tx_preview_text?: string;
+  tx_preview_hex?: string;
+  tx_binary?: boolean;
+  rx_preview_text?: string;
+  rx_preview_hex?: string;
+  rx_binary?: boolean;
+  sandbox_scope?: string;
+  sandbox_owner_id?: string;
+  container_id?: string;
+  session_id?: string;
+  intent_id?: number;
+  src_ip?: string;
+  src_port?: number;
+  error?: string;
+}
+
+export interface TrafficNetFlowsResp {
+  enabled: boolean;
+  count: number;
+  total: number;
+  page: number;
+  size: number;
+  flows: TrafficNetFlow[];
+}
+
+export interface TrafficDNSQuery {
+  id: string;
+  ts: number;
+  duration_ms: number;
+  qname: string;
+  qtype: string;
+  rcode: string;
+  answers: string[];
+  action: "allow" | "block" | "error" | string;
+  block_reason?: string;
+  upstream?: string;
+  sandbox_scope?: string;
+  sandbox_owner_id?: string;
+  container_id?: string;
+  session_id?: string;
+  intent_id?: number;
+  src_ip?: string;
+  error?: string;
+}
+
+export interface TrafficDNSResp {
+  enabled: boolean;
+  count: number;
+  total: number;
+  page: number;
+  size: number;
+  queries: TrafficDNSQuery[];
+}
+
+// ---- Per-Container Proxy Routes & Transparent Gateway (#218 Phase 3/4) ----
+export interface ContainerProxyRoute {
+  scope: "task" | "session" | string;
+  owner_id: string;
+  mode: "inherit" | "direct" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  note?: string;
+  updated_at?: string;
+}
+
+export interface ContainerRouteStatusItem extends ContainerProxyRoute {
+  container_name?: string;
+  container_id?: string;
+  state?: string;
+  ip?: string;
+  effective_proxy: string;
+}
+
+export interface TransparentGatewayStatus {
+  connected: boolean;
+  embedded: boolean;
+  gateway_id?: string;
+  last_seen?: string;
+  udp_policy: "block_on_proxy" | "block" | "direct" | string;
+  dns_upstream?: string;
+}
+
+export interface ProxyRoutesState {
+  global_proxy: string;
+  routes: ContainerProxyRoute[];
+  containers: ContainerRouteStatusItem[];
+  gateway: TransparentGatewayStatus;
 }

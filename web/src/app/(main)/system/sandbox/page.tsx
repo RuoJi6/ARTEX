@@ -78,8 +78,7 @@ function fmtCreatedAt(iso?: string): string {
 }
 
 export default function SandboxPage() {
-  const { i18n } = useLiveTranslation();
-  const isEn = i18n.language.startsWith("en");
+  const { isEn } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
 
   const [status, setStatus] = React.useState<SandboxGlobalStatus | null>(null);

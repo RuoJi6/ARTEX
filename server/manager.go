@@ -2181,6 +2181,13 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize traffic deletion: %w", err))
 		}
 	}
+	if opts.DeleteTraffic && m.traffic != nil {
+		if deletedNonHTTP, err := m.traffic.DeleteNonHTTPByOwner("task", id); err != nil {
+			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize non-http traffic deletion: %w", err))
+		} else {
+			result.TrafficDeleted += deletedNonHTTP
+		}
+	}
 	if fileStage != nil {
 		if err := fileStage.commit(); err != nil {
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))

@@ -13,7 +13,7 @@ ENV TZ=Asia/Shanghai \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip \
-      tzdata procps \
+      tzdata procps libcap2-bin \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
@@ -24,8 +24,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 国内构建可传 --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright 加速。
 ARG PLAYWRIGHT_DOWNLOAD_HOST=""
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}
-RUN mkdir -p /ms-playwright /workspace /etc/artex \
+    PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST} \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    NODE_EXTRA_CA_CERTS=/etc/artex/ca.crt \
+    NMAP_PRIVILEGED=1
+RUN mkdir -p /ms-playwright /workspace /etc/artex /usr/local/share/ca-certificates \
     && npm install -g @playwright/mcp@latest @playwright/cli@latest \
     && playwright-mcp --version \
     && playwright-cli --help \
@@ -36,11 +41,24 @@ RUN mkdir -p /ms-playwright /workspace /etc/artex \
 # 常用渗透/脚本 Python 依赖
 RUN pip install --no-cache-dir requests httpx beautifulsoup4 pyyaml
 
+# 可选系统 CA 刷新辅助脚本（默认运行模式下由主服务直接只读挂载合并后的
+# /etc/ssl/certs/ca-certificates.crt，无需容器内 root 权限；若以 root 调试
+# 或自定义镜像启动，可运行此脚本通过 update-ca-certificates 注入 /etc/artex/ca.crt）。
+RUN printf '#!/bin/sh\nif [ -f /etc/artex/ca.crt ] && [ -w /usr/local/share/ca-certificates ]; then\n  cp /etc/artex/ca.crt /usr/local/share/ca-certificates/artex-mitm-ca.crt\n  update-ca-certificates >/dev/null 2>&1 || true\nfi\n' > /usr/local/bin/artex-update-ca.sh \
+    && chmod +x /usr/local/bin/artex-update-ca.sh
+
 # 非 root 运行用户（UID/GID 1000，与 ARTEX_SANDBOX_USER 默认值对齐）。
 RUN groupadd -g 1000 sandbox \
     && useradd -u 1000 -g 1000 -m -s /bin/bash sandbox \
     && chown -R 1000:1000 /workspace
-
+# 剥离所有 SUID/SGID 位防止提权，仅授予 nmap / nping / ping 最小必需的 cap_net_raw+ep
+# 文件能力（注意仅 +ep 而非 +eip，确保子进程/NSE os.execute 不继承任何 capability），
+# 使非 root 沙箱用户（uid 1000）无需 sudo 即可执行 nmap -sU/-sS、nping 与 ping，
+# 同时普通脚本与进程依然保持 CapEff=0。
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true \
+    && setcap cap_net_raw+ep /usr/bin/nmap \
+    && (setcap cap_net_raw+ep /usr/bin/nping 2>/dev/null || true) \
+    && (setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || setcap cap_net_raw+ep /bin/ping 2>/dev/null || true)
 USER 1000:1000
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

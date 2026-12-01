@@ -72,9 +72,16 @@ services:
       ARTEX_SANDBOX_SHM_MB: ${ARTEX_SANDBOX_SHM_MB:-512}
       ARTEX_SANDBOX_AUTO_STOP: ${ARTEX_SANDBOX_AUTO_STOP:-true}
       ARTEX_SANDBOX_SESSION_IDLE_MIN: ${ARTEX_SANDBOX_SESSION_IDLE_MIN:-20}
+      # 允许沙箱内经 file-cap 授权的 nmap/nping/ping 使用 CAP_NET_RAW（普通进程 CapEff=0）；
+      # 若运行不受信任的自定义镜像可设为 false 以强制开启 no-new-privileges:true
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
       ARTEX_PROXY_BLOCK_PRIVATE: ${ARTEX_PROXY_BLOCK_PRIVATE:-false}
       # 宿主机局域网地址。这些地址上的其他端口仍可扫描；:8787 / :8788 由抓包代理拒绝，避免沙箱借代理回连管理口。
       ARTEX_PROXY_PROTECT_IPS: ${ARTEX_PROXY_PROTECT_IPS:-}
+      # 全流量透明代理网关配置（#218 Phase 3：与 artex-gateway 共享鉴权令牌）
+      ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-true}
+      ARTEX_SANDBOX_DNS: ${ARTEX_SANDBOX_DNS:-}
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
     ports:
       - "8787:8787"
       - "8788:8788"
@@ -87,10 +94,45 @@ services:
       - ./skills:/app/skills
     networks:
       - artex-internal
+      # 直接接入 artex-sandbox 二层网段以消除网桥 SNAT，让抓包代理拿到真实沙箱容器源 IP（#218）。
+      # 需配合 scripts/artex-sandbox-firewall.sh 仅放行沙箱网桥到本容器 :8788，并阻断 :8787 管理口。
+      - artex-sandbox
     # 主服务已剥离重工具链，资源上限主要用于控制面进程
     mem_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     memswap_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     pids_limit: ${ARTEX_PIDS_LIMIT:-512}
+    restart: unless-stopped
+
+  # 独立透明代理网关（#218 Phase 3）：仅本容器持有 CAP_NET_ADMIN，接管 artex-sandbox 网桥的
+  # 全部 TCP / DNS / UDP 流量并阻断直连外网 NAT，沙箱容器继续保持非 root + CapDrop: ALL。
+  artex-gateway:
+    image: ${ARTEX_GATEWAY_IMAGE:-ruoji6/artex-gateway}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    depends_on:
+      artex:
+        condition: service_started
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: Asia/Shanghai
+      ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
+      ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      ARTEX_GATEWAY_MODE: ${ARTEX_GATEWAY_MODE:-tun}
+      ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+      ARTEX_SANDBOX_GATEWAY: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+      ARTEX_GATEWAY_TCP_PORT: ${ARTEX_GATEWAY_TCP_PORT:-15001}
+      ARTEX_GATEWAY_UDP_PORT: ${ARTEX_GATEWAY_UDP_PORT:-15002}
+      ARTEX_GATEWAY_DNS_PORT: ${ARTEX_GATEWAY_DNS_PORT:-15053}
+      ARTEX_GATEWAY_APPLY_IPTABLES: ${ARTEX_GATEWAY_APPLY_IPTABLES:-true}
+    mem_limit: 256m
+    pids_limit: 128
     restart: unless-stopped
 
 networks:

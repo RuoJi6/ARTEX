@@ -63,6 +63,7 @@ export const messages = {
   "nav.asset-intercept": ["资产拦截", "Asset interception"],
   "nav.approvals": ["审批记录", "Approval history"],
   "nav.sandbox": ["沙箱容器", "Sandbox"],
+  "nav.proxy": ["代理与出口", "Proxy & Egress"],
   "nav.logs": ["日志", "Logs"],
   "nav.settings": ["系统配置", "Settings"],
   "search.placeholder": ["搜索页面与功能…", "Search pages and features…"],
@@ -251,6 +252,15 @@ export const messages = {
     "No findings eligible for AI auto-merge (at least 2 findings per task required)",
   ],
   "findingsAutoMerge.failed": ["启动 AI 自动合并失败：{{message}}", "Failed to start AI auto-merge: {{message}}"],
+  "traffic.source": ["来源归属", "Source"],
+  "traffic.scopeAll": ["全部来源", "All sources"],
+  "traffic.scopeTask": ["任务容器", "Task"],
+  "traffic.scopeSession": ["对话容器", "Chat"],
+  "traffic.ownerPlaceholder": ["归属 ID（任务/对话）…", "Owner ID (task/chat)…"],
+  "traffic.containerPlaceholder": ["容器 ID 前缀…", "Container ID…"],
+  "traffic.sourceTask": ["任务 #{{id}}", "Task #{{id}}"],
+  "traffic.sourceSession": ["对话 {{id}}", "Chat {{id}}"],
+  "traffic.sourceHost": ["宿主机", "Host"],
 } satisfies Record<string, readonly [string, string]>;
 
 const statuses: Record<string, readonly (readonly [string, string, string])[]> = {

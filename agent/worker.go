@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -398,14 +399,27 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		proxyAddr = w.proxyAddrFn()
 	}
 	sysProxyAddr, sysCACert, sysDataDir := proxyAddr, w.proxyCACert, w.workDir
-	bashEnv := proxyEnv(proxyAddr, w.proxyCACert)
+	srcID := traffic.SourceIdentity{
+		Scope:    "task",
+		OwnerID:  strconv.FormatInt(taskID, 10),
+		IntentID: intent.ID,
+	}
+	webFetchProxy := proxyAddr
+	if w.proxyCACert != "" && proxyAddr != "" {
+		webFetchProxy = traffic.FormatProxyContextURL(proxyAddr, srcID)
+	}
+	bashEnv := proxyEnv(webFetchProxy, w.proxyCACert)
 	if sandboxActive {
 		if proxyAddr != "" && sbMgr.Config().ProxyURL != "" {
 			sysProxyAddr = sbMgr.Config().ProxyURL
 			sysCACert = sandbox.ContainerCACertPath
 		}
 		sysDataDir = sandbox.ContainerWorkDir
-		bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+		if proxyAddr != "" && w.proxyCACert != "" && sbMgr.Config().ProxyURL != "" {
+			bashEnv = sbMgr.ProxyEnvWithURL(traffic.FormatProxyContextURL(sbMgr.Config().ProxyURL, srcID))
+		} else {
+			bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+		}
 	}
 	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir)
 	if w.wantConstraints() {
@@ -450,9 +464,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// WebFetch 走记录代理，其 HTTP 与 curl 一样被留痕；载入代理 CA 让经 MITM
 		// 重签的 HTTPS 证书能【正常校验通过】（而非关掉校验）。proxy 空则直连。
 		EnableWebFetch: true,
-		WebFetchProxy:  proxyAddr,
+		WebFetchProxy:  webFetchProxy,
 		WebFetchCACert: w.proxyCACert,
-		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:    w.webSearch.Enabled && w.webSearch.Backend != "deepseek",
 		WebSearchBackend:   w.webSearch.Backend,
