@@ -10,18 +10,40 @@ die(){  printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 ask(){  local p="$1" d="${2:-}" a; read -rp "$p${d:+ [$d]}: " a; echo "${a:-$d}"; }
 rand(){ head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24; }
 
-# ── docker 环境检测 / 自动安装 ───────────────────
-ensure_docker(){
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    ok "已检测到 docker 与 docker compose"; return
+# ── docker / compose 环境检测 / 自动安装 ───────────
+COMPOSE_CMD=()
+detect_compose(){
+  if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+    return 0
+  elif command -v docker-compose >/dev/null 2>&1 && docker-compose --version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker-compose)
+    return 0
   fi
-  warn "未检测到 docker / docker compose"
+  return 1
+}
+
+ensure_docker(){
+  local need_compose="${1:-1}"
+  if command -v docker >/dev/null 2>&1; then
+    if [ "$need_compose" = "0" ]; then
+      ok "已检测到 docker"; return
+    fi
+    if detect_compose; then
+      ok "已检测到 docker 与 ${COMPOSE_CMD[*]}"; return
+    fi
+    die "已检测到 docker，但未检测到 docker compose / docker-compose，请先安装 Docker Compose 后重试（https://docs.docker.com/compose/install/）"
+  fi
+  warn "未检测到 docker"
   case "$(uname -s)" in
     Linux)
       if [ "$(ask '自动安装 Docker? (y/n)' y)" = y ]; then
         curl -fsSL https://get.docker.com | sh
         sudo usermod -aG docker "$USER" || true
         ok "Docker 安装完成（用户组变更需重新登录后免 sudo）"
+        if [ "$need_compose" != "0" ]; then
+          detect_compose || die "Docker 已安装，但仍未检测到 docker compose / docker-compose，请检查安装后重试"
+        fi
       else
         die "请自行安装 docker 后重试"
       fi ;;
@@ -47,10 +69,10 @@ install_docker(){
     info "沿用已存在的 .env"
   fi
   info "拉取镜像并启动…"
-  docker compose pull
-  docker compose up -d
+  "${COMPOSE_CMD[@]}" pull
+  "${COMPOSE_CMD[@]}" up -d
   ok "启动完成 → http://localhost:8787"
-  info "查看日志：docker compose logs -f artex"
+  info "查看日志：${COMPOSE_CMD[*]} logs -f artex"
 }
 
 # ── ② 本地编译运行 ──────────────────────────────
@@ -60,7 +82,7 @@ install_local(){
   echo "  2) 用 Docker 起一个 PostgreSQL（需要 docker）"
   case "$(ask '选择' 1)" in
     2)
-      ensure_docker
+      ensure_docker 0
       local pw; pw="$(ask 'Postgres 密码（回车随机）' "$(rand)")"
       docker run -d --name artex-pg -p 5432:5432 \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
