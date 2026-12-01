@@ -40,6 +40,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { statusMeta } from "@/lib/status";
 import type {
@@ -51,6 +52,7 @@ import type {
   Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { FindingsTableMobile } from "@/mobile/views/findings-table-mobile";
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 
@@ -159,10 +161,41 @@ export function FindingsTable({
   selectAllLabel,
 }: FindingsTableProps) {
   const { ui } = useUITranslation();
+  const { t } = useTranslation();
+  const isMobile = useIsMobile();
 
   selectAllLabel ??= ui("screen.bc039dd5faffdd");
 
-  const { t } = useTranslation();
+  if (isMobile) {
+    return (
+      <FindingsTableMobile
+        items={items}
+        caseRows={caseRows}
+        hideHeader={hideHeader}
+        matchedIds={matchedIds}
+        selectedIds={selectedIds}
+        onToggleSelected={onToggleSelected}
+        onToggleSelectedPage={onToggleSelectedPage}
+        expandedKey={expandedKey}
+        onToggleRow={onToggleRow}
+        reports={reports}
+        edit={edit}
+        onEditChange={onEditChange}
+        saving={saving}
+        onSave={onSave}
+        onStatusChange={onStatusChange}
+        onRetest={onRetest}
+        activeRetests={activeRetests}
+        onDeepen={onDeepen}
+        onDelete={onDelete}
+        selectAllLabel={selectAllLabel}
+        getRowKey={findingRowKey}
+        formatTime={fmtTime}
+        isStructuredReport={isStructuredReproductionReport}
+      />
+    );
+  }
+
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
   const selectedCount = selectableIds.filter((id) => selectedIds.has(id)).length;
   let headerChecked: boolean | "indeterminate" = false;

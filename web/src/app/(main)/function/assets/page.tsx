@@ -65,6 +65,7 @@ import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { MobileAssetList, MobileCompanyList } from "@/mobile/views/asset-mobile-cards";
 
 const METHOD_COLOR: Record<string, string> = {
   GET: "bg-emerald-100 text-emerald-700",
@@ -348,8 +349,21 @@ function AssetsContent() {
     />
   );
 
+  const renderMobileAssets = (type: string) => (
+    <MobileAssetList
+      type={type}
+      rows={tabData(type)}
+      loaded={loaded}
+      selected={selected}
+      onToggle={toggleSelect}
+      onToggleAll={toggleSelectAll}
+      onDelete={(id) => openDelete([id])}
+      companyName={companyName}
+    />
+  );
+
   return (
-    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
+    <div className="flex min-h-0 flex-col gap-3 md:h-[calc(100vh-6rem)] md:gap-4">
       {assetTargetError ? (
         <p role="alert" className="text-sm text-destructive">
           {assetTargetError}
@@ -379,41 +393,43 @@ function AssetsContent() {
           ) : null}
         </DialogContent>
       </Dialog>
-      <div className="flex items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 md:gap-4">
+        <div className="hidden md:block">
           <h1 className="text-xl font-semibold tracking-tight">{ui("screen.5f45bb826b168f")}</h1>
         </div>
-        <div className="flex items-center gap-3">
-          <span className="text-sm text-muted-foreground">
+        <div className="flex flex-1 flex-wrap items-center justify-between gap-2 md:flex-initial md:justify-end md:gap-3">
+          <span className="whitespace-nowrap text-muted-foreground text-xs md:text-sm">
             {ui("screen.76e547a8fa5463")}
             <span className="tabular-nums">{totalAssets}</span> {ui("screen.a5670ed30b06da")}
           </span>
-          {tab !== "company" ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={selected.size !== 1}
-              title={ui("screen.22f9f277d1232f")}
-              onClick={() => setIntelligenceAsset(Array.from(selected)[0])}
-            >
-              {ui("screen.66f5c497a338d1")}
+          <div className="flex flex-wrap items-center gap-2">
+            {tab !== "company" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={selected.size !== 1}
+                title={ui("screen.22f9f277d1232f")}
+                onClick={() => setIntelligenceAsset(Array.from(selected)[0])}
+              >
+                {ui("screen.66f5c497a338d1")}
+              </Button>
+            ) : null}
+            {selected.size > 0 && (
+              <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
+                <Trash2Icon className="size-3.5" /> {ui("screen.4f879b6a4b1d4e")}
+                {selected.size})
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+              <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {ui("screen.aee88743413144")}
             </Button>
-          ) : null}
-          {selected.size > 0 && (
-            <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
-              <Trash2Icon className="size-3.5" /> {ui("screen.4f879b6a4b1d4e")}
-              {selected.size})
-            </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {ui("screen.aee88743413144")}
-          </Button>
-          <CompanyDialog onSaved={refresh} />
+            <CompanyDialog onSaved={refresh} />
+          </div>
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
-        <div className="overflow-x-auto overflow-y-hidden">
+      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-3 md:gap-4">
+        <div className="no-scrollbar overflow-x-auto overflow-y-hidden">
           <TabsList variant="default">
             {TABS(ui).map((t) => (
               <TabsTrigger key={t.key} value={t.key}>
@@ -427,7 +443,30 @@ function AssetsContent() {
 
         {/* 企业 */}
         <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+          <div className="md:hidden">
+            <MobileCompanyList
+              companies={companies}
+              renderActions={(c) => (
+                <>
+                  <EditScopeDialog company={c} onSaved={refresh} />
+                  <AppendScopeDialog company={c} onSaved={refresh} />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => {
+                      setCompanyDeleteTarget(c);
+                      setCompanyDeleteAssets(false);
+                    }}
+                    aria-label={ui("screen.c36a45833ff362", { v0: c.name })}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </>
+              )}
+            />
+          </div>
+          <Card className="hidden min-h-0 flex-1 flex-col overflow-hidden py-0 md:flex">
             <div className="min-h-0 flex-1 overflow-auto">
               <Table>
                 <TableHeader className="sticky top-0 z-10 bg-card">
@@ -508,6 +547,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("root_domain")}
           >
             {slice(tabData("root_domain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
@@ -551,6 +591,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("ip")}
           >
             {slice(tabData("ip")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
@@ -605,6 +646,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("subdomain")}
           >
             {slice(tabData("subdomain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
@@ -654,6 +696,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("app")}
           >
             {slice(tabData("app")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
@@ -705,6 +748,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("service")}
           >
             {slice(tabData("service")).map((a) => {
               const isHttp = a.service_type === "http";
@@ -801,6 +845,7 @@ function AssetsContent() {
             rows={currentRows}
             selected={selected}
             onToggleAll={(ids) => toggleSelectAll(ids)}
+            mobileView={renderMobileAssets("endpoint")}
           >
             {slice(tabData("endpoint")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
@@ -929,6 +974,7 @@ function AssetCard({
   rows: dataRows,
   selected,
   onToggleAll,
+  mobileView,
   children,
 }: {
   cols: string[];
@@ -941,6 +987,7 @@ function AssetCard({
   rows?: Asset[];
   selected?: Set<number>;
   onToggleAll?: (ids: number[]) => void;
+  mobileView?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const { ui } = useUITranslation();
@@ -955,8 +1002,14 @@ function AssetCard({
   const someSelected = selected != null && pageIds.some((id) => selected.has(id));
 
   return (
-    <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-      <div className="min-h-0 flex-1 overflow-auto scrollbar-thin scrollbar-track-transparent">
+    <Card className="flex min-h-0 flex-col overflow-hidden py-0 md:flex-1">
+      {mobileView ? <div className="md:hidden">{mobileView}</div> : null}
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-auto scrollbar-thin scrollbar-track-transparent",
+          mobileView && "hidden md:block",
+        )}
+      >
         <Table>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow>
@@ -988,7 +1041,7 @@ function AssetCard({
         </Table>
       </div>
       {total > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs text-muted-foreground md:justify-start md:py-1.5">
           <Select value={String(size)} onValueChange={(v) => onSize(Number(v))}>
             <SelectTrigger size="sm" className="h-7 w-24">
               <SelectValue />

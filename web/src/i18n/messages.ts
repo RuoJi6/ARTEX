@@ -1,3 +1,5 @@
+import { mobileMessages } from "@/mobile/mobile-messages";
+
 import { chatUIMessages } from "./chat-ui-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
@@ -14,6 +16,7 @@ import { termsMessages } from "./terms";
 // Keep both languages together so each product message has an explicit translation.
 export const messages = {
   ...(screenCatalog as unknown as Record<string, readonly [string, string]>),
+  ...mobileMessages,
   ...termsMessages,
   ...taskMessages,
   ...notifyMessages,

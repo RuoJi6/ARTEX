@@ -127,6 +127,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { api, type ScheduleInput } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
@@ -145,6 +146,7 @@ import type {
 } from "@/lib/types";
 import { MAX_TASK_REMARK_RUNES, MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { TasksMobileView } from "@/mobile/views/tasks-mobile";
 
 // fmtBytes renders a human file size for the upload manifest.
 function fmtBytes(n: number): string {
@@ -353,6 +355,7 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 }
 
 export default function TasksPage() {
+  const isMobile = useIsMobile();
   const { t: translate, liveT } = useLiveTranslation();
   const [activeTab, setActiveTab] = React.useState("current");
   const [tasks, setTasks] = React.useState<Task[]>([]);
@@ -951,6 +954,69 @@ export default function TasksPage() {
     },
     [movingCategory, refreshCategoriesAndTasks, selectedIds, liveT],
   );
+
+  if (isMobile) {
+    return (
+      <TasksMobileView
+        activeTab={activeTab}
+        onActiveTabChange={setActiveTab}
+        tasks={tasks}
+        filtered={filtered}
+        paginated={paginated}
+        nowSec={nowSec}
+        categories={categories}
+        query={query}
+        onQueryChange={setQuery}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        categoryFilter={categoryFilter}
+        onCategoryFilterChange={setCategoryFilter}
+        statusOptions={STATUS_OPTIONS}
+        uncategorizedValue={UNCATEGORIZED_VALUE}
+        sortField={sortField}
+        onSort={sortTasksBy}
+        onControl={(task, action) => controlTask(task.id, action)}
+        onRename={renameTask}
+        onRemark={updateTaskRemark}
+        onTogglePinned={toggleTaskPinned}
+        onToggleGlobalAssets={toggleTaskGlobalAssets}
+        onArchive={queueTaskArchive}
+        onDelete={deleteTask}
+        createTaskSlot={
+          <CreateTaskSheet
+            tasks={tasks}
+            categories={categories}
+            onCreated={refreshCategoriesAndTasks}
+            onCategoriesChanged={refreshCategoriesAndTasks}
+          />
+        }
+        toolsSlot={
+          <>
+            <ConcurrencySettingsDialog />
+            <CategoryManagementSheet
+              categories={categories}
+              tasks={tasks}
+              onChanged={refreshCategoriesAndTasks}
+              onTaskMoved={applyTaskCategoryMove}
+            />
+          </>
+        }
+        paginationSlot={
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={filtered.length}
+            onPageChange={setPage}
+            onPageSizeChange={(nextPageSize) => {
+              setPageSize(nextPageSize);
+              setPage(1);
+            }}
+          />
+        }
+        archivedSlot={<TaskArchivesPanel onChanged={load} />}
+      />
+    );
+  }
 
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">

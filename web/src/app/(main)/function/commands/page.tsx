@@ -11,10 +11,12 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { CommandRecord, ToolStat } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { CommandsMobileView } from "@/mobile/views/commands-mobile";
 
 function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -51,6 +53,7 @@ const CMD_MAX_LEN = 80;
 
 export default function CommandsPage() {
   const { ui } = useUITranslation();
+  const isMobile = useIsMobile();
 
   const [page, setPage] = React.useState(0);
   const [size, setSize] = React.useState(50);
@@ -128,151 +131,177 @@ export default function CommandsPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="text-xl font-semibold tracking-tight">{ui("screen.a548992cfa3335")}</h1>
-          <Badge variant="secondary">{total}</Badge>
-        </div>
-      </div>
-
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={ui("screen.fd6d531d08475a")}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="h-8 pl-8"
-          />
-        </div>
-        <Input
-          placeholder={ui("screen.68c60746f1d0ac")}
-          className="h-8 w-28"
-          value={taskFilter}
-          onChange={(e) => setTaskFilter(e.target.value.replace(/\D/g, ""))}
+      {isMobile ? (
+        <CommandsMobileView
+          commands={commands}
+          loading={loading}
+          total={total}
+          query={query}
+          onQueryChange={setQuery}
+          taskFilter={taskFilter}
+          onTaskFilterChange={(v) => setTaskFilter(v.replace(/\D/g, ""))}
+          onOpenStats={() => setStatsOpen(true)}
+          selectedId={selected?.id}
+          onSelect={setSelected}
+          formatTime={(ts) => fmtTime(ts, ui)}
+          formatPreview={(raw) => toolInput(raw)}
+          page={page}
+          totalPages={totalPages}
+          rangeStart={rangeStart}
+          rangeEnd={rangeEnd}
+          onPageChange={setPage}
         />
-        <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PAGE_SIZES.map((n) => (
-              <SelectItem key={n} value={String(n)}>
-                {n} {ui("screen.785e3cd53901f4")}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Button variant="outline" size="sm" className="h-8" onClick={() => setStatsOpen(true)}>
-          <BarChart3Icon className="size-4" />
-          {ui("screen.89abe8c6ac1314")}
-        </Button>
-
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {rangeStart}–{rangeEnd} / {total}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page <= 0}
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-          >
-            <ChevronLeftIcon />
-          </Button>
-          <span className="tabular-nums">
-            {page + 1} / {totalPages}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page + 1 >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-          >
-            <ChevronRightIcon />
-          </Button>
-        </div>
-      </div>
-
-      {/* History table */}
-      <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col">
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-[130px]">{ui("screen.8b6ff498515bcc")}</TableHead>
-                  <TableHead className="w-[60px]">{ui("screen.5253040db8643c")}</TableHead>
-                  <TableHead className="w-[90px]">Worker</TableHead>
-                  <TableHead className="w-[110px]">{ui("screen.5ca6730d441522")}</TableHead>
-                  <TableHead>{ui("screen.2087c777c06fef")}</TableHead>
-                  <TableHead className="w-[60px]">{ui("screen.6320b4a8722a85")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading && commands.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : commands.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
-                      {ui("screen.005250ab54771a")}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  commands.map((cmd) => (
-                    <TableRow
-                      key={cmd.id}
-                      className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
-                      onClick={() => setSelected(cmd)}
-                    >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {fmtTime(cmd.created_at, ui)}
-                      </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-xs font-mono">
-                          {cmd.worker || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="secondary" className="text-xs font-mono">
-                          {cmd.tool || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-0">
-                        <code className="block truncate font-mono text-xs">
-                          {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
-                        </code>
-                      </TableCell>
-                      <TableCell>
-                        {cmd.is_error ? (
-                          <Badge variant="destructive" className="text-xs">
-                            {ui("screen.28384d7afd2e4f")}
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary" className="text-xs text-emerald-600">
-                            {ui("screen.053461ce86d265")}
-                          </Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+      ) : (
+        <>
+          {/* Header */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <TerminalIcon className="h-5 w-5 text-muted-foreground" />
+              <h1 className="text-xl font-semibold tracking-tight">{ui("screen.a548992cfa3335")}</h1>
+              <Badge variant="secondary">{total}</Badge>
+            </div>
           </div>
-        </Card>
-      </div>
+
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative max-w-sm flex-1">
+              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder={ui("screen.fd6d531d08475a")}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="h-8 pl-8"
+              />
+            </div>
+            <Input
+              placeholder={ui("screen.68c60746f1d0ac")}
+              className="h-8 w-28"
+              value={taskFilter}
+              onChange={(e) => setTaskFilter(e.target.value.replace(/\D/g, ""))}
+            />
+            <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
+              <SelectTrigger size="sm" className="w-28">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZES.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n} {ui("screen.785e3cd53901f4")}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Button variant="outline" size="sm" className="h-8" onClick={() => setStatsOpen(true)}>
+              <BarChart3Icon className="size-4" />
+              {ui("screen.89abe8c6ac1314")}
+            </Button>
+
+            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {rangeStart}–{rangeEnd} / {total}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page <= 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                <ChevronLeftIcon />
+              </Button>
+              <span className="tabular-nums">
+                {page + 1} / {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page + 1 >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              >
+                <ChevronRightIcon />
+              </Button>
+            </div>
+          </div>
+
+          {/* History table */}
+          <div className="flex h-[calc(100vh-13rem)] min-h-0 flex-col">
+            <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+              <div className="min-h-0 flex-1 overflow-auto">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-card">
+                    <TableRow>
+                      <TableHead className="w-[130px]">{ui("screen.8b6ff498515bcc")}</TableHead>
+                      <TableHead className="w-[60px]">{ui("screen.5253040db8643c")}</TableHead>
+                      <TableHead className="w-[90px]">Worker</TableHead>
+                      <TableHead className="w-[110px]">{ui("screen.5ca6730d441522")}</TableHead>
+                      <TableHead>{ui("screen.2087c777c06fef")}</TableHead>
+                      <TableHead className="w-[60px]">{ui("screen.6320b4a8722a85")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {loading && commands.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-12 text-center">
+                          <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                        </TableCell>
+                      </TableRow>
+                    ) : commands.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
+                          {ui("screen.005250ab54771a")}
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      commands.map((cmd) => (
+                        <TableRow
+                          key={cmd.id}
+                          className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
+                          onClick={() => setSelected(cmd)}
+                        >
+                          <TableCell className="text-xs text-muted-foreground tabular-nums">
+                            {fmtTime(cmd.created_at, ui)}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono text-muted-foreground">
+                            #{cmd.exploration_id}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="outline" className="text-xs font-mono">
+                              {cmd.worker || "-"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="secondary" className="text-xs font-mono">
+                              {cmd.tool || "-"}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="max-w-0">
+                            <code className="block truncate font-mono text-xs">
+                              {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
+                            </code>
+                          </TableCell>
+                          <TableCell>
+                            {cmd.is_error ? (
+                              <Badge variant="destructive" className="text-xs">
+                                {ui("screen.28384d7afd2e4f")}
+                              </Badge>
+                            ) : (
+                              <Badge variant="secondary" className="text-xs text-emerald-600">
+                                {ui("screen.053461ce86d265")}
+                              </Badge>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </Card>
+          </div>
+        </>
+      )}
 
       {/* 工具调用统计：与表格同一批记录（同筛选、不分页） */}
       <Dialog open={statsOpen} onOpenChange={setStatsOpen}>

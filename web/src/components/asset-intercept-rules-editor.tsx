@@ -51,10 +51,13 @@ export function AssetInterceptRulesEditor({
         const ph = ASSET_INTERCEPT_KIND_OPTIONS.find((o) => o.value === r.kind)?.placeholder ?? "";
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: 行无稳定 id，按索引受控即可
-          <div key={i} className="flex items-center gap-2">
+          <div
+            key={i}
+            className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 rounded-lg border bg-muted/20 p-2 sm:flex sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0"
+          >
             <NativeSelect
               size="sm"
-              className="w-[100px] shrink-0"
+              className="w-full sm:w-[100px] sm:shrink-0"
               aria-label={translate("taskUI.assetRule.action")}
               value={r.action}
               onChange={(e) => update(i, { action: e.target.value as "block" | "allow" })}
@@ -64,7 +67,7 @@ export function AssetInterceptRulesEditor({
             </NativeSelect>
             <NativeSelect
               size="sm"
-              className="w-[120px] shrink-0"
+              className="w-full sm:w-[120px] sm:shrink-0"
               aria-label={translate("taskUI.assetRule.kind")}
               value={r.kind}
               onChange={(e) => update(i, { kind: e.target.value as AssetInterceptKind })}
@@ -75,29 +78,29 @@ export function AssetInterceptRulesEditor({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="text-destructive hover:text-destructive size-8 shrink-0 sm:order-last"
+              aria-label={translate("taskUI.assetRule.remove")}
+              onClick={() => remove(i)}
+            >
+              <Trash2Icon className="size-4" />
+            </Button>
             <Input
-              className="flex-1"
+              className="col-span-3 sm:flex-1"
               aria-label={translate("taskUI.assetRule.pattern")}
               placeholder={ph}
               value={r.pattern}
               onChange={(e) => update(i, { pattern: e.target.value })}
             />
             <Input
-              className="w-[120px] shrink-0"
+              className="col-span-3 sm:w-[120px] sm:shrink-0"
               placeholder={translate("taskUI.assetRule.noteOptional")}
               value={r.note}
               onChange={(e) => update(i, { note: e.target.value })}
             />
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="text-destructive hover:text-destructive size-8 shrink-0"
-              aria-label={translate("taskUI.assetRule.remove")}
-              onClick={() => remove(i)}
-            >
-              <Trash2Icon className="size-4" />
-            </Button>
           </div>
         );
       })}

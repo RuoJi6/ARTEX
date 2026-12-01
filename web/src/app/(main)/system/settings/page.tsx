@@ -692,27 +692,30 @@ export default function SystemSettingsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">{t("settings.title")}</h1>
-        <p className="text-muted-foreground text-sm">{t("settings.subtitle")}</p>
-        <div className="relative mt-4 max-w-xl">
+        <h1 className="hidden text-xl font-semibold tracking-tight md:block">{t("settings.title")}</h1>
+        <p className="hidden text-muted-foreground text-sm md:block">{t("settings.subtitle")}</p>
+        <div className="relative max-w-xl md:mt-4">
           <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
           <Input
             value={settingQuery}
             onChange={(event) => setSettingQuery(event.target.value)}
             placeholder={t("settings.searchPlaceholder")}
-            className="pl-9"
+            className="h-9 pl-9 md:h-10"
             aria-label={t("settings.searchLabel")}
           />
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:items-start">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 md:gap-4 lg:flex-row lg:items-start">
         <aside className="shrink-0 lg:sticky lg:top-4 lg:w-64">
-          <div className="rounded-xl border bg-card/60 p-2 shadow-sm">
-            <div className="px-3 pb-2 pt-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="lg:rounded-xl lg:border lg:bg-card/60 lg:p-2 lg:shadow-sm">
+            <div className="hidden px-3 pb-2 pt-2 text-xs font-medium uppercase tracking-wider text-muted-foreground lg:block">
               {t("settings.directory")}
             </div>
-            <nav className="flex gap-1 overflow-x-auto lg:flex-col" aria-label={t("settings.categoriesLabel")}>
+            <nav
+              className="no-scrollbar flex gap-1.5 overflow-x-auto py-0.5 lg:flex-col lg:gap-1 lg:py-0"
+              aria-label={t("settings.categoriesLabel")}
+            >
               {settingCategories.map((category) => {
                 const Icon = category.icon;
                 const active = !settingQuery.trim() && activeCategory === category.id;
@@ -724,13 +727,15 @@ export default function SystemSettingsPage() {
                       setActiveCategory(category.id);
                       setSettingQuery("");
                     }}
-                    className={`group flex min-w-max items-center gap-3 rounded-lg px-3 py-3 text-left transition-colors lg:min-w-0 ${
-                      active ? "bg-primary text-primary-foreground shadow-sm" : "hover:bg-muted"
+                    className={`group flex min-w-max items-center gap-1.5 rounded-full border px-3 py-1.5 text-left transition-colors lg:min-w-0 lg:gap-3 lg:rounded-lg lg:border-0 lg:px-3 lg:py-3 ${
+                      active
+                        ? "border-primary/30 bg-primary/10 text-primary lg:bg-primary lg:text-primary-foreground lg:shadow-sm"
+                        : "border-border/70 bg-muted/40 text-muted-foreground hover:bg-muted lg:bg-transparent lg:text-foreground"
                     }`}
                   >
-                    <Icon className="size-4 shrink-0" />
+                    <Icon className="size-3.5 shrink-0 lg:size-4" />
                     <span className="min-w-0">
-                      <span className="block text-sm font-medium">{category.label}</span>
+                      <span className="block text-xs font-medium lg:text-sm">{category.label}</span>
                       <span
                         className={`hidden truncate text-xs lg:block ${active ? "text-primary-foreground/75" : "text-muted-foreground"}`}
                       >
