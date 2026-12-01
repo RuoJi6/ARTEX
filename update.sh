@@ -21,10 +21,23 @@ sync_repo(){
   fi
 }
 
+# ── docker compose 检测（兼容插件版与独立版）────────
+COMPOSE_CMD=()
+detect_compose(){
+  if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+    return 0
+  elif command -v docker-compose >/dev/null 2>&1 && docker-compose --version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker-compose)
+    return 0
+  fi
+  return 1
+}
+
 # ── ① Docker 更新 ───────────────────────────────
 update_docker(){
-  command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
-    || die "未检测到 docker / docker compose，请先用 ./install.sh 安装部署"
+  command -v docker >/dev/null 2>&1 || die "未检测到 docker，请先用 ./install.sh 安装部署"
+  detect_compose || die "未检测到 docker compose / docker-compose，请先安装 Docker Compose 后重试"
   [ -f .env ] || die "未找到 .env，请先运行 ./install.sh 完成首次部署"
 
   # 可选：升级到指定版本 tag（不填则沿用 .env 中的 ARTEX_TAG，缺省为 latest）
@@ -42,11 +55,11 @@ update_docker(){
   # 且大版本变动还会有兼容风险）。artex 声明了 depends_on postgres，所以带服务名
   # up 时若 pg 没起会自动拉起，已在跑的则原样保留、不重建。
   info "拉取新镜像（仅 artex）…"
-  docker compose pull artex
+  "${COMPOSE_CMD[@]}" pull artex
   info "重建并启动（artex 重启时自动迁移 schema）…"
-  docker compose up -d artex
+  "${COMPOSE_CMD[@]}" up -d artex
   ok "更新完成 → http://localhost:8787"
-  info "查看日志：docker compose logs -f artex"
+  info "查看日志：${COMPOSE_CMD[*]} logs -f artex"
   info "清理旧镜像（可选）：docker image prune -f"
 }
 

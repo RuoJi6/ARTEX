@@ -191,13 +191,28 @@ else
   command -v docker >/dev/null 2>&1 || die "未找到 docker"
   CONTAINER="${CONTAINER:-postgres}"
 
-  # 选择 exec 方式：优先 docker compose exec（服务名），否则 docker exec（容器名）
+  # 检测可用的 compose 命令（优先插件版 docker compose，回退独立版 docker-compose）
+  declare -a COMPOSE_CMD=()
+  detect_compose() {
+    if docker compose version >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker compose)
+      return 0
+    elif command -v docker-compose >/dev/null 2>&1 && docker-compose --version >/dev/null 2>&1; then
+      COMPOSE_CMD=(docker-compose)
+      return 0
+    fi
+    return 1
+  }
+
+  # 选择 exec 方式：优先 compose exec（服务名），否则 docker exec（容器名）
   if [[ -z "$EXEC_KIND" ]]; then
-    if docker compose version >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+    if detect_compose && [[ -f docker-compose.yml ]]; then
       EXEC_KIND="compose"
     else
       EXEC_KIND="docker"
     fi
+  elif [[ "$EXEC_KIND" == "compose" ]]; then
+    detect_compose || die "指定了 --exec compose，但未检测到 docker compose 或 docker-compose"
   fi
 
   # 容器内的 psql 凭据：优先命令行，其次 .env 的 POSTGRES_*，再退回 compose 默认(artex)
@@ -210,7 +225,7 @@ else
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
 
-  info "目标：容器 $CONTAINER 内 psql -U $DUSER -d $DNAME（exec=$EXEC_KIND）"
+  info "目标：容器 $CONTAINER 内 psql -U $DUSER -d ${DNAME}（exec=${EXEC_KIND}）"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
     read -r -p "确认在该容器数据库重置 ARTEX 密码？[y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "已取消"
@@ -219,7 +234,7 @@ else
   # -e 只带名字不带值 → 从当前环境继承，密码不出现在 docker 命令 argv 里。
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=(docker compose exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=("${COMPOSE_CMD[@]}" exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   else
     EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
