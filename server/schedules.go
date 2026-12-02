@@ -147,7 +147,13 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		dtos = append(dtos, s.scheduleDTO(item))
 	}
-	writeJSON(w, 200, map[string]any{"schedules": dtos})
+	srvTime, srvTZ, srvOffset := serverClockMeta(time.Now())
+	writeJSON(w, 200, map[string]any{
+		"schedules":                 dtos,
+		"server_time":               srvTime,
+		"server_timezone":           srvTZ,
+		"server_utc_offset_minutes": srvOffset,
+	})
 }
 
 func (s *Server) getSchedule(w http.ResponseWriter, r *http.Request) {

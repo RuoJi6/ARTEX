@@ -530,6 +530,18 @@ export const api = {
       schedule: input.schedule ? schedulePayload(input.schedule) : undefined,
       proxy_route: input.proxyRoute && input.proxyRoute.mode !== "inherit" ? input.proxyRoute : undefined,
     }),
+  schedulesWithMeta: () =>
+    get<{
+      schedules: TaskSchedule[];
+      server_time?: string;
+      server_timezone?: string;
+      server_utc_offset_minutes?: number;
+    }>("/schedules").then((r) => ({
+      schedules: arr(r.schedules),
+      server_time: r.server_time,
+      server_timezone: r.server_timezone,
+      server_utc_offset_minutes: r.server_utc_offset_minutes,
+    })),
   schedules: () => get<{ schedules: TaskSchedule[] }>("/schedules").then((r) => arr(r.schedules)),
   renameSchedule: (id: number, name: string) => patch<TaskSchedule>(`/schedules/${id}/metadata`, { name }),
   updateScheduleRemark: (id: number, remark: string) => patch<TaskSchedule>(`/schedules/${id}/remark`, { remark }),

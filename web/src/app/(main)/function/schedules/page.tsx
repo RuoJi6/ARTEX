@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -36,7 +37,9 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type ScheduleInput } from "@/lib/api";
 import { scheduleDisplay } from "@/lib/schedule-display";
+import { formatMinutesAsClock, weekdayOfDateKey } from "@/lib/schedule-calendar";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
+import { ScheduleCalendarWorkspace } from "./_components/schedule-calendar-workspace";
 
 const blank: ScheduleInput = {
   name: "",
@@ -381,6 +384,8 @@ export default function SchedulesPage() {
   const [items, setItems] = React.useState<TaskSchedule[]>([]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [proxyPool, setProxyPool] = React.useState<ProxyPoolEntry[]>([]);
+  const [serverTimeISO, setServerTimeISO] = React.useState<string | undefined>(undefined);
+  const [serverUtcOffsetMinutes, setServerUtcOffsetMinutes] = React.useState<number | undefined>(undefined);
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState<{ id?: number; value: ScheduleInput } | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -394,12 +399,14 @@ export default function SchedulesPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [s, t, pool] = await Promise.all([
-        api.schedules(),
+      const [sRes, t, pool] = await Promise.all([
+        api.schedulesWithMeta(),
         api.tasks(),
         api.proxyPool().catch(() => ({ entries: [] as ProxyPoolEntry[], active_id: "", switch_log: [] })),
       ]);
-      setItems(s);
+      setItems(sRes.schedules);
+      setServerTimeISO(sRes.server_time);
+      setServerUtcOffsetMinutes(sRes.server_utc_offset_minutes);
       setTasks(t.tasks);
       setProxyPool(pool.entries ?? []);
     } catch (e) {
@@ -466,6 +473,71 @@ export default function SchedulesPage() {
       toast.error(scheduleErrorText(localizedError(e, translate)));
     } finally {
       setTimelineLoadingId(null);
+    }
+  };
+  const openEdit = (item: TaskSchedule) => {
+    setEditing({
+      id: item.id,
+      value: {
+        name: item.name,
+        enabled: item.enabled,
+        timezone_mode: item.timezone_mode,
+        schedule_type: item.schedule_type,
+        run_date: item.run_date,
+        end_date: item.end_date,
+        weekdays: item.weekdays,
+        start_time: item.start_time.slice(0, 5),
+        end_time: item.end_time?.slice(0, 5),
+        start_immediately: item.start_immediately,
+        proxy_mode: item.proxy_mode ?? "inherit",
+        proxy_pool_id: item.proxy_pool_id ?? "",
+        proxy_url: item.proxy_url ?? "",
+        task_ids: item.task_ids,
+      },
+    });
+  };
+  const openDuplicate = (item: TaskSchedule) => {
+    setEditing({
+      value: {
+        name: `${item.name}${translate("schedule.calendar.duplicateSuffix")}`,
+        enabled: item.enabled,
+        timezone_mode: item.timezone_mode,
+        schedule_type: item.schedule_type,
+        run_date: item.run_date,
+        end_date: item.end_date,
+        weekdays: item.weekdays,
+        start_time: item.start_time.slice(0, 5),
+        end_time: item.end_time?.slice(0, 5),
+        start_immediately: false,
+        proxy_mode: item.proxy_mode ?? "inherit",
+        proxy_pool_id: item.proxy_pool_id ?? "",
+        proxy_url: item.proxy_url ?? "",
+        task_ids: item.task_ids,
+      },
+    });
+  };
+  const openCreateAtSlot = (dateKey: string, startMin: number, endMin: number) => {
+    setEditing({
+      value: {
+        ...blank,
+        schedule_type: "once",
+        run_date: dateKey,
+        end_date: "",
+        weekdays: [weekdayOfDateKey(dateKey)],
+        start_time: formatMinutesAsClock(startMin),
+        end_time: formatMinutesAsClock(endMin),
+        task_ids: [],
+      },
+    });
+  };
+  const quickUpdateSchedule = async (id: number, input: ScheduleInput) => {
+    try {
+      await api.updateSchedule(id, input);
+      await invalidateTimeline(id);
+      await load();
+      toast.success(translate("schedule.calendar.dragUpdated"));
+    } catch (e) {
+      toast.error(scheduleErrorText(localizedError(e, translate)));
     }
   };
   const invalidateTimeline = async (id: number) => {
@@ -909,28 +981,48 @@ export default function SchedulesPage() {
     );
   }
   return (
-    <div className="flex flex-1 flex-col gap-5 p-5">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-1 flex-col gap-3 p-4">
+      <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl">
-            <CalendarClock />
+          <h1 className="flex items-center gap-2 font-semibold text-lg">
+            <CalendarClock className="size-5" />
             {translate("schedule.title")}
           </h1>
-          <p className="mt-1 text-muted-foreground text-sm">{translate("schedule.description")}</p>
+          <p className="text-muted-foreground text-xs">{translate("schedule.description")}</p>
         </div>
-        <Button onClick={() => setEditing({ value: { ...blank, task_ids: [] } })}>
-          <Plus data-icon="inline-start" />
-          {translate("schedule.create")}
-        </Button>
       </div>
-      {editing && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{editing.id ? translate("schedule.editSchedule") : translate("schedule.create")}</CardTitle>
-            <CardDescription>{translate("schedule.pauseHelp")}</CardDescription>
-          </CardHeader>
-          <CardContent>
+
+      <ScheduleCalendarWorkspace
+        schedules={items}
+        tasks={tasks}
+        proxyPool={proxyPool}
+        serverTimeISO={serverTimeISO}
+        serverUtcOffsetMinutes={serverUtcOffsetMinutes}
+        query={query}
+        onQueryChange={updateQuery}
+        onCreateNew={() => setEditing({ value: { ...blank, task_ids: [] } })}
+        onCreateAtSlot={openCreateAtSlot}
+        onEdit={openEdit}
+        onDuplicate={openDuplicate}
+        onAction={action}
+        onDelete={remove}
+        onQuickUpdateSchedule={quickUpdateSchedule}
+        onLoadTimeline={async (id) => {
+          if (!timelineById[id]) await refreshTimeline(id);
+        }}
+        renderTimeline={(id) => <ScheduleTimeline schedule={timelineById[id]} loading={timelineLoadingId === id} />}
+        listViewContent={scheduleContent}
+      />
+
+      <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{editing?.id ? translate("schedule.editSchedule") : translate("schedule.create")}</DialogTitle>
+            <DialogDescription>{translate("schedule.pauseHelp")}</DialogDescription>
+          </DialogHeader>
+          {editing ? (
             <ScheduleForm
+              key={editing.id ?? `new-${editing.value.run_date ?? ""}-${editing.value.start_time}`}
               value={editing.value}
               tasks={tasks}
               proxyPool={proxyPool}
@@ -938,10 +1030,9 @@ export default function SchedulesPage() {
               onCancel={() => setEditing(null)}
               onSave={save}
             />
-          </CardContent>
-        </Card>
-      )}
-      {scheduleContent}
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
