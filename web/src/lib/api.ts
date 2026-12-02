@@ -1947,6 +1947,6 @@ export const api = {
   ) => put<ContainerProxyRoute>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`, body),
   deleteProxyRoute: (scope: string, ownerId: string) =>
     del<{ deleted: string }>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`),
-  updateGatewaySettings: (body: { udp_policy: string; dns_upstream: string }) =>
-    put<{ udp_policy: string; dns_upstream: string }>("/proxy/gateway/settings", body),
+  updateGatewaySettings: (body: { udp_policy?: string; dns_upstream?: string; store_error_traffic?: boolean }) =>
+    put<{ udp_policy: string; dns_upstream: string; store_error_traffic: boolean }>("/proxy/gateway/settings", body),
 };

@@ -39,13 +39,16 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SortableHead } from "@/components/ui/sortable-head";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
@@ -188,6 +191,8 @@ const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
 export function TrafficHistory({ taskId }: { taskId?: string }) {
   const { ui, liveUI } = useUITranslation();
+  const { isEn } = useLiveTranslation();
+  const L = (zh: string, en: string) => (isEn ? en : zh);
   const [protocolTab, setProtocolTab] = React.useState<"http" | "flows" | "dns">("http");
 
   const taskScoped = Boolean(taskId);
@@ -235,6 +240,38 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
   const [deleteMode, setDeleteMode] = React.useState<"filter" | "selected" | "all" | null>(null); // null = dialog closed
   const [deleting, setDeleting] = React.useState(false);
   const [reloadTick, setReloadTick] = React.useState(0); // manual refetch trigger
+  const [storeErrorTraffic, setStoreErrorTraffic] = React.useState(false);
+  const [savingStoreError, setSavingStoreError] = React.useState(false);
+
+  React.useEffect(() => {
+    if (typeof traffic?.store_error_traffic === "boolean") {
+      setStoreErrorTraffic(traffic.store_error_traffic);
+    }
+  }, [traffic?.store_error_traffic]);
+
+  const handleToggleStoreErrorTraffic = React.useCallback(
+    async (checked: boolean) => {
+      const prev = storeErrorTraffic;
+      setStoreErrorTraffic(checked);
+      setSavingStoreError(true);
+      try {
+        const updated = await api.updateGatewaySettings({ store_error_traffic: checked });
+        setStoreErrorTraffic(Boolean(updated.store_error_traffic));
+        setTraffic((cur) => (cur ? { ...cur, store_error_traffic: Boolean(updated.store_error_traffic) } : cur));
+        const enabledMsg = isEn ? "Error traffic storage enabled" : "已开启错误流量存储（连接失败/DNS 错误将落库）";
+        const disabledMsg = isEn
+          ? "Error traffic storage disabled"
+          : "已关闭错误流量存储（默认仅存储正常、透传与拦截流量）";
+        toast.success(updated.store_error_traffic ? enabledMsg : disabledMsg);
+      } catch (e) {
+        setStoreErrorTraffic(prev);
+        toast.error(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSavingStoreError(false);
+      }
+    },
+    [isEn, storeErrorTraffic],
+  );
 
   // Debounce both filters so we don't refetch on every keystroke.
   React.useEffect(() => {
@@ -542,16 +579,42 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
         </div>
       </div>
 
-      <Tabs value={protocolTab} onValueChange={(v) => setProtocolTab(v as "http" | "flows" | "dns")}>
-        <TabsList>
-          <TabsTrigger value="http">HTTP / HTTPS</TabsTrigger>
-          <TabsTrigger value="flows">TCP / UDP</TabsTrigger>
-          <TabsTrigger value="dns">DNS</TabsTrigger>
-        </TabsList>
-      </Tabs>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs value={protocolTab} onValueChange={(v) => setProtocolTab(v as "http" | "flows" | "dns")}>
+          <TabsList>
+            <TabsTrigger value="http">HTTP / HTTPS</TabsTrigger>
+            <TabsTrigger value="flows">TCP / UDP</TabsTrigger>
+            <TabsTrigger value="dns">DNS</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div
+          className="flex items-center gap-2 rounded-lg border bg-card/60 px-2.5 py-1.5"
+          title={L(
+            "默认关闭：正常、透传与黑名单拦截流量默认存储，连接失败/超时与 DNS 解析错误不落库；与「代理与出口」页配置实时同步。",
+            "Off by default: allowed, passthrough, and blocked traffic are stored while connection/DNS errors are dropped. Synced live with Proxy & Egress.",
+          )}
+        >
+          <Label htmlFor="traffic-store-error" className="cursor-pointer text-xs font-normal text-muted-foreground">
+            {L("存储错误流量", "Store error traffic")}
+          </Label>
+          <Switch
+            id="traffic-store-error"
+            size="sm"
+            checked={storeErrorTraffic}
+            disabled={savingStoreError}
+            onCheckedChange={(checked) => void handleToggleStoreErrorTraffic(checked)}
+          />
+        </div>
+      </div>
 
       {protocolTab !== "http" ? (
-        <NonHTTPTrafficPanel mode={protocolTab} taskId={taskId} />
+        <NonHTTPTrafficPanel
+          mode={protocolTab}
+          taskId={taskId}
+          storeErrorTraffic={storeErrorTraffic}
+          onStoreErrorTrafficSync={setStoreErrorTraffic}
+          onEnableStoreErrorTraffic={() => void handleToggleStoreErrorTraffic(true)}
+        />
       ) : (
         <>
           {/* Toolbar */}

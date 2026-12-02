@@ -646,9 +646,10 @@ func (g *TransparentGateway) ProcessDNSQuery(srcIP string, r *dns.Msg, viaTCP bo
 
 // ProcessDNSQueryToTarget evaluates a direct DNS request sent to a specific
 // destination IP:port (e.g. `dig @223.5.5.5` or `nmap -sU -p 53 <target>`).
-// When no upstream proxy is active, it queries targetServer directly and returns
-// (nil, err) on upstream failure instead of synthesizing SERVFAIL, preventing
-// false-positive `53/udp open` reports on non-DNS hosts.
+// It always queries targetServer (directly or via upstream proxy when active)
+// and never substitutes the host's DNSUpstream(), returning (nil, err) on
+// failure instead of synthesizing SERVFAIL to prevent false-positive open
+// resolver / `53/udp open` reports on non-DNS hosts.
 func (g *TransparentGateway) ProcessDNSQueryToTarget(srcIP string, r *dns.Msg, viaTCP bool, targetServer string) (*dns.Msg, error) {
 	return g.processDNSQuery(srcIP, r, viaTCP, strings.TrimSpace(targetServer), false)
 }
@@ -712,12 +713,19 @@ func (g *TransparentGateway) processDNSQuery(srcIP string, r *dns.Msg, viaTCP bo
 
 	upstreamProxy := g.backend.ResolveUpstream(src)
 	dnsServer := ""
-	if upstreamProxy == nil && targetServer != "" {
+	if targetServer != "" {
 		dnsServer = targetServer
 	} else {
 		dnsServer = strings.TrimSpace(g.backend.DNSUpstream())
 		if dnsServer == "" {
 			dnsServer = defaultSystemDNSUpstream()
+		}
+		if upstreamProxy != nil {
+			// A remote upstream proxy cannot reach the host's loopback stub (e.g. 127.0.0.53).
+			h, _ := splitHostAndPort(dnsServer)
+			if ip := net.ParseIP(strings.TrimSpace(h)); ip != nil && ip.IsLoopback() {
+				dnsServer = "8.8.8.8:53"
+			}
 		}
 	}
 	if _, _, err := net.SplitHostPort(dnsServer); err != nil {
@@ -1415,6 +1423,20 @@ func (t *Traffic) DNSUpstream() string {
 	t.attrMu.RLock()
 	defer t.attrMu.RUnlock()
 	return t.dnsUpstream
+}
+
+func (t *Traffic) SetStoreErrorTraffic(enabled bool) {
+	if t == nil {
+		return
+	}
+	t.storeErrorTraffic.Store(enabled)
+}
+
+func (t *Traffic) StoreErrorTraffic() bool {
+	if t == nil {
+		return false
+	}
+	return t.storeErrorTraffic.Load()
 }
 
 // PassthroughHosts returns the list of hostnames currently downgraded to L4 passthrough.

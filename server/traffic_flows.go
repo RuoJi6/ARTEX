@@ -11,7 +11,7 @@ import (
 func (s *Server) getTrafficFlows(w http.ResponseWriter, r *http.Request) {
 	tr := s.m.Traffic()
 	if tr == nil {
-		writeJSON(w, 200, map[string]any{"enabled": false, "flows": []any{}, "total": 0, "count": 0})
+		writeJSON(w, 200, map[string]any{"enabled": false, "store_error_traffic": s.storeErrorTrafficEnabled(), "flows": []any{}, "total": 0, "count": 0})
 		return
 	}
 	q := r.URL.Query()
@@ -41,6 +41,7 @@ func (s *Server) getTrafficFlows(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"enabled": s.m.TrafficEnabled(),
+		"store_error_traffic": s.storeErrorTrafficEnabled(),
 		"count":   count,
 		"total":   total,
 		"page":    page,
@@ -95,7 +96,7 @@ func (s *Server) deleteTrafficFlows(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getTrafficDNS(w http.ResponseWriter, r *http.Request) {
 	tr := s.m.Traffic()
 	if tr == nil {
-		writeJSON(w, 200, map[string]any{"enabled": false, "queries": []any{}, "total": 0, "count": 0})
+		writeJSON(w, 200, map[string]any{"enabled": false, "store_error_traffic": s.storeErrorTrafficEnabled(), "queries": []any{}, "total": 0, "count": 0})
 		return
 	}
 	q := r.URL.Query()
@@ -126,6 +127,7 @@ func (s *Server) getTrafficDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"enabled": s.m.TrafficEnabled(),
+		"store_error_traffic": s.storeErrorTrafficEnabled(),
 		"count":   count,
 		"total":   total,
 		"page":    page,

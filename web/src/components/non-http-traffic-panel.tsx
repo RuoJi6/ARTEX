@@ -93,7 +93,19 @@ function FlowSourceBadge({
   );
 }
 
-export function NonHTTPTrafficPanel({ mode, taskId }: { mode: "flows" | "dns"; taskId?: string }) {
+export function NonHTTPTrafficPanel({
+  mode,
+  taskId,
+  storeErrorTraffic,
+  onStoreErrorTrafficSync,
+  onEnableStoreErrorTraffic,
+}: {
+  mode: "flows" | "dns";
+  taskId?: string;
+  storeErrorTraffic?: boolean;
+  onStoreErrorTrafficSync?: (enabled: boolean) => void;
+  onEnableStoreErrorTraffic?: () => void;
+}) {
   const { isEn, locale } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
   const formatUpstream = (raw?: string) => (!raw || raw === "direct" ? L("直连", "Direct") : raw);
@@ -145,6 +157,9 @@ export function NonHTTPTrafficPanel({ mode, taskId }: { mode: "flows" | "dns"; t
         });
         setFlows(res.flows ?? []);
         setTotal(res.total ?? 0);
+        if (typeof res.store_error_traffic === "boolean") {
+          onStoreErrorTrafficSync?.(res.store_error_traffic);
+        }
       } else {
         const res = await api.trafficDNS({
           qtype: qtypeFilter,
@@ -156,13 +171,16 @@ export function NonHTTPTrafficPanel({ mode, taskId }: { mode: "flows" | "dns"; t
         });
         setDnsRows(res.queries ?? []);
         setTotal(res.total ?? 0);
+        if (typeof res.store_error_traffic === "boolean") {
+          onStoreErrorTrafficSync?.(res.store_error_traffic);
+        }
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [mode, protoFilter, actionFilter, qtypeFilter, taskId, queryDebounced, page, size]);
+  }, [mode, protoFilter, actionFilter, qtypeFilter, taskId, queryDebounced, page, size, onStoreErrorTrafficSync]);
 
   React.useEffect(() => {
     void load();
@@ -317,6 +335,22 @@ export function NonHTTPTrafficPanel({ mode, taskId }: { mode: "flows" | "dns"; t
           </Button>
         </div>
       </div>
+
+      {actionFilter === "error" && storeErrorTraffic === false ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-700 text-xs dark:text-amber-300">
+          <span>
+            {L(
+              "当前未开启错误流量存储，新的连接失败 / DNS 错误不会被落库。",
+              "Error traffic storage is currently off; new failed connections and DNS errors are not recorded.",
+            )}
+          </span>
+          {onEnableStoreErrorTraffic ? (
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onEnableStoreErrorTraffic}>
+              {L("立即开启", "Enable now")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Table */}
       <Card className="min-h-0 flex-1 overflow-auto p-0">

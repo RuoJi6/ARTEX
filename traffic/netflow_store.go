@@ -325,6 +325,9 @@ func (t *Traffic) RecordNetFlow(rec NetFlowRecord) error {
 	if rec.Action == "" {
 		rec.Action = "allow"
 	}
+	if rec.Action == "error" && !t.StoreErrorTraffic() {
+		return nil
+	}
 	if len(rec.TXPreview) > maxFlowPreviewBytes {
 		rec.TXPreview = rec.TXPreview[:maxFlowPreviewBytes]
 	}
@@ -370,8 +373,12 @@ func (t *Traffic) RecordDNSQuery(rec DNSQueryRecord) error {
 	if rec.QType == "" {
 		rec.QType = "A"
 	}
+	rec.Action = strings.ToLower(strings.TrimSpace(rec.Action))
 	if rec.Action == "" {
 		rec.Action = "allow"
+	}
+	if rec.Action == "error" && !t.StoreErrorTraffic() {
+		return nil
 	}
 	answers := rec.Answers
 	if answers == nil {

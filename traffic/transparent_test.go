@@ -521,3 +521,73 @@ func TestPerSourceUpstreamOverrideAndTransparentHTTPBridge(t *testing.T) {
 	// Silence unused tls import check if not needed.
 	_ = tls.VersionTLS12
 }
+
+func TestStoreErrorTrafficDefaultOffAndToggle(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("open traffic: %v", err)
+	}
+	defer tr.Close()
+
+	if tr.StoreErrorTraffic() {
+		t.Fatalf("expected StoreErrorTraffic to default to false")
+	}
+
+	// Default OFF: error flows and DNS error queries are dropped; allow/block/passthrough are stored.
+	_ = tr.RecordNetFlow(NetFlowRecord{ID: "nf-allow", Protocol: "tcp", DstIP: "1.1.1.1", DstPort: 80, Action: "allow"})
+	_ = tr.RecordNetFlow(NetFlowRecord{ID: "nf-block", Protocol: "tcp", DstIP: "1.1.1.2", DstPort: 80, Action: "block"})
+	_ = tr.RecordNetFlow(NetFlowRecord{ID: "nf-pass", Protocol: "tls", DstIP: "1.1.1.3", DstPort: 443, Action: "passthrough"})
+	_ = tr.RecordNetFlow(NetFlowRecord{ID: "nf-err-dropped", Protocol: "tcp", DstIP: "1.1.1.4", DstPort: 81, Action: "error", Error: "dial timeout"})
+
+	_ = tr.RecordDNSQuery(DNSQueryRecord{ID: "dns-allow", QName: "ok.example", QType: "A", Action: "allow"})
+	_ = tr.RecordDNSQuery(DNSQueryRecord{ID: "dns-block", QName: "bad.example", QType: "A", Action: "block"})
+	_ = tr.RecordDNSQuery(DNSQueryRecord{ID: "dns-err-dropped", QName: "fail.example", QType: "A", Action: "error", RCode: "SERVFAIL"})
+
+	flows, totalFlows, err := tr.PageNetFlows(NetFlowQuery{}, 0, 20)
+	if err != nil || totalFlows != 3 || len(flows) != 3 {
+		t.Fatalf("expected 3 non-error flows when StoreErrorTraffic=false, got total=%d rows=%+v err=%v", totalFlows, flows, err)
+	}
+	dnsRows, totalDNS, err := tr.PageDNSQueries(DNSQueryFilter{}, 0, 20)
+	if err != nil || totalDNS != 2 || len(dnsRows) != 2 {
+		t.Fatalf("expected 2 non-error DNS rows when StoreErrorTraffic=false, got total=%d rows=%+v err=%v", totalDNS, dnsRows, err)
+	}
+
+	// Enable error storage -> error flows & DNS errors are persisted.
+	tr.SetStoreErrorTraffic(true)
+	if !tr.StoreErrorTraffic() {
+		t.Fatalf("expected StoreErrorTraffic=true after toggle")
+	}
+	_ = tr.RecordNetFlow(NetFlowRecord{ID: "nf-err-kept", Protocol: "tcp", DstIP: "1.1.1.4", DstPort: 81, Action: "error", Error: "dial timeout"})
+	_ = tr.RecordDNSQuery(DNSQueryRecord{ID: "dns-err-kept", QName: "fail.example", QType: "A", Action: "error", RCode: "SERVFAIL"})
+
+	errFlows, errFlowTotal, _ := tr.PageNetFlows(NetFlowQuery{Action: "error"}, 0, 10)
+	if errFlowTotal != 1 || len(errFlows) != 1 || errFlows[0].ID != "nf-err-kept" {
+		t.Fatalf("expected 1 stored error flow after enabling, got total=%d rows=%+v", errFlowTotal, errFlows)
+	}
+	errDNS, errDNSTotal, _ := tr.PageDNSQueries(DNSQueryFilter{Action: "error"}, 0, 10)
+	if errDNSTotal != 1 || len(errDNS) != 1 || errDNS[0].ID != "dns-err-kept" {
+		t.Fatalf("expected 1 stored error DNS query after enabling, got total=%d rows=%+v", errDNSTotal, errDNS)
+	}
+
+	// RemotePolicyState mirrors default-off and snapshot toggle before queueing events.
+	var gotFlows []NetFlowRecord
+	var gotDNS []DNSQueryRecord
+	rs := NewRemotePolicyState("tok",
+		func(r NetFlowRecord) { gotFlows = append(gotFlows, r) },
+		func(r DNSQueryRecord) { gotDNS = append(gotDNS, r) },
+		nil,
+	)
+	rs.RecordNetFlow(NetFlowRecord{ID: "r-err-1", Action: "error"})
+	rs.RecordNetFlow(NetFlowRecord{ID: "r-ok-1", Action: "allow"})
+	rs.RecordDNSQuery(DNSQueryRecord{ID: "d-err-1", Action: "error"})
+	rs.RecordDNSQuery(DNSQueryRecord{ID: "d-ok-1", Action: "allow"})
+	if len(gotFlows) != 1 || gotFlows[0].ID != "r-ok-1" || len(gotDNS) != 1 || gotDNS[0].ID != "d-ok-1" {
+		t.Fatalf("RemotePolicyState should drop error events by default: flows=%+v dns=%+v", gotFlows, gotDNS)
+	}
+	rs.Apply(GatewayPolicySnapshot{UDPPolicy: UDPPolicyBlockOnProxy, StoreErrorTraffic: true})
+	rs.RecordNetFlow(NetFlowRecord{ID: "r-err-2", Action: "error"})
+	rs.RecordDNSQuery(DNSQueryRecord{ID: "d-err-2", Action: "error"})
+	if len(gotFlows) != 2 || gotFlows[1].ID != "r-err-2" || len(gotDNS) != 2 || gotDNS[1].ID != "d-err-2" {
+		t.Fatalf("RemotePolicyState should forward error events when enabled: flows=%+v dns=%+v", gotFlows, gotDNS)
+	}
+}

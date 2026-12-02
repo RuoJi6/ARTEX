@@ -971,6 +971,7 @@ export interface TrafficExchange {
 
 export interface TrafficResp {
   enabled: boolean;
+  store_error_traffic?: boolean;
   proxy?: string;
   count?: number; // global total (unfiltered)
   total?: number; // rows matching the current filter (for pagination)
@@ -2136,6 +2137,7 @@ export interface TrafficNetFlow {
 
 export interface TrafficNetFlowsResp {
   enabled: boolean;
+  store_error_traffic?: boolean;
   count: number;
   total: number;
   page: number;
@@ -2165,6 +2167,7 @@ export interface TrafficDNSQuery {
 
 export interface TrafficDNSResp {
   enabled: boolean;
+  store_error_traffic?: boolean;
   count: number;
   total: number;
   page: number;
@@ -2198,6 +2201,7 @@ export interface TransparentGatewayStatus {
   last_seen?: string;
   udp_policy: "block_on_proxy" | "block" | "direct" | string;
   dns_upstream?: string;
+  store_error_traffic?: boolean;
 }
 
 export interface ProxyRoutesState {

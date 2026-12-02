@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
@@ -60,6 +61,8 @@ export function ContainerRoutesTab({
   const [udpPolicy, setUdpPolicy] = React.useState(routesState?.gateway.udp_policy ?? "block_on_proxy");
   const [dnsUpstream, setDnsUpstream] = React.useState(routesState?.gateway.dns_upstream ?? "");
   const [savingGW, setSavingGW] = React.useState(false);
+  const [storeErrorTraffic, setStoreErrorTraffic] = React.useState(Boolean(routesState?.gateway.store_error_traffic));
+  const [savingErrorToggle, setSavingErrorToggle] = React.useState(false);
 
   const [newScope, setNewScope] = React.useState<"task" | "session">("task");
   const [newOwnerID, setNewOwnerID] = React.useState("");
@@ -74,19 +77,44 @@ export function ContainerRoutesTab({
     if (routesState) {
       setUdpPolicy(routesState.gateway.udp_policy || "block_on_proxy");
       setDnsUpstream(routesState.gateway.dns_upstream || "");
+      setStoreErrorTraffic(Boolean(routesState.gateway.store_error_traffic));
     }
   }, [routesState]);
 
   const saveGatewaySettings = async () => {
     setSavingGW(true);
     try {
-      await api.updateGatewaySettings({ udp_policy: udpPolicy, dns_upstream: dnsUpstream.trim() });
+      await api.updateGatewaySettings({
+        udp_policy: udpPolicy,
+        dns_upstream: dnsUpstream.trim(),
+        store_error_traffic: storeErrorTraffic,
+      });
       await onRefresh();
       toast.success(L("透明网关策略已更新并热下发", "Transparent gateway policy updated"));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setSavingGW(false);
+    }
+  };
+
+  const toggleStoreErrorTraffic = async (checked: boolean) => {
+    const prev = storeErrorTraffic;
+    setStoreErrorTraffic(checked);
+    setSavingErrorToggle(true);
+    try {
+      await api.updateGatewaySettings({ store_error_traffic: checked });
+      await onRefresh();
+      toast.success(
+        checked
+          ? L("已开启错误流量存储（连接失败/DNS 错误将落库）", "Error traffic storage enabled")
+          : L("已关闭错误流量存储（仅存储正常、透传与拦截流量）", "Error traffic storage disabled (default)"),
+      );
+    } catch (e) {
+      setStoreErrorTraffic(prev);
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingErrorToggle(false);
     }
   };
 
@@ -233,6 +261,28 @@ export function ContainerRoutesTab({
                 </Button>
               </div>
             </div>
+          </div>
+          <div className="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2.5">
+            <div className="min-w-0">
+              <Label htmlFor="gateway-store-error-traffic" className="font-medium text-xs">
+                {L(
+                  "存储错误流量（TCP/UDP 连接失败、DNS 解析错误）",
+                  "Store Error Traffic (failed TCP/UDP & DNS errors)",
+                )}
+              </Label>
+              <p className="mt-0.5 text-muted-foreground text-xs">
+                {L(
+                  "默认关闭：放行、透传与黑名单拦截流量默认存储，端口扫描/超时等错误记录不落库。开启后可在「流量」页排查失败连接。",
+                  "Off by default: allowed, passthrough, and blocked flows are stored, while connection/DNS errors are dropped. Enable to inspect failed connections on the Traffic page.",
+                )}
+              </p>
+            </div>
+            <Switch
+              id="gateway-store-error-traffic"
+              checked={storeErrorTraffic}
+              disabled={savingErrorToggle || savingGW}
+              onCheckedChange={(checked) => void toggleStoreErrorTraffic(checked)}
+            />
           </div>
           {gw?.last_seen ? (
             <p className="font-mono text-muted-foreground text-xs">

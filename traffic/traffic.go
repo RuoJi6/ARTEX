@@ -188,6 +188,7 @@ type Traffic struct {
 	gatewayToken     string
 	udpPolicy        string
 	dnsUpstream      string
+	storeErrorTraffic atomic.Bool
 	ssrfCfg          *SSRFGuardConfig
 	dnsCache         *dnsReverseCache
 	nfWrites         atomic.Int64

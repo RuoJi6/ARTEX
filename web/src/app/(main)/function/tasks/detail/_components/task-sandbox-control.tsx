@@ -74,22 +74,32 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
   const [clearWorkspace, setClearWorkspace] = React.useState(false);
   const [removeOpen, setRemoveOpen] = React.useState(false);
 
+  const reqSeqRef = React.useRef(0);
+  const taskRunning = task.status === "running" && !task.paused;
+
   const fetchInfo = React.useCallback(
-    async (withStats: boolean) => {
-      setLoading(true);
+    async (withStats: boolean, silent = false) => {
+      const seq = ++reqSeqRef.current;
+      if (!silent) setLoading(true);
       try {
         const res = await api.taskSandbox(task.id, withStats);
-        setInfo(res);
+        if (seq === reqSeqRef.current) {
+          setInfo(res);
+        }
       } catch {
         // Ignore transient poll errors; detail popover lets user retry.
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [task.id],
   );
 
   React.useEffect(() => {
+    reqSeqRef.current += 1;
+    setInfo(null);
     void fetchInfo(false);
   }, [fetchInfo]);
 
@@ -98,6 +108,45 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
     void fetchInfo(true);
   }, [open, fetchInfo]);
 
+  // Refresh when task execution state changes (starts container or triggers auto-stop).
+  const prevTaskRunningRef = React.useRef(taskRunning);
+  React.useEffect(() => {
+    const prev = prevTaskRunningRef.current;
+    prevTaskRunningRef.current = taskRunning;
+    if (prev === taskRunning) return;
+    void fetchInfo(open, true);
+    if (prev && !taskRunning) {
+      const followUp = window.setTimeout(() => void fetchInfo(open, true), 2000);
+      return () => window.clearTimeout(followUp);
+    }
+  }, [taskRunning, open, fetchInfo]);
+
+  // Poll while the task is running (every 2s until the container reports running,
+  // then every 5s) or while the popover is open so live status stays in sync.
+  const infoState = info?.state;
+  React.useEffect(() => {
+    if (infoState === "local") return;
+    if (!taskRunning && !open) return;
+    const intervalMs = taskRunning && infoState !== "running" ? 2000 : 5000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchInfo(open, true);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [taskRunning, open, infoState, fetchInfo]);
+
+  React.useEffect(() => {
+    if (infoState === "local") return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void fetchInfo(open, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [open, infoState, fetchInfo]);
+
   // Hide completely when running in local (non-Docker) mode.
   if (!info || info.state === "local") {
     return null;
@@ -105,27 +154,24 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
 
   const running = info.state === "running";
   const exists = info.state !== "missing";
-  const taskRunning = task.status === "running" && !task.paused;
 
-  const stateLabel = (() => {
-    switch (info.state) {
-      case "running":
-        return L("沙箱运行中", "Sandbox Running");
-      case "exited":
-        return L("沙箱已停止", "Sandbox Stopped");
-      case "missing":
-        return L("沙箱未创建", "Sandbox Not Created");
-      case "error":
-        return L("沙箱异常", "Sandbox Error");
-      default:
-        return info.state;
-    }
-  })();
+  let stateLabel = info.state;
+  if (info.state === "running") stateLabel = L("沙箱运行中", "Sandbox Running");
+  else if (info.state === "created") stateLabel = L("沙箱启动中", "Sandbox Starting");
+  else if (info.state === "exited") stateLabel = L("沙箱已停止", "Sandbox Stopped");
+  else if (info.state === "missing") stateLabel = L("沙箱未创建", "Sandbox Not Created");
+  else if (info.state === "error") stateLabel = L("沙箱异常", "Sandbox Error");
+
+  let dotClass = "bg-muted-foreground/50";
+  if (running) dotClass = "bg-emerald-500";
+  else if (info.state === "created") dotClass = "bg-amber-500";
+  else if (info.state === "error") dotClass = "bg-red-500";
 
   const handleStart = async () => {
     setBusy("start");
     try {
       const res = await api.startTaskSandbox(task.id);
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(L("沙箱容器已启动", "Sandbox container started"));
     } catch (e) {
@@ -148,6 +194,7 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
     setBusy("stop");
     try {
       const res = await api.stopTaskSandbox(task.id, taskRunning);
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(L("沙箱容器已停止（内存已释放）", "Sandbox container stopped"));
       if (taskRunning) onTaskUpdated();
@@ -168,6 +215,7 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
         pause_task: taskRunning,
         clear_workspace: wipe,
       });
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(
         wipe
@@ -203,11 +251,7 @@ export function TaskSandboxControl({ task, onTaskUpdated }: { task: Task; onTask
         <PopoverTrigger asChild>
           <Button size="sm" variant="outline" className="h-7 gap-1.5 px-2 text-xs">
             <BoxIcon className="size-3.5" />
-            <span
-              className={`size-1.5 rounded-full ${
-                running ? "bg-emerald-500" : info.state === "error" ? "bg-red-500" : "bg-muted-foreground/50"
-              }`}
-            />
+            <span className={`size-1.5 rounded-full ${dotClass}`} />
             <span className="hidden sm:inline">{stateLabel}</span>
           </Button>
         </PopoverTrigger>

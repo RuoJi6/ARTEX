@@ -81,22 +81,30 @@ export function SessionSandboxControl({
   const [clearWorkspace, setClearWorkspace] = React.useState(false);
   const [removeOpen, setRemoveOpen] = React.useState(false);
 
+  const reqSeqRef = React.useRef(0);
+
   const fetchInfo = React.useCallback(
-    async (withStats: boolean) => {
-      setLoading(true);
+    async (withStats: boolean, silent = false) => {
+      const seq = ++reqSeqRef.current;
+      if (!silent) setLoading(true);
       try {
         const res = await api.sandboxContainer("session", ownerID, withStats);
-        setInfo(res);
+        if (seq === reqSeqRef.current) {
+          setInfo(res);
+        }
       } catch {
         // Ignore transient poll errors; popover refresh button lets user retry.
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current && !silent) {
+          setLoading(false);
+        }
       }
     },
     [ownerID],
   );
 
   React.useEffect(() => {
+    reqSeqRef.current += 1;
     setInfo(null);
     void fetchInfo(false);
   }, [fetchInfo]);
@@ -106,14 +114,41 @@ export function SessionSandboxControl({
     void fetchInfo(true);
   }, [open, fetchInfo]);
 
-  // Refresh container status when a chat turn completes (a tool call may have started it).
+  // Refresh container status whenever a chat turn starts or completes (tool calls
+  // lazily create/start the container mid-turn).
   const prevRunningRef = React.useRef(chatRunning);
   React.useEffect(() => {
-    if (prevRunningRef.current && !chatRunning) {
-      void fetchInfo(open);
+    if (prevRunningRef.current !== chatRunning) {
+      void fetchInfo(open, true);
     }
     prevRunningRef.current = chatRunning;
   }, [chatRunning, open, fetchInfo]);
+
+  // Poll while a chat turn is running (every 2s until the container reports running,
+  // then every 5s) or while the popover is open so live status never stays stale.
+  const infoState = info?.state;
+  React.useEffect(() => {
+    if (infoState === "local") return;
+    if (!chatRunning && !open) return;
+    const intervalMs = chatRunning && infoState !== "running" ? 2000 : 5000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchInfo(open, true);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [chatRunning, open, infoState, fetchInfo]);
+
+  React.useEffect(() => {
+    if (infoState === "local") return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void fetchInfo(open, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [open, infoState, fetchInfo]);
 
   // Hide completely when running in local (non-Docker) mode.
   if (!info || info.state === "local") {
@@ -125,18 +160,21 @@ export function SessionSandboxControl({
 
   let stateLabel = info.state;
   if (info.state === "running") stateLabel = L("沙箱运行中", "Sandbox Running");
+  else if (info.state === "created") stateLabel = L("沙箱启动中", "Sandbox Starting");
   else if (info.state === "exited") stateLabel = L("沙箱已停止", "Sandbox Stopped");
   else if (info.state === "missing") stateLabel = L("沙箱未创建", "Sandbox Standby");
   else if (info.state === "error") stateLabel = L("沙箱异常", "Sandbox Error");
 
   let dotClass = "bg-muted-foreground/50";
   if (running) dotClass = "bg-emerald-500";
+  else if (info.state === "created") dotClass = "bg-amber-500";
   else if (info.state === "error") dotClass = "bg-red-500";
 
   const handleStart = async () => {
     setBusy("start");
     try {
       const res = await api.startSandboxContainer("session", ownerID);
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(L("会话沙箱容器已启动", "Session sandbox container started"));
     } catch (e) {
@@ -150,6 +188,7 @@ export function SessionSandboxControl({
     setBusy("stop");
     try {
       const res = await api.stopSandboxContainer("session", ownerID);
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(L("会话沙箱容器已停止（内存已释放）", "Session sandbox container stopped"));
     } catch (e) {
@@ -166,6 +205,7 @@ export function SessionSandboxControl({
     setBusy("recreate");
     try {
       const res = await api.recreateSandboxContainer("session", ownerID, { clear_workspace: wipe });
+      reqSeqRef.current += 1;
       setInfo(res);
       toast.success(
         wipe
@@ -192,7 +232,6 @@ export function SessionSandboxControl({
       setBusy("");
     }
   };
-
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>

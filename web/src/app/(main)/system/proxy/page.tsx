@@ -99,6 +99,7 @@ export default function ProxyEgressPage() {
   const [newNote, setNewNote] = React.useState("");
   const [addingRule, setAddingRule] = React.useState(false);
   const [routesState, setRoutesState] = React.useState<ProxyRoutesState | null>(null);
+  const [savingStoreErrorTraffic, setSavingStoreErrorTraffic] = React.useState(false);
 
   const applySettings = React.useCallback((s: Settings) => {
     setGlobalProxyInput(s.global_proxy ?? "");
@@ -140,6 +141,30 @@ export default function ProxyEgressPage() {
     const rt = await api.proxyRoutes();
     setRoutesState(rt);
   }, []);
+
+  const toggleStoreErrorTraffic = async (checked: boolean) => {
+    const prev = Boolean(routesState?.gateway.store_error_traffic);
+    setSavingStoreErrorTraffic(true);
+    setRoutesState((current) =>
+      current ? { ...current, gateway: { ...current.gateway, store_error_traffic: checked } } : current,
+    );
+    try {
+      await api.updateGatewaySettings({ store_error_traffic: checked });
+      await refreshRoutes().catch(() => undefined);
+      toast.success(
+        checked
+          ? L("已开启错误流量存储（连接失败/DNS 错误将落库）", "Error traffic storage enabled")
+          : L("已关闭错误流量存储（仅存储正常、透传与拦截流量）", "Error traffic storage disabled (default)"),
+      );
+    } catch (e) {
+      setRoutesState((current) =>
+        current ? { ...current, gateway: { ...current.gateway, store_error_traffic: prev } } : current,
+      );
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingStoreErrorTraffic(false);
+    }
+  };
 
   React.useEffect(() => {
     void loadAll();
@@ -465,7 +490,15 @@ export default function ProxyEgressPage() {
         </Button>
       </div>
 
-      <Tabs defaultValue="pool" className="w-full min-w-0 space-y-4">
+      <Tabs
+        defaultValue="pool"
+        onValueChange={(value) => {
+          if (value === "routes") {
+            void refreshRoutes().catch(() => undefined);
+          }
+        }}
+        className="w-full min-w-0 space-y-4"
+      >
         <TabsList>
           <TabsTrigger value="pool" className="gap-1.5">
             <RadioTowerIcon className="size-3.5" />
@@ -582,6 +615,26 @@ export default function ProxyEgressPage() {
                   checked={showEgressIp}
                   disabled={!loaded || savingEgressVisibility || egressProbeLoading}
                   onCheckedChange={(checked) => void toggleEgressVisibility(checked)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2">
+                <div className="min-w-0">
+                  <Label htmlFor="proxy-store-error-traffic" className="font-normal text-sm">
+                    {L("存储错误流量", "Store error traffic")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    {L(
+                      "默认关闭：仅存储放行、透传与拦截流量，不存储连接失败/超时及 DNS 解析错误；也可在「流量」页随时切换。",
+                      "Off by default: stores allowed, passthrough, and blocked traffic while dropping connection/DNS errors. Also configurable on the Traffic page.",
+                    )}
+                  </p>
+                </div>
+                <Switch
+                  id="proxy-store-error-traffic"
+                  checked={Boolean(routesState?.gateway.store_error_traffic)}
+                  disabled={!loaded || savingStoreErrorTraffic}
+                  onCheckedChange={(checked) => void toggleStoreErrorTraffic(checked)}
                 />
               </div>
 
@@ -919,8 +972,8 @@ export default function ProxyEgressPage() {
                       .reverse()
                       .map((log) => (
                         <p key={`${log.at}-${log.to}`} className="text-muted-foreground">
-                          {new Date(log.at).toLocaleTimeString(locale)} ·{" "}
-                          {log.from || t("settings.direct")} → {log.to || t("settings.direct")} · {log.reason}
+                          {new Date(log.at).toLocaleTimeString(locale)} · {log.from || t("settings.direct")} →{" "}
+                          {log.to || t("settings.direct")} · {log.reason}
                         </p>
                       ))}
                   </div>

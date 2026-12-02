@@ -42,6 +42,7 @@ type GatewayPolicySnapshot struct {
 	PassthroughHosts  []string                           `json:"passthrough_hosts,omitempty"`
 	UDPPolicy         string                             `json:"udp_policy"`
 	DNSUpstream       string                             `json:"dns_upstream,omitempty"`
+	StoreErrorTraffic bool                               `json:"store_error_traffic"`
 }
 
 // GatewayEventBatch is posted by artex-gateway to POST /api/internal/gateway/events.
@@ -65,6 +66,7 @@ type RemotePolicyState struct {
 	passthroughHosts map[string]struct{}
 	udpPolicy        string
 	dnsUpstream      string
+	storeErrorTraffic bool
 	dnsCache         *dnsReverseCache
 	gatewayToken     string
 	onNetFlow        func(NetFlowRecord)
@@ -171,6 +173,7 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 	s.passthroughHosts = pass
 	s.udpPolicy = NormalizeUDPPolicy(snap.UDPPolicy)
 	s.dnsUpstream = strings.TrimSpace(snap.DNSUpstream)
+	s.storeErrorTraffic = snap.StoreErrorTraffic
 	s.mu.Unlock()
 }
 
@@ -253,12 +256,18 @@ func (s *RemotePolicyState) RememberDNS(ip, domain string) {
 }
 
 func (s *RemotePolicyState) RecordNetFlow(rec NetFlowRecord) {
+	if strings.EqualFold(strings.TrimSpace(rec.Action), "error") && !s.StoreErrorTraffic() {
+		return
+	}
 	if s.onNetFlow != nil {
 		s.onNetFlow(rec)
 	}
 }
 
 func (s *RemotePolicyState) RecordDNSQuery(rec DNSQueryRecord) {
+	if strings.EqualFold(strings.TrimSpace(rec.Action), "error") && !s.StoreErrorTraffic() {
+		return
+	}
 	if s.onDNSQuery != nil {
 		s.onDNSQuery(rec)
 	}
@@ -280,6 +289,12 @@ func (s *RemotePolicyState) DNSUpstream() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.dnsUpstream
+}
+
+func (s *RemotePolicyState) StoreErrorTraffic() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.storeErrorTraffic
 }
 
 func (s *RemotePolicyState) GatewayToken() string {

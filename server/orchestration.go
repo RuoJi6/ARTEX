@@ -291,6 +291,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
 				Attachments          []string        `json:"attachments"`
 			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("参数无效: " + err.Error()), nil
+			}
 			if strings.TrimSpace(a.Description) == "" {
 				a.Description = "未命名任务"
 			}

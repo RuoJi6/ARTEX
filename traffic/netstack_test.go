@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -8,9 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -312,6 +317,7 @@ func TestNetstackAntiSpoofingAndICMPProxy(t *testing.T) {
 		t.Fatalf("open traffic: %v", err)
 	}
 	defer tr.Close()
+	tr.SetStoreErrorTraffic(true)
 	tr.SetEgressBlacklist([]EgressBlacklistRule{{
 		ID:      "blk-icmp",
 		Kind:    "ip",
@@ -390,5 +396,253 @@ func TestNetstackAntiSpoofingAndICMPProxy(t *testing.T) {
 	}
 	if err != nil || total < 3 {
 		t.Fatalf("expected >=3 recorded icmp flows (allow/error/block), got total=%d err=%v flows=%+v", total, err, flows)
+	}
+}
+
+func TestNetstackTCP53DeferredHandshakeNoFalsePositiveAndRealDNS(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("open traffic: %v", err)
+	}
+	defer tr.Close()
+	tr.SetSourceResolver(func(srcIP string) (SourceIdentity, bool) {
+		if srcIP == "172.30.0.3" {
+			return SourceIdentity{Scope: "task", OwnerID: "53", ContainerID: "sbx53", SrcIP: srcIP}, true
+		}
+		return SourceIdentity{}, false
+	})
+	tr.SetEgressBlacklist([]EgressBlacklistRule{
+		{ID: "blk-dom", Enabled: true, Kind: "domain", Pattern: "blocked.example"},
+	})
+
+	// Start a mock authoritative TCP DNS server returning 198.51.100.77.
+	dnsLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock tcp dns: %v", err)
+	}
+	defer dnsLn.Close()
+	go func() {
+		for {
+			c, err := dnsLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				for {
+					var lb [2]byte
+					if _, err := io.ReadFull(conn, lb[:]); err != nil {
+						return
+					}
+					n := int(binary.BigEndian.Uint16(lb[:]))
+					buf := make([]byte, n)
+					if _, err := io.ReadFull(conn, buf); err != nil {
+						return
+					}
+					req := new(dns.Msg)
+					if err := req.Unpack(buf); err != nil {
+						return
+					}
+					resp := new(dns.Msg)
+					resp.SetReply(req)
+					if len(req.Question) > 0 {
+						resp.Answer = append(resp.Answer, &dns.A{
+							Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+							A:   net.ParseIP("198.51.100.77"),
+						})
+					}
+					packed, err := resp.Pack()
+					if err != nil {
+						return
+					}
+					var outLb [2]byte
+					binary.BigEndian.PutUint16(outLb[:], uint16(len(packed)))
+					_, _ = conn.Write(outLb[:])
+					_, _ = conn.Write(packed)
+				}
+			}(c)
+		}
+	}()
+
+	pipe := newMemTunPipe()
+	ns, err := NewNetstackGateway(pipe, NetstackConfig{
+		DialTimeout: 150 * time.Millisecond,
+		PeekTimeout: 80 * time.Millisecond,
+		DialFunc: func(ctx context.Context, upstream *url.URL, target string, timeout time.Duration) (net.Conn, error) {
+			switch target {
+			case "203.0.113.74:53":
+				return nil, context.DeadlineExceeded
+			case "203.0.113.75:53":
+				return nil, syscall.ECONNREFUSED
+			case "203.0.113.53:53":
+				return dialTCPThroughUpstream(ctx, upstream, dnsLn.Addr().String(), timeout)
+			default:
+				return nil, syscall.ECONNREFUSED
+			}
+		},
+	}, LocalTransparentBackend{T: tr})
+	if err != nil {
+		t.Fatalf("NewNetstackGateway: %v", err)
+	}
+	ns.Start()
+	defer ns.Close()
+
+	// 1. Filtered external target:53/TCP (repro of 47.116.200.74:53) -> MUST NOT receive SYN-ACK.
+	pipe.in <- buildIPv4TCPSYN(net.ParseIP("172.30.0.3"), net.ParseIP("203.0.113.74"), 45001, 53, 1001)
+	select {
+	case pkt := <-pipe.out:
+		flags, ok := parseTCPFlags(pkt)
+		t.Fatalf("filtered TCP/53 must drop silently, got tcp=%v flags=%v", ok, flags)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// 2. Closed external target:53/TCP -> MUST receive RST (not SYN-ACK).
+	pipe.in <- buildIPv4TCPSYN(net.ParseIP("172.30.0.3"), net.ParseIP("203.0.113.75"), 45002, 53, 1002)
+	select {
+	case pkt := <-pipe.out:
+		flags, ok := parseTCPFlags(pkt)
+		if !ok || !flags.Contains(header.TCPFlagRst) || flags.Contains(header.TCPFlagSyn) {
+			t.Fatalf("closed TCP/53 expected RST without SYN, got ok=%v flags=%v", ok, flags)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for RST on closed TCP/53")
+	}
+
+	// 3. Direct unit check of serveConnectedTCPDNS against real target socket:
+	// allowed query gets target's real answer (198.51.100.77) and logs direct-tcp:203.0.113.53:53;
+	// blacklisted domain gets REFUSED and logs block without hitting upstream.
+	clientSide, gwClient := net.Pipe()
+	dstConn, err := net.DialTimeout("tcp4", dnsLn.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("dial mock dns: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer gwClient.Close()
+		sniff, peeked := SniffProtocol(gwClient, 200*time.Millisecond)
+		if sniff.Proto != ProtoTCP || !looksLikeTCPDNS(peeked) {
+			t.Errorf("expected looksLikeTCPDNS=true, proto=%s", sniff.Proto)
+			return
+		}
+		ns.serveConnectedTCPDNS(peeked, dstConn, SourceIdentity{Scope: "task", OwnerID: "53", SrcIP: "172.30.0.3"}, "203.0.113.53", "direct")
+	}()
+
+	sendTCPQuery := func(qname string) *dns.Msg {
+		q := new(dns.Msg)
+		q.SetQuestion(dns.Fqdn(qname), dns.TypeA)
+		packed, err := q.Pack()
+		if err != nil {
+			t.Fatalf("pack query: %v", err)
+		}
+		var lb [2]byte
+		binary.BigEndian.PutUint16(lb[:], uint16(len(packed)))
+		if _, err := clientSide.Write(append(lb[:], packed...)); err != nil {
+			t.Fatalf("write query: %v", err)
+		}
+		var rlb [2]byte
+		if _, err := io.ReadFull(clientSide, rlb[:]); err != nil {
+			t.Fatalf("read resp len: %v", err)
+		}
+		rbuf := make([]byte, binary.BigEndian.Uint16(rlb[:]))
+		if _, err := io.ReadFull(clientSide, rbuf); err != nil {
+			t.Fatalf("read resp: %v", err)
+		}
+		resp := new(dns.Msg)
+		if err := resp.Unpack(rbuf); err != nil {
+			t.Fatalf("unpack resp: %v", err)
+		}
+		return resp
+	}
+
+	okResp := sendTCPQuery("ok.example")
+	if okResp.Rcode != dns.RcodeSuccess || len(okResp.Answer) != 1 || okResp.Answer[0].(*dns.A).A.String() != "198.51.100.77" {
+		t.Fatalf("unexpected real TCP DNS answer: %+v", okResp)
+	}
+	blkResp := sendTCPQuery("blocked.example")
+	if blkResp.Rcode != dns.RcodeRefused {
+		t.Fatalf("expected REFUSED for blacklisted domain, got rcode=%d", blkResp.Rcode)
+	}
+	_ = clientSide.Close()
+	<-done
+
+	rows, total, err := tr.PageDNSQueries(DNSQueryFilter{}, 0, 10)
+	if err != nil || total != 2 {
+		t.Fatalf("expected 2 recorded TCP DNS queries, got total=%d err=%v rows=%+v", total, err, rows)
+	}
+	var sawOK, sawBlk bool
+	for _, r := range rows {
+		if r.QName == "ok.example" && r.Action == "allow" && r.Upstream == "direct-tcp:203.0.113.53:53" {
+			sawOK = true
+		}
+		if r.QName == "blocked.example" && r.Action == "block" && r.Upstream == "direct-tcp:203.0.113.53:53" {
+			sawBlk = true
+		}
+	}
+	if !sawOK || !sawBlk {
+		t.Fatalf("expected both ok (direct-tcp:203.0.113.53:53) and blocked rows, got %+v", rows)
+	}
+}
+
+func TestProcessDNSQueryToTargetUnderUpstreamProxyNeverSubstitutesHostDNS(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("open traffic: %v", err)
+	}
+	defer tr.Close()
+
+	// Set a host DNS upstream that MUST NOT be contacted when targetServer is explicit.
+	tr.SetGatewaySettings(UDPPolicyBlockOnProxy, "198.51.100.254:53")
+
+	// Mock HTTP CONNECT proxy that records the requested CONNECT target and rejects 47.116.200.74:53.
+	proxyLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	defer proxyLn.Close()
+	var mu sync.Mutex
+	var connectTargets []string
+	go func() {
+		for {
+			c, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				parts := strings.Fields(line)
+				if len(parts) >= 2 && parts[0] == "CONNECT" {
+					mu.Lock()
+					connectTargets = append(connectTargets, parts[1])
+					mu.Unlock()
+				}
+				_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+			}(c)
+		}
+	}()
+
+	proxyURL, _ := url.Parse("http://" + proxyLn.Addr().String())
+	tr.SetUpstreamResolver(func(SourceIdentity) (*url.URL, bool) {
+		return proxyURL, true
+	})
+
+	gw := NewTransparentGateway(TransparentConfig{}, LocalTransparentBackend{T: tr})
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	resp, qerr := gw.ProcessDNSQueryToTarget("172.30.0.3", q, false, "47.116.200.74:53")
+	if resp != nil || qerr == nil {
+		t.Fatalf("expected (nil, err) when targetServer fails through proxy, got resp=%v err=%v", resp, qerr)
+	}
+
+	mu.Lock()
+	got := append([]string(nil), connectTargets...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "47.116.200.74:53" {
+		t.Fatalf("expected proxy CONNECT to targetServer 47.116.200.74:53 (not host DNSUpstream), got %v", got)
 	}
 }

@@ -56,6 +56,7 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 		ContainerRoutes:   make(map[string]traffic.GatewayContainerRoute, len(routesCopy)),
 		UDPPolicy:         traffic.NormalizeUDPPolicy(gs.UDPPolicy),
 		DNSUpstream:       gs.DNSUpstream,
+		StoreErrorTraffic: gs.StoreErrorTraffic,
 	}
 
 	if s.m.traffic != nil {

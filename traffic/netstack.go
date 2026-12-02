@@ -66,7 +66,9 @@ type NetstackConfig struct {
 //   - Remote dial success => completes 3-way handshake (nmap reports "open"),
 //     sniffs HTTP/TLS for go-mitmproxy MITM decryption, or reuses the already
 //     established remote socket directly for raw TCP L4 relay + net_flows capture.
-//   - UDP/53 and TCP/53 => intercepted and processed through ProcessDNSQuery.
+//   - External TCP/53 => uses the same deferred handshake to the real dstIP:53,
+//     then inspects/logs DNS-over-TCP frames (never hijacked to host DNS).
+//   - External UDP/53 => forwarded to dstIP:53 (or via upstream proxy to dstIP:53).
 //   - Non-DNS UDP => subject to SSRF/blacklist and OPSEC UDPPolicy + net_flows.
 type NetstackGateway struct {
 	cfg     NetstackConfig
@@ -349,20 +351,6 @@ func (n *NetstackGateway) processTCPForward(r *tcp.ForwarderRequest, srcIP strin
 		src.SrcIP = srcIP
 	}
 
-	// DNS-over-TCP (port 53): accept locally and route through ProcessDNSQuery.
-	if dstPort == 53 {
-		var wq waiter.Queue
-		ep, tcpErr := r.CreateEndpoint(&wq)
-		r.Complete(false)
-		if tcpErr != nil {
-			return
-		}
-		conn := gonet.NewTCPConn(&wq, ep)
-		defer conn.Close()
-		n.serveSingleTCPDNS(conn, srcIP)
-		return
-	}
-
 	dstHost := n.backend.LookupDNSReverse(dstIP)
 	if dstHost == "" {
 		dstHost = dstIP
@@ -478,6 +466,14 @@ func (n *NetstackGateway) processTCPForward(r *tcp.ForwarderRequest, srcIP strin
 		}
 	}
 
+	// Direct DNS-over-TCP to an external target:53 (already connected via deferred
+	// handshake) -> enforce domain/IP blacklist and log to dns_queries while talking
+	// to the real target socket rather than hijacking to the host's DNS resolver.
+	if dstPort == 53 && sniff.Proto == ProtoTCP && looksLikeTCPDNS(clientConn) {
+		n.serveConnectedTCPDNS(clientConn, dstConn, src, dstIP, upstreamLabel)
+		return
+	}
+
 	// Raw TCP (SSH, MySQL, Redis, SMB, nc, nmap -sT) or TLS passthrough:
 	// reuse the ALREADY-CONNECTED dstConn (zero double-connect!).
 	action := "allow"
@@ -524,36 +520,287 @@ func (n *NetstackGateway) recordTCPBlock(start time.Time, proto string, src Sour
 	})
 }
 
-func (n *NetstackGateway) serveSingleTCPDNS(conn net.Conn, srcIP string) {
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
-	var lenBuf [2]byte
-	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
-		return
+func looksLikeTCPDNS(conn net.Conn) bool {
+	pc, ok := conn.(*PeekConn)
+	if !ok || pc.br == nil {
+		return false
 	}
-	msgLen := int(binary.BigEndian.Uint16(lenBuf[:]))
-	if msgLen <= 0 || msgLen > 65535 {
-		return
+	avail := pc.br.Buffered()
+	if avail < 14 { // 2-byte TCP length prefix + 12-byte DNS header minimum
+		return false
 	}
-	raw := make([]byte, msgLen)
-	if _, err := io.ReadFull(conn, raw); err != nil {
-		return
+	hdr, err := pc.br.Peek(2)
+	if err != nil {
+		return false
+	}
+	msgLen := int(binary.BigEndian.Uint16(hdr))
+	if msgLen < 12 || msgLen > 4096 || avail < 2+msgLen {
+		return false
+	}
+	frame, err := pc.br.Peek(2 + msgLen)
+	if err != nil {
+		return false
 	}
 	req := new(dns.Msg)
-	if err := req.Unpack(raw); err != nil {
-		return
+	if err := req.Unpack(frame[2:]); err != nil || req.Response || len(req.Question) == 0 {
+		return false
 	}
-	resp := n.gw.ProcessDNSQuery(srcIP, req, true)
-	if resp == nil {
-		return
-	}
-	packed, err := resp.Pack()
+	return true
+}
+
+func (n *NetstackGateway) recordTCPDNSError(start time.Time, qname, qtype, upstreamTag string, src SourceIdentity, err error) {
+	errMsg := "tcp dns exchange failed"
 	if err != nil {
-		return
+		errMsg = err.Error()
 	}
-	var outLen [2]byte
-	binary.BigEndian.PutUint16(outLen[:], uint16(len(packed)))
-	_, _ = conn.Write(outLen[:])
-	_, _ = conn.Write(packed)
+	n.backend.RecordDNSQuery(DNSQueryRecord{
+		TS:             start.Unix(),
+		DurationMS:     time.Since(start).Milliseconds(),
+		QName:          qname,
+		QType:          qtype,
+		RCode:          dns.RcodeToString[dns.RcodeServerFailure],
+		Answers:        []string{},
+		Action:         "error",
+		Upstream:       upstreamTag,
+		SandboxScope:   src.Scope,
+		SandboxOwnerID: src.OwnerID,
+		ContainerID:    src.ContainerID,
+		SessionID:      src.SessionID,
+		IntentID:       src.IntentID,
+		SrcIP:          src.SrcIP,
+		Error:          errMsg,
+	})
+}
+
+// writeTCPDNSFrame writes the 2-octet length prefix and DNS message in a single
+// Write call (RFC 7766 Section 8) so strict TCP DNS servers (e.g. AliDNS 223.5.5.5)
+// do not reset connections receiving split length/payload segments.
+func writeTCPDNSFrame(w io.Writer, payload []byte) error {
+	frame := make([]byte, 2+len(payload))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(payload)))
+	copy(frame[2:], payload)
+	_, err := w.Write(frame)
+	return err
+}
+
+func (n *NetstackGateway) serveConnectedTCPDNS(
+	clientConn, dstConn net.Conn,
+	src SourceIdentity,
+	dstIP string,
+	upstreamLabel string,
+) {
+	defer dstConn.Close()
+	targetAddr := net.JoinHostPort(dstIP, "53")
+	upstreamTag := "direct-tcp:" + targetAddr
+	if upstreamLabel != "" && upstreamLabel != "direct" {
+		upstreamTag = "tcp-via:" + upstreamLabel + "->" + targetAddr
+	}
+
+	for {
+		_ = clientConn.SetReadDeadline(time.Now().Add(8 * time.Second))
+		var lenBuf [2]byte
+		if _, err := io.ReadFull(clientConn, lenBuf[:]); err != nil {
+			return
+		}
+		msgLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if msgLen <= 0 || msgLen > 65535 {
+			return
+		}
+		raw := make([]byte, msgLen)
+		if _, err := io.ReadFull(clientConn, raw); err != nil {
+			return
+		}
+		req := new(dns.Msg)
+		if err := req.Unpack(raw); err != nil {
+			return
+		}
+		qStart := time.Now()
+		qname := ""
+		qtype := "A"
+		isZoneTransfer := false
+		if len(req.Question) > 0 {
+			qname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Question[0].Name)), ".")
+			qtype = dns.TypeToString[req.Question[0].Qtype]
+			if qtype == "" {
+				qtype = strconv.Itoa(int(req.Question[0].Qtype))
+			}
+			isZoneTransfer = req.Question[0].Qtype == dns.TypeAXFR || req.Question[0].Qtype == dns.TypeIXFR
+		}
+
+		// Pre-resolution domain check against SSRF guard + global/task egress blacklist.
+		if qname != "" {
+			if blocked := n.backend.CheckOutbound(qname, "dns", src); blocked != nil {
+				refused := new(dns.Msg)
+				refused.SetRcode(req, dns.RcodeRefused)
+				n.backend.RecordBlockEvent(EgressBlockEvent{
+					At:       qStart.UTC(),
+					Host:     qname,
+					Port:     "53",
+					Method:   "DNS/" + qtype,
+					URL:      "dns://" + qname,
+					SrcIP:    src.SrcIP,
+					Scope:    src.Scope,
+					OwnerID:  src.OwnerID,
+					Reason:   blocked.Reason,
+					RuleKind: blocked.RuleKind,
+					RuleID:   blocked.RuleID,
+					Pattern:  blocked.Pattern,
+					Source:   blocked.Source,
+				})
+				n.backend.RecordDNSQuery(DNSQueryRecord{
+					TS:             qStart.Unix(),
+					DurationMS:     time.Since(qStart).Milliseconds(),
+					QName:          qname,
+					QType:          qtype,
+					RCode:          dns.RcodeToString[dns.RcodeRefused],
+					Answers:        []string{},
+					Action:         "block",
+					BlockReason:    blocked.Reason,
+					Upstream:       upstreamTag,
+					SandboxScope:   src.Scope,
+					SandboxOwnerID: src.OwnerID,
+					ContainerID:    src.ContainerID,
+					SessionID:      src.SessionID,
+					IntentID:       src.IntentID,
+					SrcIP:          src.SrcIP,
+				})
+				if packed, err := refused.Pack(); err == nil {
+					_ = writeTCPDNSFrame(clientConn, packed)
+				}
+				continue
+			}
+		}
+
+		// Forward the framed DNS query directly to the already-connected real target dstIP:53.
+		_ = dstConn.SetDeadline(time.Now().Add(8 * time.Second))
+		if err := writeTCPDNSFrame(dstConn, raw); err != nil {
+			n.recordTCPDNSError(qStart, qname, qtype, upstreamTag, src, err)
+			return
+		}
+		if isZoneTransfer {
+			// AXFR/IXFR returns a multi-message TCP stream; record the query and pipe verbatim.
+			n.backend.RecordDNSQuery(DNSQueryRecord{
+				TS:             qStart.Unix(),
+				DurationMS:     time.Since(qStart).Milliseconds(),
+				QName:          qname,
+				QType:          qtype,
+				RCode:          "STREAM",
+				Answers:        []string{},
+				Action:         "allow",
+				Upstream:       upstreamTag,
+				SandboxScope:   src.Scope,
+				SandboxOwnerID: src.OwnerID,
+				ContainerID:    src.ContainerID,
+				SessionID:      src.SessionID,
+				IntentID:       src.IntentID,
+				SrcIP:          src.SrcIP,
+			})
+			_ = dstConn.SetDeadline(time.Time{})
+			_ = clientConn.SetDeadline(time.Time{})
+			_, _ = io.Copy(clientConn, dstConn)
+			return
+		}
+
+		var respLenBuf [2]byte
+		if _, err := io.ReadFull(dstConn, respLenBuf[:]); err != nil {
+			n.recordTCPDNSError(qStart, qname, qtype, upstreamTag, src, err)
+			return
+		}
+		respLen := int(binary.BigEndian.Uint16(respLenBuf[:]))
+		if respLen <= 0 || respLen > 65535 {
+			n.recordTCPDNSError(qStart, qname, qtype, upstreamTag, src, fmt.Errorf("invalid dns tcp response length %d", respLen))
+			return
+		}
+		respRaw := make([]byte, respLen)
+		if _, err := io.ReadFull(dstConn, respRaw); err != nil {
+			n.recordTCPDNSError(qStart, qname, qtype, upstreamTag, src, err)
+			return
+		}
+		reply := new(dns.Msg)
+		if err := reply.Unpack(respRaw); err != nil {
+			n.recordTCPDNSError(qStart, qname, qtype, upstreamTag, src, err)
+			return
+		}
+
+		answers, resolvedIPs := extractDNSAnswers(reply)
+		blockedPost := false
+		for _, ipStr := range resolvedIPs {
+			if blocked := n.backend.CheckOutbound(ipStr, "dns", src); blocked != nil {
+				refused := new(dns.Msg)
+				refused.SetRcode(req, dns.RcodeRefused)
+				n.backend.RecordBlockEvent(EgressBlockEvent{
+					At:       qStart.UTC(),
+					Host:     qname,
+					Port:     "53",
+					Method:   "DNS/" + qtype,
+					URL:      "dns://" + qname + " -> " + ipStr,
+					SrcIP:    src.SrcIP,
+					Scope:    src.Scope,
+					OwnerID:  src.OwnerID,
+					Reason:   blocked.Reason,
+					RuleKind: blocked.RuleKind,
+					RuleID:   blocked.RuleID,
+					Pattern:  blocked.Pattern,
+					Source:   blocked.Source,
+				})
+				n.backend.RecordDNSQuery(DNSQueryRecord{
+					TS:             qStart.Unix(),
+					DurationMS:     time.Since(qStart).Milliseconds(),
+					QName:          qname,
+					QType:          qtype,
+					RCode:          dns.RcodeToString[dns.RcodeRefused],
+					Answers:        answers,
+					Action:         "block",
+					BlockReason:    blocked.Reason,
+					Upstream:       upstreamTag,
+					SandboxScope:   src.Scope,
+					SandboxOwnerID: src.OwnerID,
+					ContainerID:    src.ContainerID,
+					SessionID:      src.SessionID,
+					IntentID:       src.IntentID,
+					SrcIP:          src.SrcIP,
+				})
+				if packed, err := refused.Pack(); err == nil {
+					_ = writeTCPDNSFrame(clientConn, packed)
+				}
+				blockedPost = true
+				break
+			}
+		}
+		if blockedPost {
+			continue
+		}
+
+		if qname != "" {
+			for _, ipStr := range resolvedIPs {
+				n.backend.RememberDNS(ipStr, qname)
+			}
+		}
+		rcode := dns.RcodeToString[reply.Rcode]
+		if rcode == "" {
+			rcode = strconv.Itoa(reply.Rcode)
+		}
+		n.backend.RecordDNSQuery(DNSQueryRecord{
+			TS:             qStart.Unix(),
+			DurationMS:     time.Since(qStart).Milliseconds(),
+			QName:          qname,
+			QType:          qtype,
+			RCode:          rcode,
+			Answers:        answers,
+			Action:         "allow",
+			Upstream:       upstreamTag,
+			SandboxScope:   src.Scope,
+			SandboxOwnerID: src.OwnerID,
+			ContainerID:    src.ContainerID,
+			SessionID:      src.SessionID,
+			IntentID:       src.IntentID,
+			SrcIP:          src.SrcIP,
+		})
+
+		if err := writeTCPDNSFrame(clientConn, respRaw); err != nil {
+			return
+		}
+	}
 }
 
 // handleUDPForward intercepts UDP packets routed into netstack:
