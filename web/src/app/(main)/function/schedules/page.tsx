@@ -18,6 +18,11 @@ import { toast } from "sonner";
 
 import { DateSelect } from "@/components/date-select";
 import { RemarkEditor, ScheduleNameEditor } from "@/components/remark-editor";
+import {
+  formatProxyRouteSummary,
+  normalizeProxyMode,
+  ProxyRouteFields,
+} from "@/components/proxy-route-selector";
 import { TimeSelect } from "@/components/time-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,7 +36,7 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type ScheduleInput } from "@/lib/api";
 import { scheduleDisplay } from "@/lib/schedule-display";
-import type { Task, TaskSchedule } from "@/lib/types";
+import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
 
 const blank: ScheduleInput = {
   name: "",
@@ -42,6 +47,9 @@ const blank: ScheduleInput = {
   task_ids: [],
   timezone_mode: "beijing",
   start_immediately: false,
+  proxy_mode: "inherit",
+  proxy_pool_id: "",
+  proxy_url: "",
 };
 
 type ScheduleHistoryEntry = NonNullable<TaskSchedule["history"]>[number];
@@ -145,17 +153,19 @@ function statusClass(status: TaskSchedule["status"]) {
 function ScheduleForm({
   value,
   tasks,
+  proxyPool,
   onSave,
   onCancel,
   saving,
 }: {
   value: ScheduleInput;
   tasks: Task[];
+  proxyPool: ProxyPoolEntry[];
   onSave: (v: ScheduleInput) => void;
   onCancel?: () => void;
   saving: boolean;
 }) {
-  const { t: translate, i18n } = useLiveTranslation();
+  const { t: translate, i18n, isEn } = useLiveTranslation();
   const { weekdays } = scheduleDisplay(translate, i18n.resolvedLanguage ?? "zh-CN");
   const [draft, setDraft] = React.useState(value);
   const [taskQuery, setTaskQuery] = React.useState("");
@@ -305,6 +315,27 @@ function ScheduleForm({
         <Label htmlFor="schedule-start-immediately">{translate("schedule.startImmediately")}</Label>
       </div>
       <div className="grid gap-2">
+        <Label>{translate("schedule.proxy")}</Label>
+        <ProxyRouteFields
+          value={{
+            mode: normalizeProxyMode(draft.proxy_mode),
+            proxy_pool_id: draft.proxy_pool_id ?? "",
+            proxy_url: draft.proxy_url ?? "",
+          }}
+          onChange={(next) =>
+            set({
+              proxy_mode: next.mode,
+              proxy_pool_id: next.proxy_pool_id,
+              proxy_url: next.proxy_url,
+            })
+          }
+          proxyPool={proxyPool}
+          inheritLabel={translate("schedule.proxyInherit")}
+          idPrefix="schedule-proxy"
+        />
+        <p className="text-muted-foreground text-xs">{translate("schedule.proxyHelp")}</p>
+      </div>
+      <div className="grid gap-2">
         <div className="flex items-center justify-between gap-3">
           <Label>{translate("schedule.boundTasks")}</Label>
           <span className="text-muted-foreground text-xs">
@@ -336,7 +367,7 @@ function ScheduleForm({
 }
 
 export default function SchedulesPage() {
-  const { t: translate, liveT, i18n } = useLiveTranslation();
+  const { t: translate, liveT, i18n, isEn } = useLiveTranslation();
   const {
     periodLabel,
     startLabel,
@@ -349,6 +380,7 @@ export default function SchedulesPage() {
   } = scheduleDisplay(translate, i18n.resolvedLanguage ?? "zh-CN");
   const [items, setItems] = React.useState<TaskSchedule[]>([]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [proxyPool, setProxyPool] = React.useState<ProxyPoolEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState<{ id?: number; value: ScheduleInput } | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -362,9 +394,14 @@ export default function SchedulesPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [s, t] = await Promise.all([api.schedules(), api.tasks()]);
+      const [s, t, pool] = await Promise.all([
+        api.schedules(),
+        api.tasks(),
+        api.proxyPool().catch(() => ({ entries: [] as ProxyPoolEntry[], active_id: "", switch_log: [] })),
+      ]);
       setItems(s);
       setTasks(t.tasks);
+      setProxyPool(pool.entries ?? []);
     } catch (e) {
       toast.error(localizedError(e, liveT));
     } finally {
@@ -741,6 +778,35 @@ export default function SchedulesPage() {
                         {item.task_ids.length
                           ? item.task_ids.map((id) => `#${id}`).join(", ")
                           : translate("schedule.none")}
+                        {item.proxy_mode && item.proxy_mode !== "inherit" ? (
+                          <div className="mt-1">
+                            <Badge
+                              variant="secondary"
+                              className="max-w-48 truncate font-mono text-[10px]"
+                              title={formatProxyRouteSummary(
+                                {
+                                  mode: item.proxy_mode,
+                                  proxy_pool_id: item.proxy_pool_id,
+                                  proxy_url: item.proxy_url,
+                                  effective_proxy: item.effective_proxy,
+                                },
+                                isEn,
+                                proxyPool,
+                              )}
+                            >
+                              {formatProxyRouteSummary(
+                                {
+                                  mode: item.proxy_mode,
+                                  proxy_pool_id: item.proxy_pool_id,
+                                  proxy_url: item.proxy_url,
+                                  effective_proxy: item.effective_proxy,
+                                },
+                                isEn,
+                                proxyPool,
+                              )}
+                            </Badge>
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className={statusClass(item.status)}>
@@ -778,6 +844,9 @@ export default function SchedulesPage() {
                                   start_time: item.start_time.slice(0, 5),
                                   end_time: item.end_time?.slice(0, 5),
                                   start_immediately: item.start_immediately,
+                                  proxy_mode: item.proxy_mode ?? "inherit",
+                                  proxy_pool_id: item.proxy_pool_id ?? "",
+                                  proxy_url: item.proxy_url ?? "",
                                   task_ids: item.task_ids,
                                 },
                               })
@@ -864,6 +933,7 @@ export default function SchedulesPage() {
             <ScheduleForm
               value={editing.value}
               tasks={tasks}
+              proxyPool={proxyPool}
               saving={saving}
               onCancel={() => setEditing(null)}
               onSave={save}

@@ -20,7 +20,7 @@ type GatewaySSRFPolicy struct {
 type GatewayContainerRoute struct {
 	Scope         string `json:"scope"`
 	OwnerID       string `json:"owner_id"`
-	Mode          string `json:"mode"` // inherit, direct, proxy
+	Mode          string `json:"mode"` // inherit, direct, pool, proxy
 	ProxyPoolID   string `json:"proxy_pool_id,omitempty"`
 	ProxyURL      string `json:"proxy_url,omitempty"`
 	EffectiveURL  string `json:"effective_url,omitempty"` // resolved raw URL (only in internal gateway sync)
@@ -145,7 +145,7 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 		switch strings.ToLower(strings.TrimSpace(r.Mode)) {
 		case "direct":
 			routes[key] = nil
-		case "proxy":
+		case "proxy", "pool":
 			raw := strings.TrimSpace(r.EffectiveURL)
 			if raw == "" {
 				raw = strings.TrimSpace(r.ProxyURL)

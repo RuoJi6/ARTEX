@@ -14,6 +14,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ContainerProxyControlSection } from "@/components/proxy-route-selector";
 
 import {
   AlertDialog,
@@ -250,7 +251,7 @@ export function SessionSandboxControl({
             <span className="hidden sm:inline">{stateLabel}</span>
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-80 space-y-3 text-xs">
+        <PopoverContent align="end" className="w-96 space-y-3 text-xs">
           <PopoverHeader>
             <PopoverTitle className="flex items-center justify-between text-sm">
               <span className="flex items-center gap-1.5">
@@ -324,6 +325,8 @@ export function SessionSandboxControl({
             ) : null}
             {info.error ? <p className="break-all text-destructive">{info.error}</p> : null}
           </div>
+
+          <ContainerProxyControlSection scope={scope} ownerId={ownerID} open={open} />
 
           <div className="flex flex-wrap items-center gap-1.5">
             {!running ? (

@@ -78,6 +78,7 @@ type TaskDTO struct {
 	NoResultMinFindings int    `json:"no_result_min_findings"`
 	NoResultMinSeverity string `json:"no_result_min_severity"`
 	StopReason          string `json:"stop_reason"`
+	ProxyRoute *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
 }
 
 type ProxyReconnectDTO struct {
@@ -94,6 +95,14 @@ type FindingSeverityDTO struct {
 	High     int `json:"high"`
 	Medium   int `json:"medium"`
 	Low      int `json:"low"`
+}
+
+// TaskProxyRouteDTO summarizes a task container's effective proxy route override.
+type TaskProxyRouteDTO struct {
+	Mode           string `json:"mode"`
+	ProxyPoolID    string `json:"proxy_pool_id,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
+	EffectiveProxy string `json:"effective_proxy"`
 }
 
 func applyTaskArchiveBlocker(dto *TaskDTO, blockers map[int64]int64) {

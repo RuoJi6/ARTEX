@@ -66,7 +66,7 @@ export function ContainerRoutesTab({
 
   const [newScope, setNewScope] = React.useState<"task" | "session">("task");
   const [newOwnerID, setNewOwnerID] = React.useState("");
-  const [newMode, setNewMode] = React.useState<"direct" | "proxy">("proxy");
+  const [newMode, setNewMode] = React.useState<"direct" | "pool" | "proxy">("proxy");
   const [newPoolID, setNewPoolID] = React.useState("__custom__");
   const [newProxyURL, setNewProxyURL] = React.useState("");
   const [newNote, setNewNote] = React.useState("");
@@ -153,6 +153,8 @@ export function ContainerRoutesTab({
         await api.deleteProxyRoute(item.scope, item.owner_id);
       } else if (selection === "__direct__") {
         await api.putProxyRoute(item.scope, item.owner_id, { mode: "direct", note: item.note });
+      } else if (selection === "__pool__") {
+        await api.putProxyRoute(item.scope, item.owner_id, { mode: "pool", note: item.note });
       } else if (selection.startsWith("pool:")) {
         await api.putProxyRoute(item.scope, item.owner_id, {
           mode: "proxy",
@@ -331,12 +333,13 @@ export function ContainerRoutesTab({
               />
             </div>
             <div className="md:col-span-2">
-              <Select value={newMode} onValueChange={(v) => setNewMode(v as "direct" | "proxy")}>
+              <Select value={newMode} onValueChange={(v) => setNewMode(v as "direct" | "pool" | "proxy")}>
                 <SelectTrigger className="h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="proxy">{L("指定代理", "Use proxy")}</SelectItem>
+                  <SelectItem value="pool">{L("代理池（自动轮换）", "Proxy pool (auto-rotate)")}</SelectItem>
                   <SelectItem value="direct">{L("强制直连", "Force direct")}</SelectItem>
                 </SelectContent>
               </Select>
@@ -416,6 +419,8 @@ export function ContainerRoutesTab({
                       currentVal = "__inherit__";
                     } else if (c.mode === "direct") {
                       currentVal = "__direct__";
+                    } else if (c.mode === "pool") {
+                      currentVal = "__pool__";
                     } else if (c.proxy_pool_id) {
                       currentVal = `pool:${c.proxy_pool_id}`;
                     }
@@ -455,6 +460,7 @@ export function ContainerRoutesTab({
                             <SelectContent>
                               <SelectItem value="__inherit__">{L("继承全局代理", "Inherit global")}</SelectItem>
                               <SelectItem value="__direct__">{L("强制直连", "Force direct")}</SelectItem>
+                              <SelectItem value="__pool__">{L("代理池（自动轮换）", "Proxy pool (auto-rotate)")}</SelectItem>
                               {currentVal === "__custom__" ? (
                                 <SelectItem value="__custom__">{L("自定义代理 URL", "Custom proxy URL")}</SelectItem>
                               ) : null}

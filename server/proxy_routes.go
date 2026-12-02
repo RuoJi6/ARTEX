@@ -24,11 +24,19 @@ const (
 type ContainerProxyRoute struct {
 	Scope       string `json:"scope"`                   // task, session
 	OwnerID     string `json:"owner_id"`                // task ID or session ID
-	Mode        string `json:"mode"`                    // inherit, direct, proxy
+	Mode        string `json:"mode"`                    // inherit, direct, pool, proxy
 	ProxyPoolID string `json:"proxy_pool_id,omitempty"` // optional proxy pool entry ID
 	ProxyURL    string `json:"proxy_url,omitempty"`     // raw custom URL in storage; masked in API output
 	Note        string `json:"note,omitempty"`
 	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
+// ProxyRouteInput is the shared request payload for setting a container/task/schedule proxy route.
+type ProxyRouteInput struct {
+	Mode        string `json:"mode"`
+	ProxyPoolID string `json:"proxy_pool_id,omitempty"`
+	ProxyURL    string `json:"proxy_url,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 // GatewaySettings persists transparent gateway runtime policy knobs.
@@ -106,29 +114,45 @@ func (s *Server) storeErrorTrafficEnabled() bool {
 	return rt.gwSettings.StoreErrorTraffic
 }
 
-func (s *Server) resolvePoolEntryRawURL(poolID string) string {
-	poolID = strings.TrimSpace(poolID)
-	if poolID == "" {
-		return ""
+func (s *Server) resolvePoolEntryByIDOrName(ref string) (string, string) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", ""
 	}
-	for _, e := range s.m.proxyPoolEntries() {
-		if e.ID == poolID {
-			return strings.TrimSpace(e.RawURL)
+	entries := s.m.proxyPoolEntries()
+	for _, e := range entries {
+		if e.ID == ref {
+			return e.ID, strings.TrimSpace(e.RawURL)
 		}
 	}
-	return ""
+	for _, e := range entries {
+		if name := strings.TrimSpace(e.Name); name != "" && strings.EqualFold(name, ref) {
+			return e.ID, strings.TrimSpace(e.RawURL)
+		}
+	}
+	return "", ""
+}
+
+func (s *Server) resolvePoolEntryRawURL(poolID string) string {
+	_, raw := s.resolvePoolEntryByIDOrName(poolID)
+	return raw
 }
 
 func (s *Server) resolveRouteEffectiveRawURL(r ContainerProxyRoute) string {
-	if strings.ToLower(strings.TrimSpace(r.Mode)) != "proxy" {
+	switch strings.ToLower(strings.TrimSpace(r.Mode)) {
+	case "pool":
+		_, raw := s.m.ActivePoolRawURL()
+		return raw
+	case "proxy":
+		if r.ProxyPoolID != "" {
+			if raw := s.resolvePoolEntryRawURL(r.ProxyPoolID); raw != "" {
+				return raw
+			}
+		}
+		return strings.TrimSpace(r.ProxyURL)
+	default:
 		return ""
 	}
-	if r.ProxyPoolID != "" {
-		if raw := s.resolvePoolEntryRawURL(r.ProxyPoolID); raw != "" {
-			return raw
-		}
-	}
-	return strings.TrimSpace(r.ProxyURL)
 }
 
 func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL, bool) {
@@ -145,7 +169,7 @@ func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL,
 	switch strings.ToLower(strings.TrimSpace(r.Mode)) {
 	case "direct":
 		return nil, true
-	case "proxy":
+	case "pool", "proxy":
 		raw := s.resolveRouteEffectiveRawURL(r)
 		if raw == "" {
 			return nil, false
@@ -158,6 +182,148 @@ func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL,
 	default:
 		return nil, false
 	}
+}
+
+type proxyRouteValidationError struct{ msg string }
+
+func (e *proxyRouteValidationError) Error() string { return e.msg }
+
+func (s *Server) validateAndNormalizeProxyRoute(req ProxyRouteInput, prev *ContainerProxyRoute) (ContainerProxyRoute, error) {
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "inherit"
+	}
+	if mode != "inherit" && mode != "direct" && mode != "pool" && mode != "proxy" {
+		return ContainerProxyRoute{}, &proxyRouteValidationError{"mode must be inherit, direct, pool, or proxy"}
+	}
+	route := ContainerProxyRoute{
+		Mode:        mode,
+		ProxyPoolID: strings.TrimSpace(req.ProxyPoolID),
+		ProxyURL:    strings.TrimSpace(req.ProxyURL),
+		Note:        strings.TrimSpace(req.Note),
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	switch mode {
+	case "inherit", "direct":
+		route.ProxyPoolID = ""
+		route.ProxyURL = ""
+	case "pool":
+		if _, raw := s.m.ActivePoolRawURL(); raw == "" {
+			return ContainerProxyRoute{}, &proxyRouteValidationError{"代理池暂无可用节点，请先在代理设置中添加并启用节点"}
+		}
+		route.ProxyPoolID = ""
+		route.ProxyURL = ""
+	case "proxy":
+		if route.ProxyPoolID != "" {
+			id, raw := s.resolvePoolEntryByIDOrName(route.ProxyPoolID)
+			if raw == "" {
+				return ContainerProxyRoute{}, &proxyRouteValidationError{fmt.Sprintf("proxy_pool_id %q not found", route.ProxyPoolID)}
+			}
+			route.ProxyPoolID = id
+			route.ProxyURL = ""
+		} else {
+			// If user left masked placeholder unchanged, preserve existing raw URL.
+			if strings.Contains(route.ProxyURL, "***") && prev != nil && prev.ProxyURL != "" {
+				route.ProxyURL = prev.ProxyURL
+			}
+			if _, err := traffic.ValidateProxyURL(route.ProxyURL); err != nil {
+				return ContainerProxyRoute{}, &proxyRouteValidationError{err.Error()}
+			}
+		}
+	}
+	return route, nil
+}
+
+func (s *Server) setContainerProxyRoute(scope, ownerID string, req ProxyRouteInput) (ContainerProxyRoute, error) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	ownerID = strings.TrimSpace(ownerID)
+	if (scope != "task" && scope != "session") || ownerID == "" {
+		return ContainerProxyRoute{}, &proxyRouteValidationError{"invalid scope or owner_id (scope must be task or session)"}
+	}
+	rt := s.ensureRouteRuntime()
+	key := scope + ":" + ownerID
+	rt.mu.RLock()
+	var prevPtr *ContainerProxyRoute
+	if prev, ok := rt.routes[key]; ok {
+		cp := prev
+		prevPtr = &cp
+	}
+	rt.mu.RUnlock()
+
+	route, err := s.validateAndNormalizeProxyRoute(req, prevPtr)
+	if err != nil {
+		return ContainerProxyRoute{}, err
+	}
+	route.Scope = scope
+	route.OwnerID = ownerID
+
+	if route.Mode == "inherit" {
+		rt.mu.Lock()
+		delete(rt.routes, key)
+		err := s.saveContainerProxyRoutesLocked(rt)
+		rt.mu.Unlock()
+		if err != nil {
+			return ContainerProxyRoute{}, err
+		}
+		return ContainerProxyRoute{Scope: scope, OwnerID: ownerID, Mode: "inherit"}, nil
+	}
+
+	rt.mu.Lock()
+	rt.routes[key] = route
+	err = s.saveContainerProxyRoutesLocked(rt)
+	rt.mu.Unlock()
+	if err != nil {
+		return ContainerProxyRoute{}, err
+	}
+	return s.maskedRouteView(route), nil
+}
+
+func (s *Server) effectiveProxyDisplay(route *ContainerProxyRoute) (effective string, globalDisplay string) {
+	globalRaw := strings.TrimSpace(s.m.GlobalProxy())
+	globalDisplay = "direct"
+	if globalRaw != "" {
+		globalDisplay = maskSecrets(globalRaw)
+	}
+	if route == nil || route.Mode == "" || route.Mode == "inherit" {
+		return globalDisplay, globalDisplay
+	}
+	if route.Mode == "direct" {
+		return "direct", globalDisplay
+	}
+	if raw := s.resolveRouteEffectiveRawURL(*route); raw != "" {
+		return maskSecrets(raw), globalDisplay
+	}
+	if route.Mode == "pool" {
+		return "direct", globalDisplay
+	}
+	return globalDisplay, globalDisplay
+}
+
+func (s *Server) containerProxyRouteView(scope, ownerID string) (containerRouteStatusItem, string) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	ownerID = strings.TrimSpace(ownerID)
+	rt := s.ensureRouteRuntime()
+	rt.mu.RLock()
+	existing, ok := rt.routes[scope+":"+ownerID]
+	rt.mu.RUnlock()
+	item := containerRouteStatusItem{
+		Scope:   scope,
+		OwnerID: ownerID,
+		Mode:    "inherit",
+	}
+	var rPtr *ContainerProxyRoute
+	if ok {
+		cp := existing
+		rPtr = &cp
+		item.Mode = existing.Mode
+		item.ProxyPoolID = existing.ProxyPoolID
+		item.ProxyURL = maskSecrets(existing.ProxyURL)
+		item.Note = existing.Note
+		item.UpdatedAt = existing.UpdatedAt
+	}
+	eff, globalDisplay := s.effectiveProxyDisplay(rPtr)
+	item.EffectiveProxy = eff
+	return item, globalDisplay
 }
 
 func (s *Server) saveContainerProxyRoutesLocked(rt *proxyRouteRuntime) error {
@@ -196,7 +362,7 @@ type containerRouteStatusItem struct {
 	ContainerID    string `json:"container_id,omitempty"`
 	State          string `json:"state,omitempty"`
 	IP             string `json:"ip,omitempty"`
-	Mode           string `json:"mode"` // inherit, direct, proxy
+	Mode           string `json:"mode"` // inherit, direct, pool, proxy
 	ProxyPoolID    string `json:"proxy_pool_id,omitempty"`
 	ProxyURL       string `json:"proxy_url,omitempty"`
 	EffectiveProxy string `json:"effective_proxy"`
@@ -339,94 +505,47 @@ func (s *Server) getProxyRoutes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// PUT /api/proxy/routes/{scope}/{owner_id}
-func (s *Server) putProxyRoute(w http.ResponseWriter, r *http.Request) {
+// GET /api/proxy/routes/{scope}/{owner_id}
+func (s *Server) getProxyRoute(w http.ResponseWriter, r *http.Request) {
 	scope := strings.ToLower(strings.TrimSpace(r.PathValue("scope")))
 	ownerID := strings.TrimSpace(r.PathValue("owner_id"))
 	if (scope != "task" && scope != "session") || ownerID == "" {
 		writeErr(w, http.StatusBadRequest, "invalid scope or owner_id (scope must be task or session)")
 		return
 	}
-	var req struct {
-		Mode        string `json:"mode"`
-		ProxyPoolID string `json:"proxy_pool_id"`
-		ProxyURL    string `json:"proxy_url"`
-		Note        string `json:"note"`
-	}
+	item, globalDisplay := s.containerProxyRouteView(scope, ownerID)
+	writeJSON(w, 200, map[string]any{
+		"scope":           item.Scope,
+		"owner_id":        item.OwnerID,
+		"mode":            item.Mode,
+		"proxy_pool_id":   item.ProxyPoolID,
+		"proxy_url":       item.ProxyURL,
+		"effective_proxy": item.EffectiveProxy,
+		"global_proxy":    globalDisplay,
+		"note":            item.Note,
+		"updated_at":      item.UpdatedAt,
+	})
+}
+
+// PUT /api/proxy/routes/{scope}/{owner_id}
+func (s *Server) putProxyRoute(w http.ResponseWriter, r *http.Request) {
+	scope := strings.ToLower(strings.TrimSpace(r.PathValue("scope")))
+	ownerID := strings.TrimSpace(r.PathValue("owner_id"))
+	var req ProxyRouteInput
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode == "" {
-		mode = "inherit"
-	}
-	if mode != "inherit" && mode != "direct" && mode != "proxy" {
-		writeErr(w, http.StatusBadRequest, "mode must be inherit, direct, or proxy")
-		return
-	}
-
-	rt := s.ensureRouteRuntime()
-	key := scope + ":" + ownerID
-
-	if mode == "inherit" {
-		rt.mu.Lock()
-		delete(rt.routes, key)
-		err := s.saveContainerProxyRoutesLocked(rt)
-		rt.mu.Unlock()
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
+	route, err := s.setContainerProxyRoute(scope, ownerID, req)
+	if err != nil {
+		if _, ok := err.(*proxyRouteValidationError); ok {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, 200, ContainerProxyRoute{Scope: scope, OwnerID: ownerID, Mode: "inherit"})
-		return
-	}
-
-	route := ContainerProxyRoute{
-		Scope:       scope,
-		OwnerID:     ownerID,
-		Mode:        mode,
-		ProxyPoolID: strings.TrimSpace(req.ProxyPoolID),
-		ProxyURL:    strings.TrimSpace(req.ProxyURL),
-		Note:        strings.TrimSpace(req.Note),
-		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
-	}
-
-	if mode == "proxy" {
-		if route.ProxyPoolID != "" {
-			if s.resolvePoolEntryRawURL(route.ProxyPoolID) == "" {
-				writeErr(w, http.StatusBadRequest, fmt.Sprintf("proxy_pool_id %q not found", route.ProxyPoolID))
-				return
-			}
-			route.ProxyURL = ""
-		} else {
-			// If user left masked placeholder unchanged, preserve existing raw URL.
-			if strings.Contains(route.ProxyURL, "***") {
-				rt.mu.RLock()
-				if prev, ok := rt.routes[key]; ok && prev.ProxyURL != "" {
-					route.ProxyURL = prev.ProxyURL
-				}
-				rt.mu.RUnlock()
-			}
-			if _, err := traffic.ValidateProxyURL(route.ProxyURL); err != nil {
-				writeErr(w, http.StatusBadRequest, err.Error())
-				return
-			}
-		}
-	} else {
-		route.ProxyPoolID = ""
-		route.ProxyURL = ""
-	}
-
-	rt.mu.Lock()
-	rt.routes[key] = route
-	err := s.saveContainerProxyRoutesLocked(rt)
-	rt.mu.Unlock()
-	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.maskedRouteView(route))
+	writeJSON(w, 200, route)
 }
 
 // DELETE /api/proxy/routes/{scope}/{owner_id}

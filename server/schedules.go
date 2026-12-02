@@ -23,6 +23,9 @@ type scheduleRequest struct {
 	StartTime        string  `json:"start_time"`
 	EndTime          string  `json:"end_time"`
 	StartImmediately bool    `json:"start_immediately"`
+	ProxyMode        string  `json:"proxy_mode,omitempty"`
+	ProxyPoolID      string  `json:"proxy_pool_id,omitempty"`
+	ProxyURL         string  `json:"proxy_url,omitempty"`
 	TaskIDs          []int64 `json:"task_ids"`
 }
 
@@ -33,9 +36,68 @@ func (s *Server) scheduleInput(req scheduleRequest, existing *db.TaskSchedule) d
 	} else if existing != nil {
 		enabled = existing.Enabled
 	}
+	proxyMode := strings.ToLower(strings.TrimSpace(req.ProxyMode))
+	proxyPoolID := strings.TrimSpace(req.ProxyPoolID)
+	proxyURL := strings.TrimSpace(req.ProxyURL)
+	if proxyMode == "" {
+		if existing != nil && existing.ProxyMode != "" {
+			proxyMode = existing.ProxyMode
+			if proxyPoolID == "" && proxyURL == "" {
+				proxyPoolID = existing.ProxyPoolID
+				proxyURL = existing.ProxyURL
+			}
+		} else {
+			proxyMode = "inherit"
+		}
+	}
 	return db.TaskScheduleInput{Name: req.Name, Enabled: enabled, TimezoneMode: req.TimezoneMode, ScheduleType: req.ScheduleType,
 		RunDate: req.RunDate, EndDate: req.EndDate, Weekdays: req.Weekdays, StartTime: req.StartTime, EndTime: req.EndTime,
-		StartImmediately: req.StartImmediately, TaskIDs: req.TaskIDs}
+		StartImmediately: req.StartImmediately, ProxyMode: proxyMode, ProxyPoolID: proxyPoolID, ProxyURL: proxyURL, TaskIDs: req.TaskIDs}
+}
+
+func (s *Server) validateScheduleProxy(in *db.TaskScheduleInput, existing *db.TaskSchedule) error {
+	var prev *ContainerProxyRoute
+	if existing != nil && existing.ProxyURL != "" {
+		prev = &ContainerProxyRoute{
+			Mode:        existing.ProxyMode,
+			ProxyPoolID: existing.ProxyPoolID,
+			ProxyURL:    existing.ProxyURL,
+		}
+	}
+	norm, err := s.validateAndNormalizeProxyRoute(ProxyRouteInput{
+		Mode:        in.ProxyMode,
+		ProxyPoolID: in.ProxyPoolID,
+		ProxyURL:    in.ProxyURL,
+	}, prev)
+	if err != nil {
+		return err
+	}
+	in.ProxyMode = norm.Mode
+	in.ProxyPoolID = norm.ProxyPoolID
+	in.ProxyURL = norm.ProxyURL
+	return nil
+}
+
+func (s *Server) applyScheduleProxyToTasks(item *db.TaskSchedule) {
+	if item == nil || len(item.TaskIDs) == 0 {
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(item.ProxyMode))
+	if mode == "" || mode == "inherit" {
+		return
+	}
+	req := ProxyRouteInput{
+		Mode:        mode,
+		ProxyPoolID: item.ProxyPoolID,
+		ProxyURL:    item.ProxyURL,
+		Note:        fmt.Sprintf("schedule #%d", item.ID),
+	}
+	for _, taskID := range item.TaskIDs {
+		if taskID <= 0 {
+			continue
+		}
+		_, _ = s.setContainerProxyRoute("task", strconv.FormatInt(taskID, 10), req)
+	}
 }
 
 func parseScheduleID(r *http.Request) (int64, error) {
@@ -43,9 +105,23 @@ func parseScheduleID(r *http.Request) (int64, error) {
 }
 
 func (s *Server) scheduleDTO(item *db.TaskSchedule) map[string]any {
-	raw, _ := json.Marshal(item)
+	safe := *item
+	if safe.ProxyURL != "" {
+		safe.ProxyURL = maskSecrets(safe.ProxyURL)
+	}
+	raw, _ := json.Marshal(&safe)
 	var dto map[string]any
 	_ = json.Unmarshal(raw, &dto)
+	var routePtr *ContainerProxyRoute
+	if item.ProxyMode != "" && item.ProxyMode != "inherit" {
+		routePtr = &ContainerProxyRoute{
+			Mode:        item.ProxyMode,
+			ProxyPoolID: item.ProxyPoolID,
+			ProxyURL:    item.ProxyURL,
+		}
+	}
+	eff, _ := s.effectiveProxyDisplay(routePtr)
+	dto["effective_proxy"] = eff
 	window := evaluateScheduleWindow(item, time.Now())
 	if stats, err := s.m.pg.ScheduleRunStats(item.ID); err == nil {
 		dto["run_count"] = stats.RunCount
@@ -113,15 +189,21 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	item, err := s.m.pg.CreateTaskSchedule(s.scheduleInput(req, nil))
+	input := s.scheduleInput(req, nil)
+	if err := s.validateScheduleProxy(&input, nil); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	item, err := s.m.pg.CreateTaskSchedule(input)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.applyScheduleProxyToTasks(item)
 	if req.StartImmediately && item.Enabled {
 		s.runScheduleTasks(item)
 	}
-	writeJSON(w, 201, item)
+	writeJSON(w, 201, s.scheduleDTO(item))
 }
 
 func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
@@ -140,12 +222,18 @@ func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	item, err := s.m.pg.UpdateTaskSchedule(id, s.scheduleInput(req, old))
+	input := s.scheduleInput(req, old)
+	if err := s.validateScheduleProxy(&input, old); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	item, err := s.m.pg.UpdateTaskSchedule(id, input)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, item)
+	s.applyScheduleProxyToTasks(item)
+	writeJSON(w, 200, s.scheduleDTO(item))
 }
 
 func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +305,7 @@ func (s *Server) runScheduleTasksNow(item *db.TaskSchedule) (int, []string) {
 }
 
 func (s *Server) startScheduleTasks(item *db.TaskSchedule, forceManualPause bool) (int, []string) {
+	s.applyScheduleProxyToTasks(item)
 	started := 0
 	errors := []string{}
 	for _, taskID := range item.TaskIDs {

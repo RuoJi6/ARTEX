@@ -259,6 +259,34 @@ func (m *Manager) proxyPoolEntries() []proxyPoolEntry {
 	return append([]proxyPoolEntry(nil), m.proxyPool.entries...)
 }
 
+// ActivePoolRawURL returns the active (or first available enabled) proxy pool entry ID and raw URL.
+func (m *Manager) ActivePoolRawURL() (string, string) {
+	if m == nil || m.proxyPool == nil {
+		return "", ""
+	}
+	m.proxyPool.mu.Lock()
+	defer m.proxyPool.mu.Unlock()
+	if len(m.proxyPool.entries) == 0 {
+		return "", ""
+	}
+	for _, e := range m.proxyPool.entries {
+		if e.ID == m.proxyPool.active && e.Enabled && strings.TrimSpace(e.RawURL) != "" {
+			return e.ID, strings.TrimSpace(e.RawURL)
+		}
+	}
+	for _, e := range m.proxyPool.entries {
+		if e.Enabled && e.Health != "unhealthy-cooling" && strings.TrimSpace(e.RawURL) != "" {
+			return e.ID, strings.TrimSpace(e.RawURL)
+		}
+	}
+	for _, e := range m.proxyPool.entries {
+		if e.Enabled && strings.TrimSpace(e.RawURL) != "" {
+			return e.ID, strings.TrimSpace(e.RawURL)
+		}
+	}
+	return "", ""
+}
+
 func (m *Manager) setProxyPoolEntries(entries []proxyPoolEntry, active string) error {
 	if m.proxyPool == nil {
 		m.proxyPool = &proxyPoolState{}

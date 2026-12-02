@@ -72,6 +72,14 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   share_global_assets?: boolean; // opt-in global asset visibility; default false
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
+  proxy_route?: TaskProxyRoute;
+}
+
+export interface TaskProxyRoute {
+  mode: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  effective_proxy?: string;
 }
 
 export interface TaskCategory {
@@ -771,6 +779,10 @@ export interface TaskSchedule {
   start_time: string;
   end_time?: string;
   start_immediately: boolean;
+  proxy_mode?: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  effective_proxy?: string;
   status: "waiting" | "running" | "outside" | "completed" | "error" | "paused";
   last_window_key?: string;
   last_transition_at?: string;
@@ -2182,7 +2194,7 @@ export interface TrafficDNSResp {
 export interface ContainerProxyRoute {
   scope: "task" | "session" | string;
   owner_id: string;
-  mode: "inherit" | "direct" | "proxy" | string;
+  mode: "inherit" | "direct" | "pool" | "proxy" | string;
   proxy_pool_id?: string;
   proxy_url?: string;
   note?: string;

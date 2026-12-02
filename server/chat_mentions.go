@@ -17,11 +17,11 @@ const maxChatMentions = 10
 
 // The visible token survives drafts, uploads, retries and conversation history.
 // Labels are only for display: the server trusts only the type and numeric ID.
-var chatMentionPattern = regexp.MustCompile(`@\[(finding|asset|company|endpoint|ip|app|root_domain|subdomain|service|漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: [^\]\r\n]*)?\]`)
+var chatMentionPattern = regexp.MustCompile(`@\[(task|finding|asset|company|endpoint|ip|app|root_domain|subdomain|service|任务|漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: [^\]\r\n]*)?\]`)
 var chatMentionKinds = map[string]string{
-	"漏洞": "finding", "资产": "asset", "企业": "company", "接口": "endpoint",
+	"任务": "task", "漏洞": "finding", "资产": "asset", "企业": "company", "接口": "endpoint",
 	"IP": "ip", "应用": "app", "域名": "root_domain", "子域名": "subdomain", "服务": "service",
-	"finding": "finding", "asset": "asset", "company": "company", "endpoint": "endpoint",
+	"task": "task", "finding": "finding", "asset": "asset", "company": "company", "endpoint": "endpoint",
 	"ip": "ip", "app": "app", "root_domain": "root_domain", "subdomain": "subdomain", "service": "service",
 }
 
@@ -140,6 +140,30 @@ func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
 
 func loadChatMention(pg *db.DB, ref chatMentionRef) (any, error) {
 	switch ref.Kind {
+	case "task":
+		t, err := pg.GetTask(ref.ID)
+		if err != nil || t == nil {
+			return nil, err
+		}
+		route := map[string]any{"mode": "inherit"}
+		if raw, ok, _ := pg.GetSetting(settingContainerProxyRoutes); ok && strings.TrimSpace(raw) != "" {
+			var list []ContainerProxyRoute
+			if json.Unmarshal([]byte(raw), &list) == nil {
+				targetOwner := strconv.FormatInt(t.ID, 10)
+				for _, r := range list {
+					if r.Scope == "task" && r.OwnerID == targetOwner {
+						route = map[string]any{
+							"mode":          r.Mode,
+							"proxy_pool_id": r.ProxyPoolID,
+							"proxy_url":     maskSecrets(r.ProxyURL),
+							"note":          r.Note,
+						}
+						break
+					}
+				}
+			}
+		}
+		return map[string]any{"task": t, "proxy_route": route}, nil
 	case "finding":
 		f, err := pg.GetFinding(ref.ID)
 		if err != nil || f == nil {

@@ -202,4 +202,13 @@ export const scheduleMessages = {
     "演示模式不会执行计划任务，请在实际部署中运行",
     "Demo mode does not execute schedules. Run this schedule in a deployed instance.",
   ],
+  "schedule.proxy": ["出口代理 / 代理池", "Egress Proxy / Proxy Pool"],
+  "schedule.proxyInherit": [
+    "保持任务自身 / 全局代理设置（不覆盖）",
+    "Keep task / global proxy (do not override)",
+  ],
+  "schedule.proxyHelp": [
+    "设为直连、代理池或指定代理后，保存与计划触发时会自动应用到所有关联任务的容器。",
+    "When set to direct, proxy pool, or specific proxy, bound tasks automatically apply this route on save and when the schedule runs.",
+  ],
 } as const;
