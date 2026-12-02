@@ -79,9 +79,18 @@ func (s *Server) mcpTools() []mcpTool {
 		},
 		{
 			Name: "list_task_findings", Scope: db.APIScopeRead,
-			Description: "列出指定任务的确认漏洞：id、漏洞类型、等级、摘要、状态。不含原始请求/响应流量。" + mcpUntrustedNote,
-			Schema:      objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
-			Run:         s.mcpListTaskFindings,
+			Description: "列出指定任务的确认漏洞：id、漏洞类型、等级、摘要、状态。不含原始请求/响应流量。" +
+				"每条带 finding_id(独立漏洞记录 ID，看单个漏洞详情用 get_finding)和 finding_node_id(探索节点 ID)。" + mcpUntrustedNote,
+			Schema: objSchema(map[string]any{"task_id": strParam("任务 id")}, "task_id"),
+			Run:    s.mcpListTaskFindings,
+		},
+		{
+			Name: "get_finding", Scope: db.APIScopeRead,
+			Description: "查看单个漏洞(finding)的详细信息：名称、漏洞类型、等级、状态、摘要、证据/PoC 文本、详细报告(Markdown)、关联资产、" +
+				"绑定的原始请求/响应流量条数、所属任务、人工备注与时间。用户问某个漏洞(如 #12)的详情时用它，" +
+				"finding_id 就是 # 后面的那个数字(即 list_task_findings 返回的 finding_id)。" + mcpUntrustedNote,
+			Schema: objSchema(map[string]any{"finding_id": intParam("漏洞 id(list_task_findings 返回的 finding_id)")}, "finding_id"),
+			Run:    s.mcpGetFinding,
 		},
 		{
 			Name: "list_companies", Scope: db.APIScopeRead,
@@ -366,6 +375,89 @@ func (s *Server) mcpListTaskFindings(ctx context.Context, token *db.APIToken, in
 		}
 	}
 	return jsonResult(visible)
+}
+
+// mcpFindingVisible applies the same rule as mcpListTaskFindings: a
+// company-restricted token sees only findings whose task it may see, and a
+// finding whose task row is gone (task_id NULL) is hidden from it.
+func (s *Server) mcpFindingVisible(token *db.APIToken, f *db.DBFinding) bool {
+	if len(token.CompanyIDs) == 0 {
+		return true
+	}
+	if f.TaskID == nil {
+		return false
+	}
+	_, ok := s.mcpLookupTask(token, strconv.FormatInt(*f.TaskID, 10))
+	return ok
+}
+
+// mcpGetFinding returns one finding's full detail (report included). Hidden and
+// missing findings are reported identically so ids cannot be probed.
+func (s *Server) mcpGetFinding(_ context.Context, token *db.APIToken, in json.RawMessage) (actool.Result, error) {
+	var head struct {
+		FindingID json.RawMessage `json:"finding_id"`
+	}
+	_ = json.Unmarshal(in, &head)
+	raw := mcpIDString(head.FindingID)
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if raw == "" || err != nil || id <= 0 {
+		return actool.Errorf("finding_id 为必填，且为正整数(list_task_findings 返回的 finding_id)"), nil
+	}
+	f, err := s.m.pg.GetFinding(id)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if f == nil || !s.mcpFindingVisible(token, f) {
+		return actool.Errorf("finding 不存在: " + raw), nil
+	}
+	return jsonResult(mcpFindingRow(f, s.resolveAssetIDs(f.AssetIDs)))
+}
+
+// mcpFindingRow renders a finding for MCP: ids stay numeric, and everything the
+// detail page shows (evidence text, report, remark, bound traffic count) is
+// included — but never the raw request/response bodies themselves.
+func mcpFindingRow(f *db.DBFinding, assets map[int64]*db.Asset) map[string]any {
+	status := f.Status
+	if status == "" {
+		status = db.FindingPending
+	}
+	row := map[string]any{
+		"id":                      f.ID,
+		"vulnclass":               f.VulnClass,
+		"name":                    f.Name,
+		"severity":                f.Severity,
+		"status":                  status,
+		"summary":                 f.Summary,
+		"evidence":                f.Evidence,
+		"report":                  f.Report,
+		"report_stale":            f.Report != "" && f.EvidenceVersion != f.ReportEvidenceVersion,
+		"remark":                  f.Remark,
+		"worker":                  f.Worker,
+		"asset_ids":               append([]int64{}, f.AssetIDs...),
+		"traffic_count":           f.TrafficCount,
+		"evidence_version":        f.EvidenceVersion,
+		"report_evidence_version": f.ReportEvidenceVersion,
+		"created_at":              rfc3339(f.CreatedAt),
+	}
+	if f.TaskID != nil {
+		row["task_id"] = *f.TaskID
+	}
+	if f.NodeID != nil {
+		row["node_id"] = *f.NodeID
+	}
+	if f.TaskDescription != "" {
+		row["task_description"] = f.TaskDescription
+	}
+	out := make([]map[string]any, 0, len(f.AssetIDs))
+	for _, aid := range f.AssetIDs {
+		if a := assets[aid]; a != nil {
+			out = append(out, map[string]any{"id": a.ID, "type": a.Type, "label": assetLabel(a)})
+		}
+	}
+	if len(out) > 0 {
+		row["assets"] = out
+	}
+	return row
 }
 
 func (s *Server) mcpListCompanies(_ context.Context, token *db.APIToken, _ json.RawMessage) (actool.Result, error) {

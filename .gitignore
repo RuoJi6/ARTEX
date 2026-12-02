@@ -60,3 +60,10 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+# 本地临时工具链/缓存等（不提交）
+.tmp-*
+.*/
+!.github
+build-linux-amd64.sh
+# 前端构建时间戳（本地产物，不提交）
+/server/webui/.frontend-stamp

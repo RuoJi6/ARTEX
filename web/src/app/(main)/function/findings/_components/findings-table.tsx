@@ -41,6 +41,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
+import { findingDisplayName } from "@/lib/finding-label";
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
@@ -95,6 +96,8 @@ export function findingRowKey(finding: Finding): string {
 export function isSameFinding(left: Finding, right: Finding): boolean {
   return findingRowKey(left) === findingRowKey(right);
 }
+
+// 名称统一由 lib/finding-label 拼成「#编号 名称」。
 
 export function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -281,12 +284,10 @@ export function FindingsTable({
                         className="truncate font-medium hover:text-primary hover:underline"
                         title={ui("screen.232a97b3cf149e")}
                       >
-                        {f.name || f.vulnclass || ui("screen.54b89f90127458")}
+                        {findingDisplayName(f, ui("screen.54b89f90127458"))}
                       </Link>
                     ) : (
-                      <span className="truncate font-medium">
-                        {f.name || f.vulnclass || ui("screen.54b89f90127458")}
-                      </span>
+                      <span className="truncate font-medium">{findingDisplayName(f, ui("screen.54b89f90127458"))}</span>
                     )}
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     {f.remark ? (
@@ -386,7 +387,7 @@ export function FindingsTable({
                             <AlertDialogDescription className="break-words">
                               {ui("punctuation.b269e4a091")}
                               <span className="break-all">
-                                {f.name || f.vulnclass || f.summary || `#${f.finding_id}`}
+                                {findingDisplayName(f, ui("screen.54b89f90127458"), true)}
                               </span>
                               {ui("screen.10177194107fe4")}
                             </AlertDialogDescription>

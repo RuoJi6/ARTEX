@@ -417,6 +417,7 @@ curl -s https://artex.example.com/mcp \
 | `read` | `get_task` | 单个任务的状态、运行时长、目标完成数、漏洞数；用它轮询进度 |
 | `read` | `get_task_graph` | 任务的探索图总览 |
 | `read` | `list_task_findings` | 任务的确认漏洞（不含原始请求/响应流量） |
+| `read` | `get_finding` | 单个漏洞的详细信息（摘要、证据文本、详细报告、关联资产、绑定流量条数；不含原始请求/响应流量） |
 | `read` | `list_companies` / `list_task_categories` / `list_llm_profiles` | 建任务时可选的企业、分类、模型配置（不含 API Key） |
 | `task:create` | `spawn_task` | 新建并启动任务，可带 `company_ids`、`category_id` |
 | `task:control` | `pause_task` / `resume_task` / `add_task_hint` | 暂停、恢复、补充提示 |

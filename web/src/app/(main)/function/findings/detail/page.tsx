@@ -36,6 +36,7 @@ import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayId, findingDisplayName } from "@/lib/finding-label";
 import { statusMeta } from "@/lib/status";
 import { type Finding, type FindingStatus, MAX_FINDING_REMARK_RUNES, type Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -95,6 +96,8 @@ function FindingDetailInner() {
   const [remarkDraft, setRemarkDraft] = React.useState("");
   const [remarkSaving, setRemarkSaving] = React.useState(false);
   const title = finding?.name || finding?.vulnclass || ui("screen.54b89f90127458");
+  // 标题统一带漏洞编号:「#编号 名称」。
+  const displayTitle = finding ? findingDisplayName(finding, ui("screen.54b89f90127458")) : "";
 
   const load = React.useCallback(() => {
     if (!id) {
@@ -246,11 +249,11 @@ function FindingDetailInner() {
                 </Link>
               </Button>
             ) : null}
-            <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
-              {title}
+            <h1 className="max-w-md truncate text-sm font-semibold" title={displayTitle}>
+              {displayTitle}
             </h1>
             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-              #{finding.id}
+              #{findingDisplayId(finding)}
             </code>
             <Separator orientation="vertical" className="mx-1 h-4" />
             <StatusBadge domain="severity" value={finding.severity} dot />

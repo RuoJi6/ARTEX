@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import type {
   Finding,
   FindingCase,
@@ -96,7 +97,7 @@ export function FindingCaseMemberRow({
           className="truncate font-medium hover:underline"
           href={`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`}
         >
-          #{id} {[f.name, f.vulnclass].find((v) => v?.trim()) ?? ui("screen.54b89f90127458")}
+          {findingDisplayName(f, ui("screen.54b89f90127458"))}
         </Link>
         <span className="truncate text-muted-foreground text-xs">{f.summary}</span>
       </div>

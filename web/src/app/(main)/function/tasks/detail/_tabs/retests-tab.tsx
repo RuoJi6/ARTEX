@@ -18,13 +18,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import { SEVERITY_FILTER_OPTIONS } from "@/lib/status";
 import type { Finding, FindingsPage, Severity } from "@/lib/types";
 
 const PAGE_SIZE = 20;
 
 function findingLabel(finding: Finding, ui: UITranslate) {
-  return finding.name?.trim() || finding.vulnclass.trim() || ui("screen.54b89f90127458");
+  return findingDisplayName(finding, ui("screen.54b89f90127458"));
 }
 
 export function RetestsTab({ taskId }: { taskId: string }) {

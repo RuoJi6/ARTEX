@@ -27,6 +27,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import type {
   Activity,
   Agent,
@@ -1042,7 +1043,9 @@ export default function DashboardPage() {
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-semibold">{f.vulnclass}</span>
+                      <span className="max-w-full truncate text-[11px] font-semibold" title={findingDisplayName(f)}>
+                        {findingDisplayName(f)}
+                      </span>
                       {f.task_description && (
                         <span className="truncate text-[10px] text-muted-foreground">{f.task_description}</span>
                       )}
