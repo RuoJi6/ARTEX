@@ -93,7 +93,7 @@ export function BackupCard() {
   const last = status?.last_restore;
 
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <DatabaseBackupIcon className="size-4" />
