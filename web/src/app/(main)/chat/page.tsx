@@ -756,7 +756,9 @@ function ChatView({
     if (files.length === 0) return;
     setUploading(true);
     try {
-      const r = await api.chatUpload("session", `conv-${conv.id}`, files);
+      const uploadScope = conv.sandbox_scope === "task" ? "task" : "session";
+      const uploadOwner = conv.sandbox_owner_id ?? `conv-${conv.id}`;
+      const r = await api.chatUpload(uploadScope, uploadOwner, files);
       setAttachments((prev) => [...prev, ...r.attachments]);
     } catch (e) {
       toast.error(translate("overview.uploadFailedPrefix") + localizedError(e, translate));
@@ -825,7 +827,12 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
-        <SessionSandboxControl conversationId={conv.id} running={running} />
+        <SessionSandboxControl
+          conversationId={conv.id}
+          sandboxScope={conv.sandbox_scope}
+          sandboxOwnerId={conv.sandbox_owner_id}
+          running={running}
+        />
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={translate("overview.roundsHint")} className="tabular-nums">

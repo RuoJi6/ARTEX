@@ -821,6 +821,9 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  // Sandbox the conversation's commands actually use. task → that task's container.
+  sandbox_scope?: string;
+  sandbox_owner_id?: string;
   created_at: string;
   updated_at: string;
 }

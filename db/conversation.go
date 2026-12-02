@@ -50,14 +50,16 @@ GROUP BY c.id`)
 // Conversation is one ChatGPT-style chat thread bound to an agent key. It lives
 // independent of the pentest exploration graph — see schema.sql §I.
 type Conversation struct {
-	ID           int64      `json:"id"`
-	AgentKey     string     `json:"agent_key"`
-	Title        string     `json:"title"`
-	LLMProfileID *int64     `json:"llm_profile_id,omitempty"`
-	Pinned       bool       `json:"pinned"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ID             int64      `json:"id"`
+	AgentKey       string     `json:"agent_key"`
+	Title          string     `json:"title"`
+	LLMProfileID   *int64     `json:"llm_profile_id,omitempty"`
+	Pinned         bool       `json:"pinned"`
+	PinnedAt       *time.Time `json:"pinned_at,omitempty"`
+	SandboxScope   string     `json:"sandbox_scope"`
+	SandboxOwnerID string     `json:"sandbox_owner_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
@@ -66,12 +68,12 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, sandbox_scope, sandbox_owner_id`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.SandboxScope, &c.SandboxOwnerID)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -204,6 +206,46 @@ func (d *DB) RenameConversationIfTitle(id int64, title, initial string) error {
 	_, err := d.Exec(`UPDATE conversations SET title=$2
 WHERE id=$1 AND title IN ('', '新对话', $3)`, id, title, initial)
 	return err
+}
+
+// SetConversationSandbox records which sandbox container this conversation's
+// commands actually run in. scope is "task" or "session".
+func (d *DB) SetConversationSandbox(id int64, scope, ownerID string) error {
+	_, err := d.Exec(`UPDATE conversations SET sandbox_scope=$2, sandbox_owner_id=$3 WHERE id=$1`, id, scope, ownerID)
+	return err
+}
+
+// ReportTaskSandboxFallbacks maps a conversation to the single task that owns
+// every finding whose report was written in that conversation. Conversations
+// with no such finding, a null task, or more than one task are omitted.
+func (d *DB) ReportTaskSandboxFallbacks(convIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(convIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`
+SELECT report_conversation_id,
+       COUNT(DISTINCT task_id) FILTER (WHERE task_id IS NOT NULL),
+       COUNT(*) FILTER (WHERE task_id IS NULL),
+       MIN(task_id) FILTER (WHERE task_id IS NOT NULL)
+FROM findings
+WHERE report_conversation_id = ANY($1::bigint[])
+GROUP BY report_conversation_id`, convIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var convID, distinctTasks, nullTasks int64
+		var taskID sql.NullInt64
+		if err := rows.Scan(&convID, &distinctTasks, &nullTasks, &taskID); err != nil {
+			return nil, err
+		}
+		if distinctTasks == 1 && nullTasks == 0 && taskID.Valid && taskID.Int64 > 0 {
+			out[convID] = taskID.Int64
+		}
+	}
+	return out, rows.Err()
 }
 
 // TouchConversation bumps updated_at so the thread floats to the top of the list.
