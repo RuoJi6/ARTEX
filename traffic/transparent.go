@@ -581,17 +581,21 @@ func (g *TransparentGateway) relayConnectedL4TCP(
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(io.MultiWriter(dstConn, txCap), clientConn)
+		n, err := io.Copy(io.MultiWriter(dstConn, txCap), clientConn)
 		bytesTX = n
-		if cw, ok := dstConn.(interface{ CloseWrite() error }); ok {
+		if err != nil {
+			_ = dstConn.Close()
+		} else if cw, ok := dstConn.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(io.MultiWriter(clientConn, rxCap), dstConn)
+		n, err := io.Copy(io.MultiWriter(clientConn, rxCap), dstConn)
 		bytesRX = n
-		if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
+		if err != nil {
+			_ = clientConn.Close()
+		} else if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
 	}()

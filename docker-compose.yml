@@ -131,6 +131,10 @@ services:
       ARTEX_GATEWAY_UDP_PORT: ${ARTEX_GATEWAY_UDP_PORT:-15002}
       ARTEX_GATEWAY_DNS_PORT: ${ARTEX_GATEWAY_DNS_PORT:-15053}
       ARTEX_GATEWAY_APPLY_IPTABLES: ${ARTEX_GATEWAY_APPLY_IPTABLES:-true}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     mem_limit: 256m
     pids_limit: 128
     restart: unless-stopped

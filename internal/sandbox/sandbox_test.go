@@ -3,8 +3,12 @@ package sandbox
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -222,5 +226,29 @@ func TestEnsureWritableDirMigratesNestedFilesWithoutFollowingSymlinks(t *testing
 	}
 	if outInfo.Mode().Perm() != 0o400 {
 		t.Fatalf("symlink target outside workspace must stay 0400, got %o", outInfo.Mode().Perm())
+	}
+}
+
+func TestWrapPGIDCommandDoesNotDetachAndPropagatesExitCode(t *testing.T) {
+	pgidFile := filepath.Join(t.TempDir(), "test.pgid")
+	cmd := wrapPGIDCommand(pgidFile, []string{"sh", "-c", "echo hi; exit 42"})
+	if len(cmd) == 0 || cmd[0] == "setsid" {
+		t.Fatalf("wrapPGIDCommand must not wrap with detaching setsid, got %v", cmd)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	c := exec.Command(cmd[0], cmd[1:]...)
+	out, err := c.CombinedOutput()
+	if strings.TrimSpace(string(out)) != "hi" {
+		t.Fatalf("expected output 'hi', got %q (err=%v)", string(out), err)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 42 {
+		t.Fatalf("expected exit code 42, got err=%v", err)
+	}
+	pidBytes, rerr := os.ReadFile(pgidFile)
+	if rerr != nil || strings.TrimSpace(string(pidBytes)) == "" {
+		t.Fatalf("expected pgid file to contain PID, got %q err=%v", string(pidBytes), rerr)
 	}
 }
