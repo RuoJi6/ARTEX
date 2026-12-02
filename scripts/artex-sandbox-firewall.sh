@@ -8,10 +8,55 @@
 #   - packets toward the cloud metadata address
 #
 # Run on the Docker host after the networks exist. Safe to repeat.
+# Pass --cleanup to remove ARTEX sandbox firewall and residual gateway rules
+# (used when switching back / rolling back from sandbox edition to standalone).
 set -eu
 
 sandbox_net="${ARTEX_SANDBOX_NETWORK:-artex-sandbox}"
+tun_dev="${ARTEX_GATEWAY_TUN:-artex-tun0}"
+tun_table="${ARTEX_GATEWAY_ROUTE_TABLE:-218}"
+tun_prio="${ARTEX_GATEWAY_RULE_PRIO:-218}"
+sandbox_subnet="${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}"
 
+if [ "${1:-}" = "--cleanup" ]; then
+  # Best-effort removal of residual gateway chains, policy routing, and DOCKER-USER rules.
+  sandbox_br=""
+  if docker network inspect "$sandbox_net" >/dev/null 2>&1; then
+    id=$(docker network inspect "$sandbox_net" --format '{{.Id}}')
+    sandbox_br=$(printf 'br-%.12s\n' "$id")
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    if [ -n "$sandbox_br" ]; then
+      ip rule del iif "$sandbox_br" lookup "$tun_table" priority "$tun_prio" 2>/dev/null || true
+    fi
+    ip rule del lookup "$tun_table" priority "$tun_prio" 2>/dev/null || true
+    ip route flush table "$tun_table" 2>/dev/null || true
+    ip link del "$tun_dev" 2>/dev/null || true
+  fi
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -t raw -D PREROUTING -i "$tun_dev" -d "$sandbox_subnet" -j ACCEPT 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -o "$tun_dev" -j ACCEPT 2>/dev/null || true
+    if [ -n "$sandbox_br" ]; then
+      iptables -t filter -D DOCKER-USER -i "$tun_dev" -o "$sandbox_br" -j ACCEPT 2>/dev/null || true
+      iptables -t filter -D DOCKER-USER -i "$sandbox_br" -o "$tun_dev" -j ACCEPT 2>/dev/null || true
+      iptables -t filter -D DOCKER-USER -i "$sandbox_br" ! -o "$sandbox_br" -j REJECT 2>/dev/null || true
+      iptables -t filter -D DOCKER-USER -i "$sandbox_br" -d 169.254.169.254/32 -j REJECT 2>/dev/null || true
+      iptables -t filter -D INPUT -i "$sandbox_br" -p tcp --dport 8787 -j REJECT 2>/dev/null || true
+      iptables -t filter -D DOCKER-USER -i "$sandbox_br" -j ARTEX_GW_FWD 2>/dev/null || true
+      iptables -t filter -D INPUT -i "$sandbox_br" -j ARTEX_GW_INPUT 2>/dev/null || true
+      iptables -t nat -D PREROUTING -i "$sandbox_br" -j ARTEX_GW_NAT 2>/dev/null || true
+      iptables -t mangle -D PREROUTING -i "$sandbox_br" -j ARTEX_GW_MANGLE 2>/dev/null || true
+    fi
+    for pair in "filter:ARTEX_GW_FWD" "filter:ARTEX_GW_INPUT" "nat:ARTEX_GW_NAT" "mangle:ARTEX_GW_MANGLE"; do
+      tbl="${pair%%:*}"
+      ch="${pair##*:}"
+      iptables -t "$tbl" -F "$ch" 2>/dev/null || true
+      iptables -t "$tbl" -X "$ch" 2>/dev/null || true
+    done
+  fi
+  echo "sandbox firewall & gateway rules cleaned up"
+  exit 0
+fi
 bridge_for() {
   id=$(docker network inspect "$1" --format '{{.Id}}')
   printf 'br-%.12s\n' "$id"

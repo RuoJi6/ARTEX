@@ -237,20 +237,20 @@ func main() {
 	}
 
 	if applyRules {
+		iptCfg = iptablesConfig{
+			Subnet:    subnet,
+			GatewayIP: gatewayIP,
+			TCPPort:   tcpPort,
+			UDPPort:   udpPort,
+			DNSPort:   dnsPort,
+			ProxyPort: proxyPort,
+			AdminPort: adminPort,
+		}
 		br, err := discoverSandboxBridge(subnet, gatewayIP, 30*time.Second)
 		if err != nil {
 			log.Printf("[gateway] warn: %v (listeners running; check ARTEX_SANDBOX_SUBNET)", err)
 		} else {
-			iptCfg = iptablesConfig{
-				Subnet:     subnet,
-				GatewayIP:  gatewayIP,
-				TCPPort:    tcpPort,
-				UDPPort:    udpPort,
-				DNSPort:    dnsPort,
-				ProxyPort:  proxyPort,
-				AdminPort:  adminPort,
-				BridgeName: br,
-			}
+			iptCfg.BridgeName = br
 			if tunModeActive {
 				if err := applyTunRouting(iptCfg); err != nil {
 					log.Printf("[gateway] warn: apply TUN routing failed: %v", err)
@@ -276,8 +276,10 @@ func main() {
 
 	policyTicker := time.NewTicker(2 * time.Second)
 	flushTicker := time.NewTicker(500 * time.Millisecond)
+	routeTicker := time.NewTicker(15 * time.Second)
 	defer policyTicker.Stop()
 	defer flushTicker.Stop()
+	defer routeTicker.Stop()
 
 	for {
 		select {
@@ -302,6 +304,12 @@ func main() {
 			syncPolicy()
 		case <-flushTicker.C:
 			flushEvents()
+		case <-routeTicker.C:
+			if applyRules && tunModeActive {
+				if reconcileTunRouting(&iptCfg) {
+					iptablesApplied = true
+				}
+			}
 		}
 	}
 }

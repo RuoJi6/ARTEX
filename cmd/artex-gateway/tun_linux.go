@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -192,6 +193,93 @@ func applyTunRouting(cfg iptablesConfig) error {
 	log.Printf("[gateway] TUN + gVisor netstack routing active bridge=%s tun=%s subnet=%s dns=:%d",
 		br, tunDeviceName, subnet, cfg.DNSPort)
 	return nil
+}
+
+// rawPreroutingTopAcceptsTun reports whether the first rule in raw PREROUTING
+// (immediately after the chain policy) accepts inbound artex-tun0 packets for subnet.
+func rawPreroutingTopAcceptsTun(rawRules, tunDev, subnet string) bool {
+	for _, line := range strings.Split(rawRules, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "-P ") || strings.HasPrefix(line, "#") {
+			continue
+		}
+		return strings.HasPrefix(line, "-A PREROUTING ") &&
+			strings.Contains(line, "-i "+tunDev+" ") &&
+			strings.Contains(line, "-d "+subnet+" ") &&
+			strings.HasSuffix(line, "-j ACCEPT")
+	}
+	return false
+}
+
+// reconcileTunRouting verifies policy routing and critical anti-drop iptables
+// rules stay intact while the gateway is running (guarding against systemd-networkd
+// / netplan rule flushes or Docker inserting raw PREROUTING DROP rules above us).
+// Returns true when routing is active for cfg.BridgeName.
+func reconcileTunRouting(cfg *iptablesConfig) bool {
+	if cfg == nil {
+		return false
+	}
+	subnet := strings.TrimSpace(cfg.Subnet)
+	if subnet == "" {
+		subnet = "172.30.0.0/16"
+	}
+	gwIP := strings.TrimSpace(cfg.GatewayIP)
+	if gwIP == "" {
+		gwIP = "172.30.0.1"
+	}
+	if curBr, err := discoverSandboxBridge(subnet, gwIP, 2*time.Second); err == nil && curBr != "" && curBr != cfg.BridgeName {
+		log.Printf("[gateway] sandbox bridge changed %q -> %q; reapplying TUN routing", cfg.BridgeName, curBr)
+		if cfg.BridgeName != "" {
+			cleanupTunRouting(*cfg)
+		}
+		cfg.BridgeName = curBr
+		if err := applyTunRouting(*cfg); err != nil {
+			log.Printf("[gateway] warn: reapply TUN routing failed: %v", err)
+			return false
+		}
+		return true
+	}
+	br := cfg.BridgeName
+	if br == "" {
+		return false
+	}
+
+	// 1. Ensure policy rule priority 218 and route table 218 still exist.
+	ruleOut, _ := exec.Command("ip", "rule", "show", "priority", tunRulePrio).Output()
+	if !strings.Contains(string(ruleOut), "iif "+br) || !strings.Contains(string(ruleOut), "lookup "+tunRouteTable) {
+		_ = runCmd("ip", "link", "set", "dev", tunDeviceName, "mtu", "1500", "up")
+		_ = runCmd("ip", "addr", "replace", tunLinkIP, "dev", tunDeviceName)
+		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+tunDeviceName+"/rp_filter", []byte("0\n"), 0o644)
+		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+br+"/rp_filter", []byte("0\n"), 0o644)
+		_ = runCmd("ip", "route", "replace", subnet, "dev", br, "table", tunRouteTable)
+		_ = runCmd("ip", "route", "replace", "default", "dev", tunDeviceName, "table", tunRouteTable)
+		runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio)
+		if err := runCmd("ip", "rule", "add", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio); err != nil {
+			log.Printf("[gateway] warn: restore ip rule %s failed: %v", tunRulePrio, err)
+		} else {
+			log.Printf("[gateway] restored missing policy routing rule priority=%s bridge=%s", tunRulePrio, br)
+		}
+	}
+
+	// 2. Ensure raw PREROUTING top rule still accepts artex-tun0 -> subnet replies.
+	rawOut, err := exec.Command("iptables", "-t", "raw", "-S", "PREROUTING").Output()
+	if err == nil && !rawPreroutingTopAcceptsTun(string(rawOut), tunDeviceName, subnet) {
+		runCmdIgnoreErr("iptables", "-t", "raw", "-D", "PREROUTING", "-i", tunDeviceName, "-d", subnet, "-j", "ACCEPT")
+		if err := runCmd("iptables", "-t", "raw", "-I", "PREROUTING", "1", "-i", tunDeviceName, "-d", subnet, "-j", "ACCEPT"); err != nil {
+			log.Printf("[gateway] warn: restore raw PREROUTING rule failed: %v", err)
+		} else {
+			log.Printf("[gateway] restored raw PREROUTING top ACCEPT for %s -> %s", tunDeviceName, subnet)
+		}
+	}
+
+	// 3. Ensure nat POSTROUTING exemption and DOCKER-USER reply accept exist.
+	if exec.Command("iptables", "-t", "nat", "-C", "POSTROUTING", "-o", tunDeviceName, "-j", "ACCEPT").Run() != nil {
+		_ = runCmd("iptables", "-t", "nat", "-I", "POSTROUTING", "1", "-o", tunDeviceName, "-j", "ACCEPT")
+	}
+	if exec.Command("iptables", "-t", "filter", "-C", "DOCKER-USER", "-i", tunDeviceName, "-o", br, "-j", "ACCEPT").Run() != nil {
+		_ = runCmd("iptables", "-t", "filter", "-I", "DOCKER-USER", "1", "-i", tunDeviceName, "-o", br, "-j", "ACCEPT")
+	}
+	return true
 }
 
 func cleanupTunRouting(cfg iptablesConfig) {

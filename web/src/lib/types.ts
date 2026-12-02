@@ -1781,6 +1781,8 @@ export interface UpdateCheck {
   current: string;
   /** 运行形态。docker 下换装只作用于容器可写层，重建容器会退回镜像版本。 */
   mode: "docker" | "binary";
+  /** 部署架构：sandbox（多容器沙箱隔离版）或 standalone（单容器/独立程序版）。 */
+  deploy_edition?: "sandbox" | "standalone";
   os: string;
   arch: string;
   repo: string;

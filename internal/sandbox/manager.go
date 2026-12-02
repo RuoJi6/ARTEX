@@ -1401,15 +1401,31 @@ func ensureWritableDir(dir, userSpec string) error {
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
-	// Best-effort chmod + chown so non-root uid inside sandbox can write even
-	// when artex runs as root in its own container.
-	_ = os.Chmod(dir, 0o777)
+	uid, gid := -1, -1
 	if os.Geteuid() == 0 && userSpec != "" {
-		uid, gid := parseUIDGID(userSpec)
-		if uid >= 0 {
-			_ = os.Chown(dir, uid, gid)
-		}
+		uid, gid = parseUIDGID(userSpec)
 	}
+	// Best-effort chmod + chown on dir AND pre-existing non-symlink entries so
+	// workspaces migrated from root-owned standalone deployments remain writable
+	// by the non-root sandbox user without ever following symlinks.
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o777)
+		} else if info, err := d.Info(); err == nil {
+			// Preserve execute bits while ensuring non-root sandbox user can write.
+			_ = os.Chmod(p, info.Mode().Perm()|0o666)
+		}
+		if uid >= 0 {
+			_ = os.Lchown(p, uid, gid)
+		}
+		return nil
+	})
 	return nil
 }
 

@@ -186,16 +186,25 @@ export function UpdateCard() {
     [waitForNewVersion, liveT],
   );
 
+  const isSandboxDocker = info?.mode === "docker" && info?.deploy_edition === "sandbox";
+  let editionBadgeLabel = t("settings.standalone");
+  if (info?.mode === "docker") {
+    editionBadgeLabel = isSandboxDocker ? t("settings.dockerSandboxEdition") : t("settings.dockerStandaloneEdition");
+  }
+
   const doUpdate = () => {
     if (!info) return;
     const from = info.current;
+    let dockerWarn = "";
+    if (info.mode === "docker") {
+      dockerWarn = isSandboxDocker
+        ? t("settings.sandboxUpdateWarning")
+        : t("settings.dockerUpdateWarningStart") + t("settings.dockerUpdateWarningEnd");
+    }
     const ok = window.confirm(
-      t("settings.confirmUpdateVersion", { version: info.latest }) +
-        t("settings.updateInterruptWarning") +
-        (info.mode === "docker" ? t("settings.dockerUpdateWarningStart") + t("settings.dockerUpdateWarningEnd") : ""),
+      t("settings.confirmUpdateVersion", { version: info.latest }) + t("settings.updateInterruptWarning") + dockerWarn,
     );
     if (!ok) return;
-
     setBusy(true);
     setProgress({ phase: "downloading", percent: 0, message: t("settings.preparing") });
     api
@@ -212,7 +221,10 @@ export function UpdateCard() {
 
   const doRollback = () => {
     if (!info) return;
-    if (!window.confirm(t("settings.confirmRollback"))) return;
+    const confirmMsg = isSandboxDocker
+      ? t("settings.confirmRollback") + t("settings.sandboxRollbackWarning")
+      : t("settings.confirmRollback");
+    if (!window.confirm(confirmMsg)) return;
     const from = info.current;
     setBusy(true);
     api
@@ -292,7 +304,7 @@ export function UpdateCard() {
               <Badge variant="outline" className="font-mono">
                 {info.os}/{info.arch}
               </Badge>
-              <Badge variant="outline">{info.mode === "docker" ? "Docker" : t("settings.standalone")}</Badge>
+              <Badge variant="outline">{editionBadgeLabel}</Badge>
             </>
           )}
           {info?.latest && (
@@ -365,12 +377,25 @@ export function UpdateCard() {
           </p>
         )}
 
-        {info?.mode === "docker" && info.has_update && (
-          <p className="text-xs text-muted-foreground">
-            {t("settings.dockerUpdateHelpStart")}
-            <span className="font-mono"> docker compose up -d </span>
-            {t("settings.dockerUpdateHelpMiddle")}
-            <span className="font-mono"> docker compose pull artex &amp;&amp; docker compose up -d artex</span>。
+        {info?.mode === "docker" && (info.has_update || info.has_backup) && (
+          <p className="text-muted-foreground text-xs">
+            {isSandboxDocker ? (
+              <>
+                {t("settings.sandboxUpdateHelpStart")}
+                <span className="font-mono"> ./update.sh </span>
+                {t("settings.sandboxUpdateHelpMiddle")}
+                <span className="font-mono"> ./update.sh --rollback</span>
+                {t("settings.sandboxUpdateHelpEnd")}
+              </>
+            ) : (
+              <>
+                {t("settings.dockerUpdateHelpStart")}
+                <span className="font-mono"> docker compose up -d </span>
+                {t("settings.dockerUpdateHelpMiddle")}
+                <span className="font-mono"> ./update.sh</span>
+                {t("settings.dockerUpdateHelpEnd")}
+              </>
+            )}
           </p>
         )}
 

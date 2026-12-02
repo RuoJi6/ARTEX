@@ -179,3 +179,48 @@ func TestConfigFromEnvAllowNetRaw(t *testing.T) {
 		t.Fatalf("AllowNetRaw should respect ARTEX_SANDBOX_ALLOW_NET_RAW=false")
 	}
 }
+
+func TestEnsureWritableDirMigratesNestedFilesWithoutFollowingSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	outside := filepath.Join(tmp, "outside-secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := filepath.Join(tmp, "tasks", "99")
+	nestedDir := filepath.Join(ws, "findings")
+	nestedFile := filepath.Join(nestedDir, "note.txt")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedFile, []byte("migrated"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nestedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(nestedDir, 0o755) })
+
+	if err := os.Symlink(outside, filepath.Join(ws, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureWritableDir(ws, "1000:1000"); err != nil {
+		t.Fatalf("ensureWritableDir: %v", err)
+	}
+
+	fi, err := os.Stat(nestedFile)
+	if err != nil {
+		t.Fatalf("stat nestedFile: %v", err)
+	}
+	if fi.Mode().Perm()&0o222 != 0o222 {
+		t.Fatalf("nested migrated file should be writable, got mode=%o", fi.Mode().Perm())
+	}
+	outInfo, err := os.Stat(outside)
+	if err != nil {
+		t.Fatalf("stat outside: %v", err)
+	}
+	if outInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("symlink target outside workspace must stay 0400, got %o", outInfo.Mode().Perm())
+	}
+}

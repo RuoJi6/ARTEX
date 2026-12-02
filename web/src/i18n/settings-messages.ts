@@ -687,8 +687,16 @@ export const settingsMessages = {
     "\nNote: Updating inside a container replaces only ARTEX, not tools such as playwright / nmap in the image. ",
   ],
   "settings.dockerUpdateWarningEnd": [
-    "若新版本依赖新工具，请改用 docker compose pull。",
-    "Use docker compose pull if the new version requires new tools.",
+    "若新版本依赖新工具或需跨版本迁移，请改用 ./update.sh。",
+    "Use ./update.sh if the new version requires updated tools or edition migration.",
+  ],
+  "settings.sandboxUpdateWarning": [
+    "\n注意：当前为沙箱隔离版，容器内更新仅替换 artex 主控程序，不会同步更新 artex-gateway 透明网关与 artex-sandbox 沙箱镜像。推荐使用 ./update.sh 完成整套升级并自动生成回滚快照。",
+    "\nNote: In Sandbox edition, in-app updates replace only the artex control-plane binary and do not update artex-gateway or artex-sandbox images. Use ./update.sh for a full-stack upgrade with automatic rollback snapshots.",
+  ],
+  "settings.sandboxRollbackWarning": [
+    "\n\n注意：当前为沙箱隔离版，页面回滚仅回退 artex 主控程序，不会回滚 artex-gateway 与 artex-sandbox 镜像。如需整套回滚或切回单容器版，请执行 ./update.sh --rollback。",
+    "\n\nNote: In Sandbox edition, in-app rollback reverts only the artex control-plane binary, not artex-gateway or artex-sandbox images. Run ./update.sh --rollback for a full-stack rollback or to switch back to standalone.",
   ],
   "settings.preparing": ["准备中…", "Preparing…"],
   "settings.updateStartFailedPrefix": ["启动更新失败：", "Could not start update: "],
@@ -714,6 +722,8 @@ export const settingsMessages = {
   ],
   "settings.currentVersion": ["当前版本", "Current version"],
   "settings.standalone": ["独立程序", "Standalone"],
+  "settings.dockerSandboxEdition": ["Docker · 沙箱隔离版", "Docker · Sandbox"],
+  "settings.dockerStandaloneEdition": ["Docker · 单容器版", "Docker · Standalone"],
   "settings.latestVersion": ["最新版本", "Latest version"],
   "settings.changelog": ["更新日志", "Changelog"],
   "settings.githubUnavailablePrefix": ["无法连接 GitHub：", "Unable to connect to GitHub: "],
@@ -735,9 +745,19 @@ export const settingsMessages = {
     "Updates in Docker replace only ARTEX, not tools such as playwright / nmap in the image. Running ",
   ],
   "settings.dockerUpdateHelpMiddle": [
-    "重建容器后会退回镜像自带的版本。需要连镜像一起升级请执行",
-    " to recreate the container restores the version in the image. To upgrade the image as well, run ",
+    "重建容器后会退回镜像自带的版本。需要连镜像一起升级、迁移到沙箱隔离版或回滚，请执行",
+    " to recreate the container restores the version in the image. To upgrade images, migrate to Sandbox edition, or roll back, run ",
   ],
+  "settings.dockerUpdateHelpEnd": [
+    "（回滚执行 ./update.sh --rollback）。",
+    " (or ./update.sh --rollback to roll back).",
+  ],
+  "settings.sandboxUpdateHelpStart": [
+    "沙箱隔离版下页面一键更新/回滚仅作用于 artex 主控程序，不会同步切换 artex-gateway 与 artex-sandbox 镜像；完整升级、切换单容器版请执行",
+    "In Sandbox edition, in-app update/rollback affects only the artex control-plane binary, not artex-gateway or artex-sandbox images. For full-stack upgrades or edition switching, run ",
+  ],
+  "settings.sandboxUpdateHelpMiddle": ["，整套回滚请执行", ", and for full-stack rollback run "],
+  "settings.sandboxUpdateHelpEnd": ["。", "."],
   "settings.restarting": [
     "正在重启并应用新版本，请稍候（页面会自动刷新）…",
     "Restarting and applying the new version. Please wait; the page will reload automatically…",

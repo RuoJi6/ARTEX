@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/selfupdate"
 )
 
@@ -214,16 +215,21 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if selfupdate.InDocker() {
 		mode = "docker"
 	}
+	deployEdition := "standalone"
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		deployEdition = "sandbox"
+	}
 	boot := bootUpdateState()
 	out := map[string]any{
-		"current":     current,
-		"mode":        mode,
-		"os":          runtime.GOOS,
-		"arch":        runtime.GOARCH,
-		"has_backup":  selfupdate.HasBackup(),
-		"repo":        selfupdate.Repo,
-		"boot_notice": boot.Detail,
-		"rolled_back": boot.RolledBack,
+		"current":        current,
+		"mode":           mode,
+		"deploy_edition": deployEdition,
+		"os":             runtime.GOOS,
+		"arch":           runtime.GOARCH,
+		"has_backup":     selfupdate.HasBackup(),
+		"repo":           selfupdate.Repo,
+		"boot_notice":    boot.Detail,
+		"rolled_back":    boot.RolledBack,
 	}
 
 	// 顶栏提示走缓存（默认）；用户点"检查更新"时带 force=1 强制回源。
