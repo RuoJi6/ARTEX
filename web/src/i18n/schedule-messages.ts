@@ -151,10 +151,7 @@ export const scheduleMessages = {
     "此前已执行过，当前不在执行时段内，等下次到点自动继续",
     "Previously ran; currently outside the scheduled hours and waiting for the next run",
   ],
-  "schedule.statusHint.paused": [
-    "计划已手动关闭，到点不会自动执行",
-    "Manually disabled; will not run automatically",
-  ],
+  "schedule.statusHint.paused": ["计划已手动关闭，到点不会自动执行", "Manually disabled; will not run automatically"],
   "schedule.statusHint.completed": [
     "一次性计划已过结束时间，不会再重复执行",
     "One-time schedule has finished and will not repeat",
@@ -227,10 +224,7 @@ export const scheduleMessages = {
     "Demo mode does not execute schedules. Run this schedule in a deployed instance.",
   ],
   "schedule.proxy": ["出口代理 / 代理池", "Egress Proxy / Proxy Pool"],
-  "schedule.proxyInherit": [
-    "保持任务自身 / 全局代理设置（不覆盖）",
-    "Keep task / global proxy (do not override)",
-  ],
+  "schedule.proxyInherit": ["保持任务自身 / 全局代理设置（不覆盖）", "Keep task / global proxy (do not override)"],
   "schedule.proxyHelp": [
     "设为直连、代理池或指定代理后，保存与计划触发时会自动应用到所有关联任务的容器。",
     "When set to direct, proxy pool, or specific proxy, bound tasks automatically apply this route on save and when the schedule runs.",
@@ -307,6 +301,14 @@ export const scheduleMessages = {
   ],
   "schedule.month.createAtDay": ["在 {{date}} 新建计划", "Create schedule on {{date}}"],
   "schedule.month.overnight": ["跨夜", "Overnight"],
+  "schedule.month.sortLabel": ["排序方式", "Sort order"],
+  "schedule.month.sortByTime": ["按时间", "By time"],
+  "schedule.month.sortByPriority": ["按优先级", "By priority"],
+  "schedule.year.dayEmpty": ["当天暂无排期", "No schedules on this day"],
+  "schedule.year.openDayView": ["日视图", "Day view"],
+  "schedule.year.openMonthView": ["月视图", "Month view"],
+  "schedule.year.quickCreate": ["新建", "New"],
+  "schedule.year.dayHint": ["点击预览当日排期 · 双击进入日视图", "Click to preview day · Double-click for Day view"],
   "schedule.calendar.expandDetails": ["下拉或点击展开详情", "Pull down or click to expand details"],
   "schedule.calendar.collapseDetails": ["上拉或点击收起详情", "Pull up or click to collapse details"],
   "schedule.calendar.fullDetails": ["更多详情", "Full details"],

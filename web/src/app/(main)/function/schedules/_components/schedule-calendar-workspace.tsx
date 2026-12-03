@@ -50,6 +50,7 @@ import {
   formatMinutesAsClock,
   layoutDayTimedEvents,
   makeDateKey,
+  parseClockMinutes,
   parseDateKey,
   resolveDisplayOffsetMinutes,
   startOfWeekDateKey,
@@ -727,6 +728,11 @@ export function ScheduleCalendarWorkspace({
   const [dragState, setDragState] = React.useState<DragState | null>(null);
   const [expandedOccId, setExpandedOccId] = React.useState<string | null>(null);
   const [expandDrag, setExpandDrag] = React.useState<ExpandDragState | null>(null);
+  const [yearDayPopover, setYearDayPopover] = React.useState<{
+    dateKey: string;
+    left: number;
+    top: number;
+  } | null>(null);
   const [gridDensity, setGridDensity] = React.useState<"fit" | "comfortable">("fit");
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
   React.useEffect(() => {
@@ -859,6 +865,13 @@ export function ScheduleCalendarWorkspace({
       monthYearLongFmt: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" }),
       monthYearShortFmt: new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", timeZone: "UTC" }),
       weekdayShortFmt: new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }),
+      dayLongFmt: new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        weekday: "short",
+        timeZone: "UTC",
+      }),
     }),
     [locale],
   );
@@ -956,9 +969,13 @@ export function ScheduleCalendarWorkspace({
     }
     const occs = expandSchedulesForDateKeys(visibleSchedules, Array.from(allDaysSet), displayOffset, serverOffset);
     const dayCounts = new Map<string, number>();
+    const dayOccurrences = new Map<string, CalendarEventOccurrence[]>();
     const monthScheduleIds = new Map<string, Set<number>>();
     for (const o of occs) {
       dayCounts.set(o.dateKey, (dayCounts.get(o.dateKey) ?? 0) + 1);
+      const list = dayOccurrences.get(o.dateKey);
+      if (list) list.push(o);
+      else dayOccurrences.set(o.dateKey, [o]);
       const p = parseDateKey(o.dateKey);
       if (p) {
         const ymKey = `${p.year}-${p.month}`;
@@ -967,12 +984,31 @@ export function ScheduleCalendarWorkspace({
         monthScheduleIds.set(ymKey, set);
       }
     }
+    for (const list of dayOccurrences.values()) {
+      list.sort((a, b) => {
+        const sa = parseClockMinutes(a.schedule.start_time) ?? a.startMin;
+        const sb = parseClockMinutes(b.schedule.start_time) ?? b.startMin;
+        if (sa !== sb) return sa - sb;
+        return a.schedule.name.localeCompare(b.schedule.name);
+      });
+    }
     return cols.map((col) => ({
       ...col,
       dayCounts,
+      dayOccurrences,
       monthScheduleIds,
     }));
-  }, [viewMode, yearStartQuarter.year, yearStartQuarter.month, yearVisibleCols, yearBufferCols, visibleSchedules, displayOffset, serverOffset, dateFormatters]);
+  }, [
+    viewMode,
+    yearStartQuarter.year,
+    yearStartQuarter.month,
+    yearVisibleCols,
+    yearBufferCols,
+    visibleSchedules,
+    displayOffset,
+    serverOffset,
+    dateFormatters,
+  ]);
   const upcomingItems = React.useMemo(() => {
     return visibleSchedules
       .filter((s) => s.enabled && s.status !== "completed" && (s.status === "running" || s.next_start))
@@ -1078,6 +1114,7 @@ export function ScheduleCalendarWorkspace({
   const shiftYearQuarters = React.useCallback((deltaQuarters: number) => {
     if (deltaQuarters === 0) return;
     setExpandedOccId(null);
+    setYearDayPopover(null);
     setYearStartQuarter((prev) => {
       const next = addYearMonth(prev.year, prev.month, deltaQuarters * 3);
       const nextAnchor = makeDateKey(next.year, next.month, 1);
@@ -1180,6 +1217,7 @@ export function ScheduleCalendarWorkspace({
   const selectViewMode = React.useCallback(
     (mode: CalendarViewMode) => {
       setExpandedOccId(null);
+      setYearDayPopover(null);
       if (mode === "month") {
         const p = parseDateKey(anchorDateKey);
         if (p) setMonthStartDateKey(makeDateKey(p.year, p.month, 1));
@@ -1275,6 +1313,11 @@ export function ScheduleCalendarWorkspace({
       ) {
         return;
       }
+      if (e.key === "Escape" && yearDayPopover) {
+        e.preventDefault();
+        setYearDayPopover(null);
+        return;
+      }
       if (e.key === "Escape" && expandedOccId) {
         e.preventDefault();
         setExpandedOccId(null);
@@ -1290,8 +1333,18 @@ export function ScheduleCalendarWorkspace({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, selectedOccurrence, expandedOccId, navigatePeriod]);
+  }, [viewMode, selectedOccurrence, expandedOccId, yearDayPopover, navigatePeriod]);
 
+  React.useEffect(() => {
+    if (!yearDayPopover) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-year-day-popover="true"], [data-year-day-cell="true"]')) return;
+      setYearDayPopover(null);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [yearDayPopover]);
   const miniYearBlockStart = Math.floor(miniMonth.year / 12) * 12;
   const shortMonthNames = React.useMemo(
     () =>
@@ -2250,14 +2303,39 @@ export function ScheduleCalendarWorkspace({
                                   const p = parseDateKey(dk);
                                   const inMonth = p?.month === m;
                                   const isToday = dk === todayKey;
-                                  const isSelected = dk === anchorDateKey;
+                                  const isSelected = dk === (yearDayPopover?.dateKey ?? anchorDateKey);
                                   const dayCount = inMonth ? (col.dayCounts.get(dk) ?? 0) : 0;
+                                  const dayTitle =
+                                    dayCount > 0
+                                      ? `${translate("schedule.calendar.dayEventCount", { count: dayCount })} · ${translate("schedule.year.dayHint")}`
+                                      : translate("schedule.year.dayHint");
                                   return (
                                     <button
                                       key={dk}
                                       type="button"
-                                      title={dayCount > 0 ? translate("schedule.calendar.dayEventCount", { count: dayCount }) : undefined}
-                                      onClick={() => {
+                                      data-year-day-cell="true"
+                                      title={dayTitle}
+                                      onClick={(e) => {
+                                        setAnchorDateKey(dk);
+                                        if (yearDayPopover?.dateKey === dk) {
+                                          setYearDayPopover(null);
+                                          return;
+                                        }
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        const cardW = 304;
+                                        const cardH = 330;
+                                        const vw = window.innerWidth;
+                                        const vh = window.innerHeight;
+                                        const rawLeft =
+                                          rect.right + 10 + cardW <= vw - 12
+                                            ? rect.right + 10
+                                            : rect.left - cardW - 10;
+                                        const left = Math.max(12, Math.min(rawLeft, vw - cardW - 12));
+                                        const top = Math.max(12, Math.min(rect.top - 16, vh - cardH - 12));
+                                        setYearDayPopover({ dateKey: dk, left, top });
+                                      }}
+                                      onDoubleClick={() => {
+                                        setYearDayPopover(null);
                                         jumpToDateKey(dk);
                                         selectViewMode("day");
                                       }}
@@ -2265,7 +2343,9 @@ export function ScheduleCalendarWorkspace({
                                         "flex aspect-square h-[calc(100%-2px)] max-h-8 min-h-5 items-center justify-center rounded-full text-[11px] transition-colors",
                                         !inMonth && "text-muted-foreground/30",
                                         isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
-                                        !isToday && isSelected && "bg-accent font-semibold text-foreground ring-1 ring-border",
+                                        !isToday &&
+                                          isSelected &&
+                                          "bg-accent font-semibold text-foreground ring-1 ring-blue-500/60",
                                         !isToday &&
                                           !isSelected &&
                                           inMonth &&
@@ -2288,6 +2368,132 @@ export function ScheduleCalendarWorkspace({
                 })}
               </div>
             </div>
+
+            {/* Floating Day Agenda Popover for Year view */}
+            {yearDayPopover && (() => {
+              const dk = yearDayPopover.dateKey;
+              const p = parseDateKey(dk);
+              const dayDate = p ? new Date(Date.UTC(p.year, p.month - 1, p.day)) : null;
+              const dayOccs = yearTrackColumns[0]?.dayOccurrences.get(dk) ?? [];
+              const isTodayPop = dk === todayKey;
+              return (
+                <div
+                  data-year-day-popover="true"
+                  data-no-calendar-swipe="true"
+                  style={{ left: `${yearDayPopover.left}px`, top: `${yearDayPopover.top}px` }}
+                  className="fixed z-40 flex w-[304px] max-h-[330px] flex-col overflow-hidden rounded-xl border bg-popover/98 text-popover-foreground shadow-xl ring-1 ring-border/60 backdrop-blur-xs"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-semibold text-xs">
+                        {dayDate ? dateFormatters.dayLongFmt.format(dayDate) : dk}
+                      </span>
+                      {isTodayPop ? (
+                        <span className="shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 font-medium text-[9px] text-white">
+                          {translate("schedule.calendar.today")}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {dayOccs.length > 0 ? (
+                        <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                          {translate("schedule.calendar.monthSchedulesCount", { count: dayOccs.length })}
+                        </span>
+                      ) : null}
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-6"
+                        onClick={() => setYearDayPopover(null)}
+                      >
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                    {dayOccs.length === 0 ? (
+                      <div className="py-6 text-center text-muted-foreground text-xs">
+                        {translate("schedule.year.dayEmpty")}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {dayOccs.map((occ) => {
+                          const st = STATUS_STYLE[occ.schedule.status] ?? STATUS_STYLE.waiting;
+                          return (
+                            <button
+                              key={occ.id}
+                              type="button"
+                              onClick={() => {
+                                setYearDayPopover(null);
+                                setPopoverTimelineOpen(false);
+                                setSelectedOccurrence(occ);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:border-border/70 hover:bg-muted/50"
+                            >
+                              <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium text-xs leading-tight">{occ.schedule.name}</div>
+                                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                                  <span>{occ.displayTimeRange}</span>
+                                  <span>·</span>
+                                  <span className="truncate">{statusText(occ.schedule)}</span>
+                                </div>
+                              </div>
+                              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1.5 border-t bg-muted/20 px-2.5 py-2">
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => {
+                          setYearDayPopover(null);
+                          jumpToDateKey(dk);
+                          selectViewMode("day");
+                        }}
+                      >
+                        {translate("schedule.year.openDayView")}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="h-6 px-2 text-[11px]"
+                        onClick={() => {
+                          setYearDayPopover(null);
+                          jumpToDateKey(dk);
+                          selectViewMode("month");
+                        }}
+                      >
+                        {translate("schedule.year.openMonthView")}
+                      </Button>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="h-6 rounded-full bg-blue-600 px-2.5 text-[11px] text-white hover:bg-blue-700"
+                      onClick={() => {
+                        setYearDayPopover(null);
+                        onCreateAtSlot(dk, 9 * 60, 10 * 60);
+                      }}
+                    >
+                      <Plus className="mr-0.5 size-3" />
+                      {translate("schedule.year.quickCreate")}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         ) : viewMode === "month" ? (
           <MonthSwimlaneView
@@ -2301,6 +2507,8 @@ export function ScheduleCalendarWorkspace({
             anchorDateKey={anchorDateKey}
             schedules={visibleSchedules}
             occurrences={occurrences}
+            taskById={taskById}
+            proxyPool={proxyPool}
             selectedOccurrenceId={selectedOccurrence?.id ?? null}
             onSelectOccurrence={(occ) => {
               setPopoverTimelineOpen(false);
@@ -2311,6 +2519,8 @@ export function ScheduleCalendarWorkspace({
               selectViewMode("day");
             }}
             onCreateAtSlot={onCreateAtSlot}
+            onEdit={onEdit}
+            onAction={onAction}
           />
         ) : (
           /* Week & Day Time Grid View: 64px time axis stays fixed while adjacent day columns glide smoothly */
