@@ -1833,6 +1833,8 @@ type createTaskReq struct {
 type taskCreateError struct {
 	Status int
 	Msg    string
+	Code   string
+	Params map[string]any
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -1843,7 +1845,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, cerr := s.createTaskFromRequest(req)
 	if cerr != nil {
-		writeErr(w, cerr.Status, cerr.Msg)
+		if cerr.Code != "" {
+			writeProductError(w, cerr.Status, cerr.Code, cerr.Msg, cerr.Params)
+		} else {
+			writeErr(w, cerr.Status, cerr.Msg)
+		}
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
@@ -1862,48 +1868,51 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		req.LLMProfileIDs = []int64{*req.LLMProfileID}
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
-		return nil, &taskCreateError{400, err.Error()}
+		return nil, &taskCreateError{Status: 400, Msg: err.Error()}
 	}
 	if err := db.NormalizeNoResultOptions(&db.TaskCreateOptions{NoResultSeconds: req.NoResultSeconds, NoResultMinFindings: req.NoResultMinFindings, NoResultMinSeverity: req.NoResultMinSeverity}); err != nil {
-		return nil, &taskCreateError{400, err.Error()}
+		return nil, &taskCreateError{Status: 400, Msg: err.Error()}
 	}
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
-		return nil, &taskCreateError{400, fmt.Sprintf("关联任务最多选择 %d 个", db.MaxTaskSourceCount)}
+		return nil, &taskCreateError{Status: 400, Msg: fmt.Sprintf("关联任务最多选择 %d 个", db.MaxTaskSourceCount)}
 	}
 	sourceIDs := make([]int64, 0, len(req.SourceTaskIDs))
 	seenSources := map[int64]bool{}
 	for _, raw := range req.SourceTaskIDs {
 		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 		if err != nil || id <= 0 || seenSources[id] {
-			return nil, &taskCreateError{400, "关联任务 id 无效或重复"}
+			return nil, &taskCreateError{Status: 400, Msg: "关联任务 id 无效或重复"}
 		}
 		if _, ok := s.m.Task(strconv.FormatInt(id, 10)); !ok {
-			return nil, &taskCreateError{400, fmt.Sprintf("关联任务 #%d 不存在", id)}
+			return nil, &taskCreateError{Status: 400, Msg: fmt.Sprintf("关联任务 #%d 不存在", id)}
 		}
 		seenSources[id] = true
 		sourceIDs = append(sourceIDs, id)
 	}
 	companyIDs, err := db.NormalizeTaskCompanyIDs(req.CompanyIDs)
 	if err != nil {
-		return nil, &taskCreateError{400, fmt.Sprintf("关联企业无效：最多选择 %d 个有效企业", db.MaxTaskCompanyCount)}
+		return nil, &taskCreateError{Status: 400, Msg: fmt.Sprintf("关联企业无效：最多选择 %d 个有效企业", db.MaxTaskCompanyCount)}
 	}
 	req.CompanyIDs = companyIDs
 	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
 	if err != nil {
-		return nil, &taskCreateError{400, "任务级拦截规则无效：" + err.Error()}
+		return nil, &taskCreateError{Status: 400, Msg: "任务级拦截规则无效：" + err.Error()}
 	}
 	var schedule *db.TaskScheduleInput
 	if req.Schedule != nil {
 		input := s.scheduleInput(*req.Schedule, nil)
 		input.TaskIDs = nil
 		if err := db.ValidateTaskScheduleInput(input); err != nil {
-			return nil, &taskCreateError{400, err.Error()}
+			return nil, &taskCreateError{Status: 400, Msg: err.Error()}
 		}
 		if err := s.validateScheduleProxy(&input, nil); err != nil {
-			return nil, &taskCreateError{400, err.Error()}
+			if verr, ok := err.(*proxyRouteValidationError); ok {
+				return nil, &taskCreateError{Status: 400, Msg: verr.msg, Code: verr.code, Params: verr.params}
+			}
+			return nil, &taskCreateError{Status: 400, Msg: err.Error()}
 		}
 		schedule = &input
 	}
@@ -1911,7 +1920,10 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	if req.ProxyRoute != nil {
 		norm, err := s.validateAndNormalizeProxyRoute(*req.ProxyRoute, nil)
 		if err != nil {
-			return nil, &taskCreateError{400, "任务代理配置无效：" + err.Error()}
+			if verr, ok := err.(*proxyRouteValidationError); ok {
+				return nil, &taskCreateError{Status: 400, Msg: verr.msg, Code: verr.code, Params: verr.params}
+			}
+			return nil, &taskCreateError{Status: 400, Msg: "任务代理配置无效：" + err.Error()}
 		}
 		if norm.Mode != "inherit" {
 			validatedProxy = &ProxyRouteInput{
@@ -1935,13 +1947,13 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	}
 	remark, err := normalizeRemark(req.Remark)
 	if err != nil {
-		return nil, &taskCreateError{400, err.Error()}
+		return nil, &taskCreateError{Status: 400, Msg: err.Error()}
 	}
 	if req.WorkerCount < 0 {
-		return nil, &taskCreateError{400, "Worker 运行数量不能为负数"}
+		return nil, &taskCreateError{Status: 400, Msg: "Worker 运行数量不能为负数"}
 	}
 	if req.WorkerCount > db.MaxTaskWorkerCount {
-		return nil, &taskCreateError{400, fmt.Sprintf("Worker 运行数量最多 %d", db.MaxTaskWorkerCount)}
+		return nil, &taskCreateError{Status: 400, Msg: fmt.Sprintf("Worker 运行数量最多 %d", db.MaxTaskWorkerCount)}
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Schedule: schedule,
@@ -1957,12 +1969,12 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
-			return nil, &taskCreateError{400, "任务分类不存在或无效"}
+			return nil, &taskCreateError{Status: 400, Msg: "任务分类不存在或无效"}
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
-			return nil, &taskCreateError{400, "关联企业不存在或无效"}
+			return nil, &taskCreateError{Status: 400, Msg: "关联企业不存在或无效"}
 		}
-		return nil, &taskCreateError{500, err.Error()}
+		return nil, &taskCreateError{Status: 500, Msg: err.Error()}
 	}
 	if newDesc, newGoal, copied := transferDraftUploadsToTask(s.m.dir, t.ID, req.Description, req.Goal); copied > 0 {
 		req.Description, req.Goal = newDesc, newGoal

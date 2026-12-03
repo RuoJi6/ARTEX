@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type { ProxyPoolEntry, TaskProxyRoute } from "@/lib/types";
@@ -198,7 +199,7 @@ export function ContainerProxyControlSection({
   open: boolean;
   onSaved?: () => void;
 }) {
-  const { isEn } = useLiveTranslation();
+  const { isEn, liveT } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
 
   const [loading, setLoading] = React.useState(false);
@@ -263,7 +264,7 @@ export function ContainerProxyControlSection({
       toast.success(L("容器代理路由已更新并实时生效", "Container proxy route updated"));
       onSaved?.();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      toast.error(localizedError(e, liveT));
     } finally {
       setSaving(false);
     }

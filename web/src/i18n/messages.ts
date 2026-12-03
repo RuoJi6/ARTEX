@@ -118,6 +118,7 @@ export const messages = {
   "auth.saving": ["保存中...", "Saving…"],
   "auth.setupAndLogin": ["设置密码并登录", "Set password and sign in"],
   "mention.task": ["任务", "Task"],
+  "mention.schedule": ["计划任务", "Schedule"],
   "mention.finding": ["漏洞", "Finding"],
   "mention.asset": ["资产", "Asset"],
   "mention.company": ["企业", "Company"],

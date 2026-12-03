@@ -1,5 +1,6 @@
 export const mentionKinds = [
   { kind: "task", label: "任务", alias: "task", english: "Task" },
+  { kind: "schedule", label: "计划任务", alias: "schedule", english: "Schedule" },
   { kind: "finding", label: "漏洞", alias: "finding", english: "Finding" },
   { kind: "asset", label: "资产", alias: "asset", english: "Asset" },
   { kind: "company", label: "企业", alias: "company", english: "Company" },
@@ -64,10 +65,11 @@ export function selectedMentions(value: string, translate?: (key: string) => str
   // Keep recognizing Chinese tokens in saved drafts and conversation history.
   return [
     ...value.matchAll(
-      /@\[(task|finding|asset|company|endpoint|ip|app|root_domain|subdomain|service|任务|漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: ([^\]\r\n]*))?\]/g,
+      /@\[(schedule|task|finding|asset|company|endpoint|ip|app|root_domain|subdomain|service|计划任务|计划|任务|漏洞|资产|企业|接口|IP|应用|域名|子域名|服务)#([0-9]+)(?: ([^\]\r\n]*))?\]/g,
     ),
   ].map((match) => {
-    const entry = mentionKinds.find((item) => item.kind === match[1] || item.label === match[1]);
+    const rawKind = match[1] === "计划" ? "schedule" : match[1];
+    const entry = mentionKinds.find((item) => item.kind === rawKind || item.label === rawKind);
     const label = translate ? translate(`mention.${entry?.kind ?? "asset"}`) : (entry?.label ?? match[1]);
     return {
       token: match[0],

@@ -436,3 +436,61 @@ func TestProxyScheduleAndTaskMentionWithPostgres(t *testing.T) {
 		t.Fatalf("expected task snapshot with proxy_route in mention message, got: %s", injected)
 	}
 }
+
+func TestValidateScheduleProxyUnchangedAndErrorCodes(t *testing.T) {
+	m := &Manager{
+		tasks:     map[string]*Task{},
+		proxyPool: &proxyPoolState{entries: nil},
+	}
+	s := &Server{m: m}
+	s.initProxyRoutesAndGateway()
+
+	// 1. Existing schedule with proxy_mode=pool can still be rescheduled/updated when pool has no active nodes.
+	existingPool := &db.TaskSchedule{ID: 9, Name: "nightly", ProxyMode: "pool"}
+	inUnchanged := db.TaskScheduleInput{Name: "nightly", ProxyMode: "pool"}
+	if err := s.validateScheduleProxy(&inUnchanged, existingPool); err != nil {
+		t.Fatalf("expected unchanged pool schedule update to succeed with empty pool, got: %v", err)
+	}
+	if inUnchanged.ProxyMode != "pool" || inUnchanged.ProxyPoolID != "" || inUnchanged.ProxyURL != "" {
+		t.Fatalf("unexpected normalized unchanged pool input: %+v", inUnchanged)
+	}
+
+	// 2. Existing schedule with masked custom proxy URL keeps raw secret when unchanged.
+	existingURL := &db.TaskSchedule{ID: 10, Name: "custom", ProxyMode: "proxy", ProxyURL: "http://alice:secret@127.0.0.1:8080"}
+	inMasked := db.TaskScheduleInput{Name: "custom", ProxyMode: "proxy", ProxyURL: "http://alice:***@127.0.0.1:8080"}
+	if err := s.validateScheduleProxy(&inMasked, existingURL); err != nil {
+		t.Fatalf("expected unchanged masked proxy URL update to succeed, got: %v", err)
+	}
+	if inMasked.ProxyURL != existingURL.ProxyURL {
+		t.Fatalf("expected raw proxy URL preserved, got %q", inMasked.ProxyURL)
+	}
+
+	// 3. Newly selecting mode=pool with empty pool fails with structured error code.
+	existingInherit := &db.TaskSchedule{ID: 11, Name: "inherit", ProxyMode: "inherit"}
+	inSwitchToPool := db.TaskScheduleInput{Name: "inherit", ProxyMode: "pool"}
+	err := s.validateScheduleProxy(&inSwitchToPool, existingInherit)
+	verr, ok := err.(*proxyRouteValidationError)
+	if !ok || verr.code != "proxy_pool_no_available_nodes" {
+		t.Fatalf("expected proxy_pool_no_available_nodes error, got %T %v", err, err)
+	}
+
+	// 4. HTTP PUT /api/proxy/routes/task/5 returns structured code for i18n clients.
+	req := httptest.NewRequest(http.MethodPut, "/api/proxy/routes/task/5", bytes.NewBufferString(`{"mode":"pool"}`))
+	req.SetPathValue("scope", "task")
+	req.SetPathValue("owner_id", "5")
+	rec := httptest.NewRecorder()
+	s.putProxyRoute(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error payload: %v", err)
+	}
+	if payload.Code != "proxy_pool_no_available_nodes" || payload.Error == "" {
+		t.Fatalf("unexpected error payload: %+v", payload)
+	}
+}

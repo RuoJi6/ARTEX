@@ -184,17 +184,31 @@ func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL,
 	}
 }
 
-type proxyRouteValidationError struct{ msg string }
+type proxyRouteValidationError struct {
+	code   string
+	msg    string
+	params map[string]any
+}
 
 func (e *proxyRouteValidationError) Error() string { return e.msg }
 
+func writeProxyRouteErr(w http.ResponseWriter, status int, err error) {
+	if verr, ok := err.(*proxyRouteValidationError); ok && verr.code != "" {
+		writeProductError(w, status, verr.code, verr.msg, verr.params)
+		return
+	}
+	writeErr(w, status, err.Error())
+}
 func (s *Server) validateAndNormalizeProxyRoute(req ProxyRouteInput, prev *ContainerProxyRoute) (ContainerProxyRoute, error) {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
 		mode = "inherit"
 	}
 	if mode != "inherit" && mode != "direct" && mode != "pool" && mode != "proxy" {
-		return ContainerProxyRoute{}, &proxyRouteValidationError{"mode must be inherit, direct, pool, or proxy"}
+		return ContainerProxyRoute{}, &proxyRouteValidationError{
+			code: "proxy_route_invalid_mode",
+			msg:  "mode must be inherit, direct, pool, or proxy",
+		}
 	}
 	route := ContainerProxyRoute{
 		Mode:        mode,
@@ -209,7 +223,10 @@ func (s *Server) validateAndNormalizeProxyRoute(req ProxyRouteInput, prev *Conta
 		route.ProxyURL = ""
 	case "pool":
 		if _, raw := s.m.ActivePoolRawURL(); raw == "" {
-			return ContainerProxyRoute{}, &proxyRouteValidationError{"代理池暂无可用节点，请先在代理设置中添加并启用节点"}
+			return ContainerProxyRoute{}, &proxyRouteValidationError{
+				code: "proxy_pool_no_available_nodes",
+				msg:  "代理池暂无可用节点，请先在代理设置中添加并启用节点",
+			}
 		}
 		route.ProxyPoolID = ""
 		route.ProxyURL = ""
@@ -217,7 +234,11 @@ func (s *Server) validateAndNormalizeProxyRoute(req ProxyRouteInput, prev *Conta
 		if route.ProxyPoolID != "" {
 			id, raw := s.resolvePoolEntryByIDOrName(route.ProxyPoolID)
 			if raw == "" {
-				return ContainerProxyRoute{}, &proxyRouteValidationError{fmt.Sprintf("proxy_pool_id %q not found", route.ProxyPoolID)}
+				return ContainerProxyRoute{}, &proxyRouteValidationError{
+					code:   "proxy_pool_node_not_found",
+					msg:    fmt.Sprintf("proxy_pool_id %q not found", route.ProxyPoolID),
+					params: map[string]any{"id": route.ProxyPoolID},
+				}
 			}
 			route.ProxyPoolID = id
 			route.ProxyURL = ""
@@ -227,7 +248,11 @@ func (s *Server) validateAndNormalizeProxyRoute(req ProxyRouteInput, prev *Conta
 				route.ProxyURL = prev.ProxyURL
 			}
 			if _, err := traffic.ValidateProxyURL(route.ProxyURL); err != nil {
-				return ContainerProxyRoute{}, &proxyRouteValidationError{err.Error()}
+				return ContainerProxyRoute{}, &proxyRouteValidationError{
+					code:   "proxy_route_invalid_url",
+					msg:    err.Error(),
+					params: map[string]any{"detail": err.Error()},
+				}
 			}
 		}
 	}
@@ -238,7 +263,10 @@ func (s *Server) setContainerProxyRoute(scope, ownerID string, req ProxyRouteInp
 	scope = strings.ToLower(strings.TrimSpace(scope))
 	ownerID = strings.TrimSpace(ownerID)
 	if (scope != "task" && scope != "session") || ownerID == "" {
-		return ContainerProxyRoute{}, &proxyRouteValidationError{"invalid scope or owner_id (scope must be task or session)"}
+		return ContainerProxyRoute{}, &proxyRouteValidationError{
+			code: "proxy_route_invalid_target",
+			msg:  "invalid scope or owner_id (scope must be task or session)",
+		}
 	}
 	rt := s.ensureRouteRuntime()
 	key := scope + ":" + ownerID
@@ -510,7 +538,7 @@ func (s *Server) getProxyRoute(w http.ResponseWriter, r *http.Request) {
 	scope := strings.ToLower(strings.TrimSpace(r.PathValue("scope")))
 	ownerID := strings.TrimSpace(r.PathValue("owner_id"))
 	if (scope != "task" && scope != "session") || ownerID == "" {
-		writeErr(w, http.StatusBadRequest, "invalid scope or owner_id (scope must be task or session)")
+		writeProductError(w, http.StatusBadRequest, "proxy_route_invalid_target", "invalid scope or owner_id (scope must be task or session)", nil)
 		return
 	}
 	item, globalDisplay := s.containerProxyRouteView(scope, ownerID)
@@ -539,7 +567,7 @@ func (s *Server) putProxyRoute(w http.ResponseWriter, r *http.Request) {
 	route, err := s.setContainerProxyRoute(scope, ownerID, req)
 	if err != nil {
 		if _, ok := err.(*proxyRouteValidationError); ok {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeProxyRouteErr(w, http.StatusBadRequest, err)
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())

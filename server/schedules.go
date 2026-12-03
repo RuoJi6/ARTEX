@@ -56,18 +56,55 @@ func (s *Server) scheduleInput(req scheduleRequest, existing *db.TaskSchedule) d
 }
 
 func (s *Server) validateScheduleProxy(in *db.TaskScheduleInput, existing *db.TaskSchedule) error {
+	inMode := strings.ToLower(strings.TrimSpace(in.ProxyMode))
+	if inMode == "" {
+		inMode = "inherit"
+	}
+	inPoolID := strings.TrimSpace(in.ProxyPoolID)
+	inURL := strings.TrimSpace(in.ProxyURL)
+
 	var prev *ContainerProxyRoute
-	if existing != nil && existing.ProxyURL != "" {
+	if existing != nil {
+		oldMode := strings.ToLower(strings.TrimSpace(existing.ProxyMode))
+		if oldMode == "" {
+			oldMode = "inherit"
+		}
+		oldPoolID := strings.TrimSpace(existing.ProxyPoolID)
+		oldURL := strings.TrimSpace(existing.ProxyURL)
 		prev = &ContainerProxyRoute{
-			Mode:        existing.ProxyMode,
-			ProxyPoolID: existing.ProxyPoolID,
-			ProxyURL:    existing.ProxyURL,
+			Mode:        oldMode,
+			ProxyPoolID: oldPoolID,
+			ProxyURL:    oldURL,
+		}
+		// Allow editing/rescheduling an existing plan without re-validating unchanged proxy routes
+		// (e.g. dragging a schedule whose proxy_mode is already "pool" when the live pool is temporarily empty).
+		if inMode == oldMode {
+			switch oldMode {
+			case "inherit", "direct", "pool":
+				in.ProxyMode = oldMode
+				in.ProxyPoolID = ""
+				in.ProxyURL = ""
+				return nil
+			case "proxy":
+				if oldPoolID != "" && inPoolID == oldPoolID && inURL == "" {
+					in.ProxyMode = "proxy"
+					in.ProxyPoolID = oldPoolID
+					in.ProxyURL = ""
+					return nil
+				}
+				if oldPoolID == "" && inPoolID == "" && oldURL != "" && (inURL == oldURL || strings.Contains(inURL, "***")) {
+					in.ProxyMode = "proxy"
+					in.ProxyPoolID = ""
+					in.ProxyURL = oldURL
+					return nil
+				}
+			}
 		}
 	}
 	norm, err := s.validateAndNormalizeProxyRoute(ProxyRouteInput{
-		Mode:        in.ProxyMode,
-		ProxyPoolID: in.ProxyPoolID,
-		ProxyURL:    in.ProxyURL,
+		Mode:        inMode,
+		ProxyPoolID: inPoolID,
+		ProxyURL:    inURL,
 	}, prev)
 	if err != nil {
 		return err
@@ -197,7 +234,7 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	input := s.scheduleInput(req, nil)
 	if err := s.validateScheduleProxy(&input, nil); err != nil {
-		writeErr(w, 400, err.Error())
+		writeProxyRouteErr(w, 400, err)
 		return
 	}
 	item, err := s.m.pg.CreateTaskSchedule(input)
@@ -230,7 +267,7 @@ func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	input := s.scheduleInput(req, old)
 	if err := s.validateScheduleProxy(&input, old); err != nil {
-		writeErr(w, 400, err.Error())
+		writeProxyRouteErr(w, 400, err)
 		return
 	}
 	item, err := s.m.pg.UpdateTaskSchedule(id, input)

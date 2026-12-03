@@ -297,6 +297,17 @@ test("schedule windows, counts and stored system messages follow the selected la
   const original = "用户的计划与备注，包含 start_time";
   assert.equal(en.scheduleErrorText(original), original);
   assert.equal(en.scheduleErrorText("任务 #42：unknown original detail"), "Task #42: unknown original detail");
+  assert.equal(
+    en.scheduleErrorText("代理池暂无可用节点，请先在代理设置中添加并启用节点"),
+    "No available nodes in the proxy pool. Add and enable a node in Proxy Settings first.",
+  );
+  const proxyErr = Object.assign(new Error("代理池暂无可用节点，请先在代理设置中添加并启用节点"), {
+    code: "proxy_pool_no_available_nodes",
+  });
+  assert.equal(
+    localizedError(proxyErr, i18n.t.bind(i18n)),
+    "No available nodes in the proxy pool. Add and enable a node in Proxy Settings first.",
+  );
   for (const [key, singular, plural] of [
     ["schedule.started", "Started 1 task immediately", "Started 2 tasks immediately"],
     ["schedule.deleted", "Deleted 1 schedule", "Deleted 2 schedules"],

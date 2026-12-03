@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type { ContainerRouteStatusItem, ProxyPoolEntry, ProxyRoutesState } from "@/lib/types";
@@ -26,7 +27,7 @@ export function ContainerRoutesTab({
   routesState: ProxyRoutesState | null;
   onRefresh: () => Promise<void>;
 }) {
-  const { isEn, locale } = useLiveTranslation();
+  const { isEn, locale, liveT } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
   const formatProxyValue = (raw?: string) => {
     const clean = (raw ?? "").replace(/\s*\((全局|Global)\)\s*$/i, "").trim();
@@ -139,7 +140,7 @@ export function ContainerRoutesTab({
       await onRefresh();
       toast.success(L("容器出口路由已生效", "Container egress route saved"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
+      toast.error(localizedError(err, liveT));
     } finally {
       setSavingRoute(false);
     }
@@ -165,7 +166,7 @@ export function ContainerRoutesTab({
       await onRefresh();
       toast.success(L("已更新容器出口路由", "Container egress route updated"));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      toast.error(localizedError(e, liveT));
     } finally {
       setBusyKey(null);
     }
@@ -179,7 +180,7 @@ export function ContainerRoutesTab({
       await onRefresh();
       toast.success(L("已恢复继承全局代理", "Reverted to global proxy"));
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      toast.error(localizedError(e, liveT));
     } finally {
       setBusyKey(null);
     }
