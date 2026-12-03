@@ -115,6 +115,7 @@ function PacketDisclosure({
   const [detail, setDetail] = React.useState<FindingTrafficDetail | null>(null);
   const [error, setError] = React.useState("");
   const [repeaterBusy, setRepeaterBusy] = React.useState(false);
+  const [loadingMore, setLoadingMore] = React.useState(false);
   const router = useRouter();
 
   React.useEffect(() => {
@@ -161,6 +162,23 @@ function PacketDisclosure({
       toast.error(ui("screen.3d521b08d3127e", { v0: (e as Error).message }));
     } finally {
       setRepeaterBusy(false);
+    }
+  }
+
+  async function loadMore(side: "request" | "response") {
+    if (!detail || !bindingId) return;
+    setLoadingMore(true);
+    try {
+      const next = await api.findingTrafficBody(findingId, bindingId, side, detail[side].next_offset, contextTask);
+      setDetail((prev) =>
+        prev?.binding.id === bindingId
+          ? { ...prev, [side]: { ...next, content: prev[side].content + next.content } }
+          : prev,
+      );
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -214,14 +232,29 @@ function PacketDisclosure({
                   {formatCapturedAt(detail.binding.snapshot.captured_at, ui) || ui("screen.664939a1fa2ef7")}
                 </span>
               </div>
-              <div>
-                <p className="mb-1 text-[11px] text-muted-foreground">{ui("screen.719dd828ca88c8")}</p>
-                <HttpCodeBlock raw={packetText(detail, "request")} />
-              </div>
-              <div>
-                <p className="mb-1 text-[11px] text-muted-foreground">{ui("screen.946902266aa212")}</p>
-                <HttpCodeBlock raw={packetText(detail, "response")} />
-              </div>
+              {(["request", "response"] as const).map((side) => (
+                <div key={side} className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-muted-foreground">
+                      {side === "request" ? ui("screen.719dd828ca88c8") : ui("screen.946902266aa212")}
+                      {detail[side].truncated ? ui("screen.941cfd217649c4") : ""}
+                    </p>
+                    {detail[side].truncated && !detail[side].binary ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 text-[11px]"
+                        disabled={loadingMore}
+                        onClick={() => void loadMore(side)}
+                      >
+                        {ui("screen.0cf86a8078ea27")}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <HttpCodeBlock raw={packetText(detail, side)} />
+                </div>
+              ))}
             </div>
           ) : null}
         </div>

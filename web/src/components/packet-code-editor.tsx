@@ -37,6 +37,7 @@ const packetTheme = EditorView.theme(
   {
     "&": { height: "100%", backgroundColor: "transparent", color: "var(--foreground)" },
     ".cm-scroller": {
+      minHeight: 0,
       overflow: "auto",
       fontFamily: "var(--font-mono)",
       fontSize: "0.75rem",
@@ -65,12 +66,14 @@ export function PacketCodeEditor({
   readOnly = false,
   wrapLines = true,
   ariaLabel,
+  maxHeight,
 }: {
   value: string;
   onChange?: (value: string) => void;
   readOnly?: boolean;
   wrapLines?: boolean;
   ariaLabel?: string;
+  maxHeight?: string;
 }) {
   const { ui } = useUITranslation();
 
@@ -96,6 +99,7 @@ export function PacketCodeEditor({
         syntaxHighlighting(defaultHighlightStyle),
         syntaxHighlighting(packetHighlight),
         packetTheme,
+        ...(maxHeight ? [EditorView.theme({ "&": { height: "auto", maxHeight } })] : []),
         ...(wrapLines ? [EditorView.lineWrapping] : []),
         EditorView.editable.of(!readOnly),
         EditorState.readOnly.of(readOnly),
@@ -114,7 +118,7 @@ export function PacketCodeEditor({
       viewRef.current = null;
       view.destroy();
     };
-  }, [ariaLabel, readOnly, wrapLines]);
+  }, [ariaLabel, maxHeight, readOnly, wrapLines]);
 
   React.useEffect(() => {
     const view = viewRef.current;

@@ -288,7 +288,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
 
   return (
     <div className="relative mx-3 my-4 flex min-h-0 flex-col overflow-hidden rounded-md border bg-background shadow-xs">
-      <div className="absolute top-2 right-2 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
+      <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border bg-background/95 p-0.5 shadow-xs">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -323,8 +323,8 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           </TooltipContent>
         </Tooltip>
       </div>
-      <div className="min-h-0 max-h-[calc(100vh-15rem)] flex-1 min-w-0 overflow-hidden bg-background">
-        <PacketCodeEditor value={value} readOnly wrapLines={wrapLines} />
+      <div className="min-h-0 min-w-0 flex-1 bg-background">
+        <PacketCodeEditor value={value} readOnly wrapLines={wrapLines} maxHeight="calc(100vh - 15rem)" />
       </div>
       <div className="flex items-center gap-2 border-t bg-muted/20 px-2 py-1">
         <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
