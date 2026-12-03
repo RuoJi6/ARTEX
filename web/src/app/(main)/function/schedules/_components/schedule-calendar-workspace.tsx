@@ -1871,6 +1871,7 @@ export function ScheduleCalendarWorkspace({
               return (
                 <label
                   key={st}
+                  title={translate(`schedule.statusHint.${st}`)}
                   className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-accent/60"
                 >
                   <span className="flex items-center gap-2">

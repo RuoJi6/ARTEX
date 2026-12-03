@@ -270,13 +270,13 @@ test("schedule windows, counts and stored system messages follow the selected la
   const zh = scheduleDisplay(i18n.getFixedT("zh-CN"), "zh-CN");
   assert.match(zh.periodLabel(weekly), /周一.*周六/);
   assert.equal(zh.endLabel(weekly), "06:00（次日）");
-  assert.equal(zh.statusText(weekly), "窗口运行中");
+  assert.equal(zh.statusText(weekly), "执行中");
   await i18n.changeLanguage("en");
   const en = scheduleDisplay(i18n.getFixedT("en"), "en");
   assert.match(en.periodLabel(weekly), /Weekly.*Mon.*Sat/);
   assert.equal(en.endLabel(weekly), "06:00 (next day)");
   assert.equal(en.windowLabel({ ...weekly, end_time: "" }), "Runs continuously from 18:00");
-  assert.equal(en.statusText(weekly), "Window active");
+  assert.equal(en.statusText(weekly), "Active");
   assert.equal(en.historyActionText("resume"), "Task resumed");
   assert.equal(en.historyActionText("future-action"), "Status changed");
   assert.equal(en.timezoneLabel(weekly), "Beijing time (UTC+8)");
