@@ -122,6 +122,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
     "app/(main)/system/settings/page.tsx",
     "app/(main)/chat/page.tsx",
     "app/(main)/function/schedules/page.tsx",
+    "app/(main)/function/schedules/_components/month-swimlane-view.tsx",
     "components/remark-editor.tsx",
     "app/(main)/function/tasks/page.tsx",
     "components/task-template-controls.tsx",

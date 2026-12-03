@@ -58,6 +58,7 @@ import {
 import { scheduleDisplay } from "@/lib/schedule-display";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { MonthSwimlaneView } from "./month-swimlane-view";
 
 const EXPANDED_HOUR_HEIGHT = 52; // px per hour in expanded mode
 const MIN_FIT_HOUR_HEIGHT = 22; // minimum px per hour in auto-fit mode
@@ -671,9 +672,9 @@ export function ScheduleCalendarWorkspace({
   const [viewMode, setViewMode] = React.useState<CalendarViewMode>("week");
   const [anchorDateKey, setAnchorDateKey] = React.useState<string>(todayKey);
   const [weekStartDateKey, setWeekStartDateKey] = React.useState<string>(() => startOfWeekDateKey(todayKey));
-  const [monthStartWeekKey, setMonthStartWeekKey] = React.useState<string>(() => {
+  const [monthStartDateKey, setMonthStartDateKey] = React.useState<string>(() => {
     const p = parseDateKey(todayKey);
-    return startOfWeekDateKey(p ? makeDateKey(p.year, p.month, 1) : todayKey);
+    return p ? makeDateKey(p.year, p.month, 1) : todayKey;
   });
   const [yearStartQuarter, setYearStartQuarter] = React.useState<{ year: number; month: number }>(() => {
     const p = parseDateKey(todayKey);
@@ -685,8 +686,8 @@ export function ScheduleCalendarWorkspace({
     setWeekStartDateKey(startOfWeekDateKey(dk));
     const p = parseDateKey(dk);
     if (p) {
-      setMonthStartWeekKey(startOfWeekDateKey(makeDateKey(p.year, p.month, 1)));
       setYearStartQuarter({ year: p.year, month: 1 });
+      setMonthStartDateKey(makeDateKey(p.year, p.month, 1));
     }
   }, []);
   const initializedAnchor = React.useRef(false);
@@ -824,22 +825,20 @@ export function ScheduleCalendarWorkspace({
     [searchMatchedSchedules, enabledStatuses],
   );
 
-  // Visible date keys for current view (Week uses rolling 7-day window starting at weekStartDateKey).
-  const monthVisibleRows = 6;
-  const monthBufferRows = 6;
-  const monthTotalRows = monthVisibleRows + monthBufferRows * 2;
+  const monthVisibleCols = 31;
+  const monthBufferCols = 31;
   const monthDominantParts = React.useMemo(() => {
-    const midKey = addDaysToDateKey(monthStartWeekKey, 2 * 7 + 3);
+    const midKey = addDaysToDateKey(monthStartDateKey, Math.floor(monthVisibleCols / 2));
     return parseDateKey(midKey) ?? anchorParts;
-  }, [monthStartWeekKey, anchorParts]);
+  }, [monthStartDateKey, anchorParts]);
 
-  // Visible date keys for current view (Week uses rolling 7-day window; Month uses rolling 6-week window).
+  // Visible date keys for current view (Week uses rolling 7-day window; Month uses rolling 31-day swimlane window).
   const visibleDateKeys = React.useMemo(() => {
     if (viewMode === "day") return [anchorDateKey];
     if (viewMode === "week") return buildRollingDateKeys(weekStartDateKey, 7);
-    if (viewMode === "month") return buildRollingDateKeys(monthStartWeekKey, monthVisibleRows * 7);
+    if (viewMode === "month") return buildRollingDateKeys(monthStartDateKey, monthVisibleCols);
     return [];
-  }, [viewMode, anchorDateKey, weekStartDateKey, monthStartWeekKey]);
+  }, [viewMode, anchorDateKey, weekStartDateKey, monthStartDateKey]);
 
   const timeGridVisibleCols = viewMode === "day" ? 1 : 7;
   const timeGridBufferCols = viewMode === "day" ? 3 : 7;
@@ -864,30 +863,19 @@ export function ScheduleCalendarWorkspace({
     [locale],
   );
 
-  // Month view: 18 continuous week rows [6 buffer above, 6 visible, 6 buffer below] so each week glides 1:1.
-  const monthTrackWeeks = React.useMemo(() => {
+  const monthTrackDateKeys = React.useMemo(() => {
     if (viewMode !== "month") return [];
-    const startKey = addDaysToDateKey(monthStartWeekKey, -monthBufferRows * 7);
-    return Array.from({ length: monthTotalRows }, (_, rowIdx) => {
-      const weekStart = addDaysToDateKey(startKey, rowIdx * 7);
-      return {
-        weekStart,
-        days: buildRollingDateKeys(weekStart, 7),
-      };
-    });
-  }, [viewMode, monthStartWeekKey, monthTotalRows]);
+    return buildRollingDateKeys(
+      addDaysToDateKey(monthStartDateKey, -monthBufferCols),
+      monthVisibleCols + monthBufferCols * 2,
+    );
+  }, [viewMode, monthStartDateKey]);
 
   const occurrenceDateKeys = React.useMemo(() => {
     if (viewMode === "day" || viewMode === "week") return timeGridDateKeys;
-    if (viewMode === "month") {
-      const keys: string[] = [];
-      for (const row of monthTrackWeeks) {
-        for (const dk of row.days) keys.push(dk);
-      }
-      return keys;
-    }
+    if (viewMode === "month") return monthTrackDateKeys;
     return visibleDateKeys;
-  }, [viewMode, timeGridDateKeys, monthTrackWeeks, visibleDateKeys]);
+  }, [viewMode, timeGridDateKeys, monthTrackDateKeys, visibleDateKeys]);
 
   const occurrences = React.useMemo(
     () =>
@@ -1072,12 +1060,12 @@ export function ScheduleCalendarWorkspace({
     [viewMode],
   );
 
-  const shiftMonthWeeks = React.useCallback((deltaWeeks: number) => {
-    if (deltaWeeks === 0) return;
+  const shiftMonthDays = React.useCallback((deltaDays: number) => {
+    if (deltaDays === 0) return;
     setExpandedOccId(null);
-    setMonthStartWeekKey((prev) => {
-      const next = addDaysToDateKey(prev, deltaWeeks * 7);
-      const mid = parseDateKey(addDaysToDateKey(next, 2 * 7 + 3));
+    setMonthStartDateKey((prev) => {
+      const next = addDaysToDateKey(prev, deltaDays);
+      const mid = parseDateKey(addDaysToDateKey(next, Math.floor(monthVisibleCols / 2)));
       if (mid) {
         const nextAnchor = makeDateKey(mid.year, mid.month, 1);
         setAnchorDateKey(nextAnchor);
@@ -1095,7 +1083,7 @@ export function ScheduleCalendarWorkspace({
       const nextAnchor = makeDateKey(next.year, next.month, 1);
       setAnchorDateKey(nextAnchor);
       setWeekStartDateKey(startOfWeekDateKey(nextAnchor));
-      setMonthStartWeekKey(startOfWeekDateKey(nextAnchor));
+      setMonthStartDateKey(nextAnchor);
       return next;
     });
   }, []);
@@ -1140,13 +1128,12 @@ export function ScheduleCalendarWorkspace({
 
   const monthSlide = useContinuousTrackSlider({
     enabled: viewMode === "month" && !dragState && !expandDrag,
-    axis: "y",
-    crossAxisWheel: true,
+    axis: "x",
     attachKey: viewMode === "month" ? "month" : "",
-    visibleUnits: monthVisibleRows,
-    bufferUnits: monthBufferRows,
-    trackKey: monthStartWeekKey,
-    onShiftUnits: shiftMonthWeeks,
+    visibleUnits: monthVisibleCols,
+    bufferUnits: monthBufferCols,
+    trackKey: monthStartDateKey,
+    onShiftUnits: shiftMonthDays,
     shouldIgnorePointerDown: (target) =>
       Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
     shouldIgnoreWheel: (target) =>
@@ -1195,9 +1182,7 @@ export function ScheduleCalendarWorkspace({
       setExpandedOccId(null);
       if (mode === "month") {
         const p = parseDateKey(anchorDateKey);
-        if (p) {
-          setMonthStartWeekKey(startOfWeekDateKey(makeDateKey(p.year, p.month, 1)));
-        }
+        if (p) setMonthStartDateKey(makeDateKey(p.year, p.month, 1));
       } else if (mode === "year") {
         const p = parseDateKey(anchorDateKey);
         if (p) {
@@ -1219,11 +1204,11 @@ export function ScheduleCalendarWorkspace({
         timeGridSlide.slideByUnits(dir);
       } else if (viewMode === "month") {
         const target = addYearMonth(monthDominantParts.year, monthDominantParts.month, dir);
-        const targetStartWeek = startOfWeekDateKey(makeDateKey(target.year, target.month, 1));
-        const curMs = Date.parse(`${monthStartWeekKey}T00:00:00Z`);
-        const nextMs = Date.parse(`${targetStartWeek}T00:00:00Z`);
-        const deltaWeeks = Math.round((nextMs - curMs) / (7 * 86_400_000));
-        monthSlide.slideByUnits(deltaWeeks || dir * 4);
+        const targetFirst = makeDateKey(target.year, target.month, 1);
+        const curMs = Date.parse(`${monthStartDateKey}T00:00:00Z`);
+        const nextMs = Date.parse(`${targetFirst}T00:00:00Z`);
+        const deltaDays = Math.round((nextMs - curMs) / 86_400_000);
+        monthSlide.slideByUnits(deltaDays || dir * 30);
       } else if (viewMode === "year") {
         yearSlide.slideByUnits(dir * yearVisibleCols);
       }
@@ -1235,7 +1220,7 @@ export function ScheduleCalendarWorkspace({
       yearSlide.slideByUnits,
       monthDominantParts.year,
       monthDominantParts.month,
-      monthStartWeekKey,
+      monthStartDateKey,
       yearVisibleCols,
     ],
   );
@@ -1247,13 +1232,6 @@ export function ScheduleCalendarWorkspace({
       gridTemplateColumns: `repeat(${timeGridTotalCols}, minmax(0, 1fr))`,
     }),
     [timeGridTotalCols, timeGridVisibleCols],
-  );
-  const monthTrackStyle = React.useMemo<React.CSSProperties>(
-    () => ({
-      height: `${(monthTotalRows / monthVisibleRows) * 100}%`,
-      gridTemplateRows: `repeat(${monthTotalRows}, minmax(0, 1fr))`,
-    }),
-    [monthTotalRows, monthVisibleRows],
   );
   const yearTrackStyle = React.useMemo<React.CSSProperties>(
     () => ({
@@ -2312,120 +2290,28 @@ export function ScheduleCalendarWorkspace({
             </div>
           </div>
         ) : viewMode === "month" ? (
-          /* Month Grid View: weekday header pinned; continuous week rows glide smoothly 1 row at a time */
-          <div
-            key="month"
-            ref={monthSlide.containerRef}
-            onPointerDown={monthSlide.onPointerDown}
-            onClickCapture={monthSlide.onClickCapture}
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-contain touch-none select-none"
-          >
-            <div className="grid shrink-0 grid-cols-7 border-b bg-muted/20 text-center text-xs font-medium text-muted-foreground">
-              {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
-                <div key={wd} className="border-r py-1.5 last:border-r-0">
-                  {translate(`schedule.weekday.${wd}`)}
-                </div>
-              ))}
-            </div>
-            <div ref={monthSlide.viewportRef} className="relative min-h-0 flex-1 overflow-hidden">
-              <div
-                ref={monthSlide.gridTrackRef}
-                className="absolute inset-x-0 top-0 grid will-change-transform"
-                style={monthTrackStyle}
-              >
-                {monthTrackWeeks.map((row) => (
-                  <div key={row.weekStart} className="grid min-h-0 grid-cols-7">
-                    {row.days.map((dk) => {
-                      const p = parseDateKey(dk);
-                      const inMonth = p?.year === monthDominantParts.year && p?.month === monthDominantParts.month;
-                      const isToday = dk === todayKey;
-                      const dayEvents = occurrencesByDate.get(dk) ?? [];
-                      const prevWeekParts = parseDateKey(addDaysToDateKey(dk, -7));
-                      const isMonthTopEdge = Boolean(p && prevWeekParts && (p.month !== prevWeekParts.month || p.year !== prevWeekParts.year));
-                      const shortMonth = p
-                        ? dateFormatters.monthShortFmt.format(new Date(Date.UTC(p.year, p.month - 1, 15)))
-                        : "";
-                      return (
-                        <div
-                          key={dk}
-                          onClick={() => onCreateAtSlot(dk, 9 * 60, 10 * 60)}
-                          className={cn(
-                            "flex min-h-0 cursor-pointer flex-col gap-0.5 overflow-hidden border-r border-b p-1 transition-colors hover:bg-muted/20",
-                            !inMonth && "bg-muted/15 text-muted-foreground",
-                            isMonthTopEdge && "border-t border-t-border/90",
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                jumpToDateKey(dk);
-                                selectViewMode("day");
-                              }}
-                              className={cn(
-                                "flex h-6 items-center justify-center rounded-full px-1.5 text-xs font-medium",
-                                p?.day === 1 ? "gap-1" : "w-6 px-0",
-                                isToday ? "bg-blue-600 text-white" : "hover:bg-accent",
-                              )}
-                            >
-                              {p?.day === 1 ? (
-                                <>
-                                  <span className="text-[10px] opacity-80">{shortMonth}</span>
-                                  <span>{p.day}</span>
-                                </>
-                              ) : (
-                                p?.day
-                              )}
-                            </button>
-                          </div>
-                          <div className="space-y-1">
-                            {dayEvents.slice(0, 3).map((ev) => {
-                              const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
-                              return (
-                                <button
-                                  key={ev.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setPopoverTimelineOpen(false);
-                                    setSelectedOccurrence(ev);
-                                  }}
-                                  className={cn(
-                                    "flex w-full items-center gap-1 truncate rounded border px-1.5 py-0.5 text-left text-[11px] font-medium",
-                                    st.card,
-                                  )}
-                                >
-                                  <span className={cn("size-1.5 shrink-0 rounded-full", st.dot)} />
-                                  <span className="truncate">{ev.schedule.name}</span>
-                                  <span className="ml-auto shrink-0 font-mono text-[10px] opacity-75">
-                                    {ev.schedule.start_time.slice(0, 5)}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                            {dayEvents.length > 3 ? (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  jumpToDateKey(dk);
-                                  selectViewMode("day");
-                                }}
-                                className="px-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                              >
-                                {translate("schedule.calendar.moreEvents", { count: dayEvents.length - 3 })}
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <MonthSwimlaneView
+            slide={monthSlide}
+            trackDateKeys={monthTrackDateKeys}
+            visibleStartIdx={monthBufferCols}
+            visibleCount={monthVisibleCols}
+            dominantMonth={{ year: monthDominantParts.year, month: monthDominantParts.month }}
+            monthShortFmt={dateFormatters.monthShortFmt}
+            todayKey={todayKey}
+            anchorDateKey={anchorDateKey}
+            schedules={visibleSchedules}
+            occurrences={occurrences}
+            selectedOccurrenceId={selectedOccurrence?.id ?? null}
+            onSelectOccurrence={(occ) => {
+              setPopoverTimelineOpen(false);
+              setSelectedOccurrence(occ);
+            }}
+            onSelectDay={(dk) => {
+              jumpToDateKey(dk);
+              selectViewMode("day");
+            }}
+            onCreateAtSlot={onCreateAtSlot}
+          />
         ) : (
           /* Week & Day Time Grid View: 64px time axis stays fixed while adjacent day columns glide smoothly */
           <div
