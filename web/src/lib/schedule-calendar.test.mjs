@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildRollingDateKeys,
   buildScheduleInputFromDrag,
   buildWeekDateKeys,
   expandSchedulesForDateKeys,
@@ -25,6 +26,9 @@ test("weekly, cross-midnight, open-ended, and timezone shift expansion work accu
   const weekKeys = buildWeekDateKeys("2026-12-02"); // Mon 2026-11-30 .. Sun 2026-12-06
   assert.equal(weekKeys[0], "2026-11-30");
   assert.equal(weekKeys[6], "2026-12-06");
+  const rolling = buildRollingDateKeys("2026-12-01", 7);
+  assert.equal(rolling[0], "2026-12-01");
+  assert.equal(rolling[6], "2026-12-07");
 
   const schedules = [
     {
@@ -69,6 +73,11 @@ test("weekly, cross-midnight, open-ended, and timezone shift expansion work accu
   assert.equal(openOcc.length, 1);
   assert.equal(openOcc[0].allDay, true);
   assert.equal(openOcc[0].dateKey, "2026-12-02");
+
+  // Full-year expansion (365 days) must include December, not stop at 60 days.
+  const yearDays = buildRollingDateKeys("2026-01-01", 365);
+  const yearOccs = expandSchedulesForDateKeys([schedules[1]], yearDays, 480, 480);
+  assert.ok(yearOccs.some((o) => o.dateKey.startsWith("2026-12-")));
 });
 
 test("overlap layout and drag/resize schedule update preserve timezone and weekday", () => {

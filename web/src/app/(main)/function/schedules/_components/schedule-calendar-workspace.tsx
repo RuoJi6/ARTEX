@@ -7,12 +7,16 @@ import Link from "next/link";
 import type { TFunction } from "i18next";
 import {
   CalendarIcon,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClockIcon,
   CopyIcon,
   HistoryIcon,
   ListChecksIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   PencilIcon,
   Play,
@@ -36,8 +40,8 @@ import type { ScheduleInput } from "@/lib/api";
 import {
   addDaysToDateKey,
   buildMonthGridDateKeys,
+  buildRollingDateKeys,
   buildScheduleInputFromDrag,
-  buildWeekDateKeys,
   type CalendarClockMode,
   type CalendarEventOccurrence,
   type CalendarViewMode,
@@ -48,13 +52,15 @@ import {
   makeDateKey,
   parseDateKey,
   resolveDisplayOffsetMinutes,
+  startOfWeekDateKey,
   toZonedParts,
 } from "@/lib/schedule-calendar";
 import { scheduleDisplay } from "@/lib/schedule-display";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const HOUR_HEIGHT = 56; // px per hour
+const EXPANDED_HOUR_HEIGHT = 52; // px per hour in expanded mode
+const MIN_FIT_HOUR_HEIGHT = 22; // minimum px per hour in auto-fit mode
 const ALL_STATUSES: TaskSchedule["status"][] = ["running", "waiting", "outside", "paused", "completed", "error"];
 
 const STATUS_STYLE: Record<
@@ -106,7 +112,6 @@ const STATUS_STYLE: Record<
 
 type DragState = {
   occurrence: CalendarEventOccurrence;
-  mode: "move" | "resize";
   originClientX: number;
   originClientY: number;
   originDayIndex: number;
@@ -116,6 +121,471 @@ type DragState = {
   moved: boolean;
 };
 
+type ExpandDragState = {
+  occId: string;
+  originY: number;
+  deltaY: number;
+  wasExpanded: boolean;
+};
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+
+function addYearMonth(year: number, month: number, deltaMonths: number): { year: number; month: number } {
+  const d = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+}
+
+// Unified continuous track slider (horizontal or vertical) for Day, Week, Month, Year, and Mini Calendar:
+// keeps fixed chrome (time axis / weekday headers / sidebar) pinned while individual day columns,
+// week rows, or quarter columns glide smoothly 1:1 into view and snap onto exact unit boundaries.
+function useContinuousTrackSlider({
+  enabled,
+  axis = "x",
+  crossAxisWheel = false,
+  attachKey,
+  visibleUnits,
+  bufferUnits,
+  trackKey,
+  onShiftUnits,
+  shouldIgnorePointerDown,
+  shouldIgnoreWheel,
+}: {
+  enabled: boolean;
+  axis?: "x" | "y";
+  crossAxisWheel?: boolean;
+  attachKey: string;
+  visibleUnits: number;
+  bufferUnits: number;
+  trackKey: string;
+  onShiftUnits: (deltaUnits: number) => void;
+  shouldIgnorePointerDown?: (target: HTMLElement | null) => boolean;
+  shouldIgnoreWheel?: (target: HTMLElement | null) => boolean;
+}) {
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const viewportRef = React.useRef<HTMLDivElement | null>(null);
+  const headerTrackRef = React.useRef<HTMLDivElement>(null);
+  const allDayTrackRef = React.useRef<HTMLDivElement>(null);
+  const gridTrackRef = React.useRef<HTMLDivElement>(null);
+
+  const totalUnits = visibleUnits + bufferUnits * 2;
+  const basePct = (bufferUnits / totalUnits) * 100;
+
+  const enabledRef = React.useRef(enabled);
+  enabledRef.current = enabled;
+  const axisRef = React.useRef(axis);
+  axisRef.current = axis;
+  const crossAxisRef = React.useRef(crossAxisWheel);
+  crossAxisRef.current = crossAxisWheel;
+  const visibleUnitsRef = React.useRef(visibleUnits);
+  visibleUnitsRef.current = visibleUnits;
+  const bufferUnitsRef = React.useRef(bufferUnits);
+  bufferUnitsRef.current = bufferUnits;
+  const basePctRef = React.useRef(basePct);
+  basePctRef.current = basePct;
+  const onShiftUnitsRef = React.useRef(onShiftUnits);
+  onShiftUnitsRef.current = onShiftUnits;
+  const ignorePointerRef = React.useRef(shouldIgnorePointerDown);
+  ignorePointerRef.current = shouldIgnorePointerDown;
+  const ignoreWheelRef = React.useRef(shouldIgnoreWheel);
+  ignoreWheelRef.current = shouldIgnoreWheel;
+
+  const offsetPxRef = React.useRef(0);
+  const pendingWrapPxRef = React.useRef(0);
+  const drawRafRef = React.useRef<number | null>(null);
+  const snapRafRef = React.useRef<number | null>(null);
+  const snapPendingCommitRef = React.useRef<(() => void) | null>(null);
+  const suppressClickUntilRef = React.useRef(0);
+
+  const getUnitSize = React.useCallback(() => {
+    if (axisRef.current === "y") {
+      const h = viewportRef.current?.clientHeight || containerRef.current?.clientHeight || 0;
+      if (h > 0) return h / visibleUnitsRef.current;
+      return 100;
+    }
+    const w = viewportRef.current?.clientWidth || containerRef.current?.clientWidth || 0;
+    if (w > 0) return w / visibleUnitsRef.current;
+    return visibleUnitsRef.current === 1 ? 420 : 140;
+  }, []);
+
+  const getSnapThreshold = React.useCallback(
+    (unitSize: number, wrappedInGesture: boolean) => {
+      if (visibleUnitsRef.current === 1) {
+        return wrappedInGesture ? Math.min(unitSize * 0.35, 160) : Math.min(unitSize * 0.18, 120);
+      }
+      return wrappedInGesture ? Math.min(unitSize * 0.38, 140) : Math.min(unitSize * 0.22, 88);
+    },
+    [],
+  );
+
+  const applyOffsetNow = React.useCallback((px: number) => {
+    offsetPxRef.current = px;
+    const unitSize = getUnitSize();
+    const maxDomPx = Math.max(unitSize * 0.5, (bufferUnitsRef.current - 0.05) * unitSize);
+    const visualPx = Math.max(-maxDomPx, Math.min(maxDomPx, px));
+    const pct = basePctRef.current;
+    const transform =
+      axisRef.current === "y"
+        ? Math.abs(visualPx) < 0.05
+          ? `translate3d(0, -${pct}%, 0)`
+          : `translate3d(0, calc(-${pct}% + ${visualPx.toFixed(2)}px), 0)`
+        : Math.abs(visualPx) < 0.05
+          ? `translate3d(-${pct}%, 0, 0)`
+          : `translate3d(calc(-${pct}% + ${visualPx.toFixed(2)}px), 0, 0)`;
+    if (headerTrackRef.current) headerTrackRef.current.style.transform = transform;
+    if (allDayTrackRef.current) allDayTrackRef.current.style.transform = transform;
+    if (gridTrackRef.current) gridTrackRef.current.style.transform = transform;
+  }, [getUnitSize]);
+
+  const scheduleDraw = React.useCallback(() => {
+    if (drawRafRef.current !== null) return;
+    drawRafRef.current = window.requestAnimationFrame(() => {
+      drawRafRef.current = null;
+      applyOffsetNow(offsetPxRef.current);
+    });
+  }, [applyOffsetNow]);
+
+  const cancelAnimations = React.useCallback((commitInFlight = false) => {
+    if (drawRafRef.current !== null) {
+      window.cancelAnimationFrame(drawRafRef.current);
+      drawRafRef.current = null;
+    }
+    if (snapRafRef.current !== null) {
+      window.cancelAnimationFrame(snapRafRef.current);
+      snapRafRef.current = null;
+    }
+    const pendingCommit = snapPendingCommitRef.current;
+    snapPendingCommitRef.current = null;
+    if (commitInFlight && pendingCommit) {
+      pendingCommit();
+    }
+  }, []);
+
+  const clampStepOffset = React.useCallback((rawLogical: number, unitSize: number) => {
+    const maxTravel = Math.max(unitSize, (bufferUnitsRef.current - 0.5) * unitSize);
+    const maxDomPx = Math.max(unitSize * 0.5, (bufferUnitsRef.current - 0.08) * unitSize);
+    const clampedLogical = Math.max(-maxTravel, Math.min(maxTravel, rawLogical));
+    const rawDom = clampedLogical - pendingWrapPxRef.current;
+    return Math.max(-maxDomPx, Math.min(maxDomPx, rawDom));
+  }, []);
+
+  const maybeWrapLive = React.useCallback((): number => {
+    const unitSize = getUnitSize();
+    const logical = offsetPxRef.current + pendingWrapPxRef.current;
+    if (Math.abs(logical) < unitSize) return 0;
+    const maxBuf = Math.max(1, bufferUnitsRef.current - 1);
+    const rawSteps = logical > 0 ? -Math.floor(logical / unitSize) : Math.floor(-logical / unitSize);
+    const steps = Math.max(-maxBuf, Math.min(maxBuf, rawSteps));
+    if (steps === 0) return 0;
+    pendingWrapPxRef.current += steps * unitSize;
+    onShiftUnitsRef.current(steps);
+    return steps;
+  }, [getUnitSize]);
+
+  const animateToDomOffset = React.useCallback(
+    (targetDomPx: number, durationMs: number, onDone?: () => void) => {
+      cancelAnimations(false);
+      const startPx = offsetPxRef.current;
+      const delta = targetDomPx - startPx;
+      if (Math.abs(delta) < 0.5 || durationMs <= 0) {
+        applyOffsetNow(targetDomPx);
+        onDone?.();
+        return;
+      }
+      const startTime = performance.now();
+      const finish = () => {
+        snapRafRef.current = null;
+        snapPendingCommitRef.current = null;
+        applyOffsetNow(targetDomPx);
+        onDone?.();
+      };
+      snapPendingCommitRef.current = () => {
+        applyOffsetNow(targetDomPx);
+        onDone?.();
+      };
+      const tick = (now: number) => {
+        const t = Math.min(1, (now - startTime) / durationMs);
+        const eased = 1 - (1 - t) * (1 - t) * (1 - t);
+        applyOffsetNow(startPx + delta * eased);
+        if (t < 1) {
+          snapRafRef.current = window.requestAnimationFrame(tick);
+        } else {
+          finish();
+        }
+      };
+      snapRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [applyOffsetNow, cancelAnimations],
+  );
+
+  const snapToNearestUnit = React.useCallback(
+    (wrappedInGesture: boolean, quickFlickDir: -1 | 0 | 1 = 0) => {
+      const unitSize = getUnitSize();
+      const logical = offsetPxRef.current + pendingWrapPxRef.current;
+      const threshold = getSnapThreshold(unitSize, wrappedInGesture);
+
+      let stepUnits = 0;
+      if (quickFlickDir !== 0 && !wrappedInGesture) {
+        stepUnits = quickFlickDir;
+      } else if (Math.abs(logical) >= threshold) {
+        stepUnits =
+          logical > 0
+            ? -Math.max(1, Math.round(logical / unitSize))
+            : Math.max(1, Math.round(-logical / unitSize));
+      }
+      const maxStep = Math.max(1, bufferUnitsRef.current);
+      stepUnits = Math.max(-maxStep, Math.min(maxStep, stepUnits));
+
+      const targetLogical = -stepUnits * unitSize;
+      const targetDom = targetLogical - pendingWrapPxRef.current;
+      const distRatio = Math.min(1, Math.abs(targetDom - offsetPxRef.current) / Math.max(1, unitSize));
+      const duration = stepUnits === 0 ? 150 : Math.round(170 + distRatio * 70);
+
+      animateToDomOffset(targetDom, duration, () => {
+        if (stepUnits !== 0) {
+          pendingWrapPxRef.current += stepUnits * unitSize;
+          onShiftUnitsRef.current(stepUnits);
+        } else if (pendingWrapPxRef.current === 0) {
+          applyOffsetNow(0);
+        }
+      });
+    },
+    [animateToDomOffset, applyOffsetNow, getUnitSize, getSnapThreshold],
+  );
+
+  const slideByUnits = React.useCallback(
+    (deltaUnits: number) => {
+      if (deltaUnits === 0) return;
+      cancelAnimations(true);
+      const unitSize = getUnitSize();
+      const maxBuf = bufferUnitsRef.current;
+      if (Math.abs(deltaUnits) > maxBuf) {
+        pendingWrapPxRef.current = 0;
+        applyOffsetNow(0);
+        onShiftUnitsRef.current(deltaUnits);
+        return;
+      }
+      const targetDom = -deltaUnits * unitSize - pendingWrapPxRef.current;
+      const duration = Math.abs(deltaUnits) > 1 ? 250 : 200;
+      animateToDomOffset(targetDom, duration, () => {
+        pendingWrapPxRef.current += deltaUnits * unitSize;
+        onShiftUnitsRef.current(deltaUnits);
+      });
+    },
+    [animateToDomOffset, applyOffsetNow, cancelAnimations, getUnitSize],
+  );
+
+  // Synchronously reconcile pixel offset when React commits shifted units (zero visual jump).
+  useIsomorphicLayoutEffect(() => {
+    if (!attachKey) return;
+    if (pendingWrapPxRef.current !== 0) {
+      const nextPx = offsetPxRef.current + pendingWrapPxRef.current;
+      pendingWrapPxRef.current = 0;
+      applyOffsetNow(nextPx);
+    } else {
+      applyOffsetNow(offsetPxRef.current);
+    }
+  }, [attachKey, trackKey, applyOffsetNow]);
+
+  // Reset offset cleanly when switching layouts or mounting, and clear inline transforms on cleanup.
+  useIsomorphicLayoutEffect(() => {
+    if (!attachKey) return;
+    const h = headerTrackRef.current;
+    const a = allDayTrackRef.current;
+    const g = gridTrackRef.current;
+    cancelAnimations(false);
+    pendingWrapPxRef.current = 0;
+    applyOffsetNow(0);
+    return () => {
+      if (h) h.style.transform = "";
+      if (a) a.style.transform = "";
+      if (g) g.style.transform = "";
+    };
+  }, [attachKey, axis, visibleUnits, bufferUnits, applyOffsetNow, cancelAnimations]);
+
+  React.useEffect(() => () => cancelAnimations(false), [cancelAnimations]);
+
+  // Non-passive wheel listener: 1:1 continuous unit gliding on trackpad / wheel.
+  React.useEffect(() => {
+    if (!attachKey) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    let wrappedInGesture = false;
+    let idleTimer: number | null = null;
+
+    const onWheel = (e: WheelEvent) => {
+      if (!enabledRef.current) return;
+      if (ignoreWheelRef.current?.(e.target as HTMLElement | null)) return;
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      let delta = 0;
+      if (axisRef.current === "y") {
+        if (absY >= absX && absY > 0.5) {
+          delta = e.deltaY;
+        } else if (crossAxisRef.current && absX > absY * 1.15 && absX > 0.5) {
+          delta = e.deltaX;
+        } else {
+          return;
+        }
+      } else {
+        if (absX > absY * 1.15 && absX > 0.5) {
+          delta = e.deltaX;
+        } else if (e.shiftKey && absY > 0.5) {
+          delta = e.deltaY;
+        } else {
+          return;
+        }
+      }
+
+      if (e.deltaMode === 1) delta *= 24;
+      else if (e.deltaMode === 2) delta *= 120;
+
+      e.preventDefault();
+      cancelAnimations(false);
+
+      const unitSize = getUnitSize();
+      const rawLogical = offsetPxRef.current + pendingWrapPxRef.current - delta * 0.9;
+      offsetPxRef.current = clampStepOffset(rawLogical, unitSize);
+
+      if (maybeWrapLive() !== 0) {
+        wrappedInGesture = true;
+      }
+      scheduleDraw();
+
+      const snapThreshold = getSnapThreshold(unitSize, wrappedInGesture);
+      const currentLogical = offsetPxRef.current + pendingWrapPxRef.current;
+      const isInertiaDust = Math.abs(delta) < 2 && Math.abs(currentLogical) >= snapThreshold;
+      if (!isInertiaDust || idleTimer === null) {
+        if (idleTimer !== null) window.clearTimeout(idleTimer);
+        idleTimer = window.setTimeout(() => {
+          idleTimer = null;
+          const didWrap = wrappedInGesture;
+          wrappedInGesture = false;
+          snapToNearestUnit(didWrap, 0);
+        }, 90);
+      }
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      if (idleTimer !== null) window.clearTimeout(idleTimer);
+    };
+  }, [attachKey, cancelAnimations, clampStepOffset, getUnitSize, getSnapThreshold, maybeWrapLive, scheduleDraw, snapToNearestUnit]);
+
+  // Unified pointer (mouse + touch + pen) 1:1 continuous unit drag.
+  const onPointerDown = React.useCallback(
+    (e: React.PointerEvent) => {
+      if (!enabledRef.current) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (ignorePointerRef.current?.(target)) return;
+
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startTime = Date.now();
+      let lockMode: "pending" | "active-x" | "active-y" | "ignored" = "pending";
+      let prevClientX = startX;
+      let prevClientY = startY;
+      let totalDelta = 0;
+      let wrappedInGesture = false;
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleCancel);
+      };
+
+      const handleMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+
+        if (lockMode === "pending") {
+          if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+          if (axisRef.current === "y") {
+            if (Math.abs(dy) >= Math.abs(dx)) {
+              lockMode = "active-y";
+            } else if (crossAxisRef.current) {
+              lockMode = "active-x";
+            } else {
+              lockMode = "ignored";
+              cleanup();
+              return;
+            }
+          } else {
+            if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+              lockMode = "active-x";
+            } else {
+              lockMode = "ignored";
+              cleanup();
+              return;
+            }
+          }
+          cancelAnimations(false);
+          prevClientX = ev.clientX;
+          prevClientY = ev.clientY;
+        }
+
+        if (lockMode === "active-x" || lockMode === "active-y") {
+          const stepPx = lockMode === "active-y" ? ev.clientY - prevClientY : ev.clientX - prevClientX;
+          prevClientX = ev.clientX;
+          prevClientY = ev.clientY;
+          totalDelta = lockMode === "active-y" ? dy : dx;
+          const unitSize = getUnitSize();
+          const rawLogical = offsetPxRef.current + pendingWrapPxRef.current + stepPx;
+          offsetPxRef.current = clampStepOffset(rawLogical, unitSize);
+          if (maybeWrapLive() !== 0) {
+            wrappedInGesture = true;
+          }
+          scheduleDraw();
+        }
+      };
+
+      const handleUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+        if (lockMode !== "active-x" && lockMode !== "active-y") return;
+        suppressClickUntilRef.current = Date.now() + 260;
+        const elapsed = Date.now() - startTime;
+        const quickFlickDir: -1 | 0 | 1 =
+          !wrappedInGesture && Math.abs(totalDelta) >= 22 && elapsed < 220 ? (totalDelta < 0 ? 1 : -1) : 0;
+        snapToNearestUnit(wrappedInGesture, quickFlickDir);
+      };
+
+      const handleCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+        if (lockMode === "active-x" || lockMode === "active-y") snapToNearestUnit(wrappedInGesture, 0);
+      };
+
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleCancel);
+    },
+    [cancelAnimations, clampStepOffset, getUnitSize, maybeWrapLive, scheduleDraw, snapToNearestUnit],
+  );
+
+  const onClickCapture = React.useCallback((e: React.MouseEvent) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, []);
+
+  return {
+    containerRef,
+    viewportRef,
+    headerTrackRef,
+    allDayTrackRef,
+    gridTrackRef,
+    slideByUnits,
+    onPointerDown,
+    onClickCapture,
+  };
+}
 function formatDurationBadge(minutes: number, translate: TFunction): string {
   const safe = Math.max(0, Math.round(minutes));
   const h = Math.floor(safe / 60);
@@ -200,13 +670,32 @@ export function ScheduleCalendarWorkspace({
 
   const [viewMode, setViewMode] = React.useState<CalendarViewMode>("week");
   const [anchorDateKey, setAnchorDateKey] = React.useState<string>(todayKey);
+  const [weekStartDateKey, setWeekStartDateKey] = React.useState<string>(() => startOfWeekDateKey(todayKey));
+  const [monthStartWeekKey, setMonthStartWeekKey] = React.useState<string>(() => {
+    const p = parseDateKey(todayKey);
+    return startOfWeekDateKey(p ? makeDateKey(p.year, p.month, 1) : todayKey);
+  });
+  const [yearStartQuarter, setYearStartQuarter] = React.useState<{ year: number; month: number }>(() => {
+    const p = parseDateKey(todayKey);
+    return { year: p?.year ?? nowParts.year, month: 1 };
+  });
+  const [yearVisibleCols, setYearVisibleCols] = React.useState<number>(4);
+  const jumpToDateKey = React.useCallback((dk: string) => {
+    setAnchorDateKey(dk);
+    setWeekStartDateKey(startOfWeekDateKey(dk));
+    const p = parseDateKey(dk);
+    if (p) {
+      setMonthStartWeekKey(startOfWeekDateKey(makeDateKey(p.year, p.month, 1)));
+      setYearStartQuarter({ year: p.year, month: 1 });
+    }
+  }, []);
   const initializedAnchor = React.useRef(false);
   React.useEffect(() => {
     if (!initializedAnchor.current && serverTimeISO) {
       initializedAnchor.current = true;
-      setAnchorDateKey(todayKey);
+      jumpToDateKey(todayKey);
     }
-  }, [serverTimeISO, todayKey]);
+  }, [serverTimeISO, todayKey, jumpToDateKey]);
 
   const anchorParts = parseDateKey(anchorDateKey) ?? {
     year: nowParts.year,
@@ -217,10 +706,13 @@ export function ScheduleCalendarWorkspace({
     year: anchorParts.year,
     month: anchorParts.month,
   });
+  const [miniPickerMode, setMiniPickerMode] = React.useState<"days" | "months" | "years">("days");
+  const [quickJumpYear, setQuickJumpYear] = React.useState(anchorParts.year);
+  const [quickJumpOpen, setQuickJumpOpen] = React.useState(false);
   React.useEffect(() => {
     setMiniMonth({ year: anchorParts.year, month: anchorParts.month });
+    setQuickJumpYear(anchorParts.year);
   }, [anchorParts.year, anchorParts.month]);
-
   const [enabledStatuses, setEnabledStatuses] = React.useState<Record<TaskSchedule["status"], boolean>>({
     running: true,
     waiting: true,
@@ -232,18 +724,66 @@ export function ScheduleCalendarWorkspace({
   const [selectedOccurrence, setSelectedOccurrence] = React.useState<CalendarEventOccurrence | null>(null);
   const [popoverTimelineOpen, setPopoverTimelineOpen] = React.useState(false);
   const [dragState, setDragState] = React.useState<DragState | null>(null);
+  const [expandedOccId, setExpandedOccId] = React.useState<string | null>(null);
+  const [expandDrag, setExpandDrag] = React.useState<ExpandDragState | null>(null);
+  const [gridDensity, setGridDensity] = React.useState<"fit" | "comfortable">("fit");
+  const [sidebarOpen, setSidebarOpen] = React.useState(true);
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("artex.schedule.calendar.sidebar-open");
+      if (saved === "false") setSidebarOpen(false);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("artex.schedule.calendar.sidebar-open", next ? "true" : "false");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [gridViewportHeight, setGridViewportHeight] = React.useState(0);
   const gridBodyRef = React.useRef<HTMLDivElement>(null);
   const dayColumnsRef = React.useRef<HTMLDivElement>(null);
 
-  // Scroll the week/day time grid near current server hour (or 07:00) on view entry.
   React.useEffect(() => {
     if (viewMode !== "week" && viewMode !== "day") return;
     const el = gridBodyRef.current;
     if (!el) return;
-    const targetHour = Math.max(0, Math.min(18, nowParts.hour >= 6 ? nowParts.hour - 2 : 7));
-    el.scrollTop = targetHour * HOUR_HEIGHT;
-  }, [viewMode]); // intentionally run on view switch
+    const updateHeight = () => {
+      const h = el.clientHeight;
+      if (h > 0) setGridViewportHeight(h);
+    };
+    updateHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode]);
 
+  const hourHeight = React.useMemo(() => {
+    if (gridDensity === "comfortable") return EXPANDED_HOUR_HEIGHT;
+    if (gridViewportHeight <= 0) return 26;
+    return Math.max(MIN_FIT_HOUR_HEIGHT, gridViewportHeight / 24);
+  }, [gridDensity, gridViewportHeight]);
+
+  // Scroll the week/day time grid near current server hour when in expanded mode.
+  React.useEffect(() => {
+    if (viewMode !== "week" && viewMode !== "day") return;
+    const el = gridBodyRef.current;
+    if (!el) return;
+    if (gridDensity === "fit") {
+      el.scrollTop = 0;
+      return;
+    }
+    const targetHour = Math.max(0, Math.min(18, nowParts.hour >= 6 ? nowParts.hour - 2 : 7));
+    el.scrollTop = targetHour * EXPANDED_HOUR_HEIGHT;
+  }, [viewMode, gridDensity]); // intentionally run on view/density switch
   const taskById = React.useMemo(() => {
     const map = new Map<number, Task>();
     for (const t of tasks) {
@@ -284,31 +824,167 @@ export function ScheduleCalendarWorkspace({
     [searchMatchedSchedules, enabledStatuses],
   );
 
-  // Visible date keys for current view.
+  // Visible date keys for current view (Week uses rolling 7-day window starting at weekStartDateKey).
+  const monthVisibleRows = 6;
+  const monthBufferRows = 6;
+  const monthTotalRows = monthVisibleRows + monthBufferRows * 2;
+  const monthDominantParts = React.useMemo(() => {
+    const midKey = addDaysToDateKey(monthStartWeekKey, 2 * 7 + 3);
+    return parseDateKey(midKey) ?? anchorParts;
+  }, [monthStartWeekKey, anchorParts]);
+
+  // Visible date keys for current view (Week uses rolling 7-day window; Month uses rolling 6-week window).
   const visibleDateKeys = React.useMemo(() => {
     if (viewMode === "day") return [anchorDateKey];
-    if (viewMode === "week") return buildWeekDateKeys(anchorDateKey);
-    return buildMonthGridDateKeys(anchorParts.year, anchorParts.month);
-  }, [viewMode, anchorDateKey, anchorParts.year, anchorParts.month]);
+    if (viewMode === "week") return buildRollingDateKeys(weekStartDateKey, 7);
+    if (viewMode === "month") return buildRollingDateKeys(monthStartWeekKey, monthVisibleRows * 7);
+    return [];
+  }, [viewMode, anchorDateKey, weekStartDateKey, monthStartWeekKey]);
+
+  const timeGridVisibleCols = viewMode === "day" ? 1 : 7;
+  const timeGridBufferCols = viewMode === "day" ? 3 : 7;
+  const timeGridDateKeys = React.useMemo(() => {
+    if (viewMode !== "day" && viewMode !== "week") return [];
+    const start = viewMode === "week" ? weekStartDateKey : anchorDateKey;
+    return buildRollingDateKeys(
+      addDaysToDateKey(start, -timeGridBufferCols),
+      timeGridVisibleCols + timeGridBufferCols * 2,
+    );
+  }, [viewMode, weekStartDateKey, anchorDateKey, timeGridBufferCols, timeGridVisibleCols]);
+
+  const dateFormatters = React.useMemo(
+    () => ({
+      yearFmt: new Intl.DateTimeFormat(locale, { year: "numeric", timeZone: "UTC" }),
+      monthLongFmt: new Intl.DateTimeFormat(locale, { month: "long", timeZone: "UTC" }),
+      monthShortFmt: new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }),
+      monthYearLongFmt: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" }),
+      monthYearShortFmt: new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", timeZone: "UTC" }),
+      weekdayShortFmt: new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }),
+    }),
+    [locale],
+  );
+
+  // Month view: 18 continuous week rows [6 buffer above, 6 visible, 6 buffer below] so each week glides 1:1.
+  const monthTrackWeeks = React.useMemo(() => {
+    if (viewMode !== "month") return [];
+    const startKey = addDaysToDateKey(monthStartWeekKey, -monthBufferRows * 7);
+    return Array.from({ length: monthTotalRows }, (_, rowIdx) => {
+      const weekStart = addDaysToDateKey(startKey, rowIdx * 7);
+      return {
+        weekStart,
+        days: buildRollingDateKeys(weekStart, 7),
+      };
+    });
+  }, [viewMode, monthStartWeekKey, monthTotalRows]);
+
+  const occurrenceDateKeys = React.useMemo(() => {
+    if (viewMode === "day" || viewMode === "week") return timeGridDateKeys;
+    if (viewMode === "month") {
+      const keys: string[] = [];
+      for (const row of monthTrackWeeks) {
+        for (const dk of row.days) keys.push(dk);
+      }
+      return keys;
+    }
+    return visibleDateKeys;
+  }, [viewMode, timeGridDateKeys, monthTrackWeeks, visibleDateKeys]);
 
   const occurrences = React.useMemo(
-    () => expandSchedulesForDateKeys(visibleSchedules, visibleDateKeys, displayOffset, serverOffset),
-    [visibleSchedules, visibleDateKeys, displayOffset, serverOffset],
+    () =>
+      occurrenceDateKeys.length > 0
+        ? expandSchedulesForDateKeys(visibleSchedules, occurrenceDateKeys, displayOffset, serverOffset)
+        : [],
+    [visibleSchedules, occurrenceDateKeys, displayOffset, serverOffset],
   );
+  // Mini month calendar: 3 adjacent months [prev, current, next] for continuous horizontal sliding.
+  const miniMonthPanes = React.useMemo(() => {
+    return [-1, 0, 1].map((delta) => {
+      const ym = addYearMonth(miniMonth.year, miniMonth.month, delta);
+      return {
+        year: ym.year,
+        month: ym.month,
+        key: `${ym.year}-${ym.month}`,
+        keys: buildMonthGridDateKeys(ym.year, ym.month),
+      };
+    });
+  }, [miniMonth.year, miniMonth.month]);
 
-  // Mini month calendar dots.
-  const miniMonthKeys = React.useMemo(
-    () => buildMonthGridDateKeys(miniMonth.year, miniMonth.month),
-    [miniMonth.year, miniMonth.month],
-  );
-  const miniMonthDotDays = React.useMemo(() => {
-    const occs = expandSchedulesForDateKeys(visibleSchedules, miniMonthKeys, displayOffset, serverOffset);
-    const set = new Set<string>();
-    for (const o of occs) set.add(o.dateKey);
-    return set;
-  }, [visibleSchedules, miniMonthKeys, displayOffset, serverOffset]);
+  const miniMonthCountByDay = React.useMemo(() => {
+    const seen = new Set<string>();
+    const allKeys: string[] = [];
+    for (const pane of miniMonthPanes) {
+      for (const dk of pane.keys) {
+        if (!seen.has(dk)) {
+          seen.add(dk);
+          allKeys.push(dk);
+        }
+      }
+    }
+    const occs = expandSchedulesForDateKeys(visibleSchedules, allKeys, displayOffset, serverOffset);
+    const counts = new Map<string, number>();
+    for (const o of occs) {
+      counts.set(o.dateKey, (counts.get(o.dateKey) ?? 0) + 1);
+    }
+    return counts;
+  }, [visibleSchedules, miniMonthPanes, displayOffset, serverOffset]);
 
-  // Upcoming schedules for "Up next" sidebar list.
+  const yearBufferCols = yearVisibleCols;
+  const yearTotalCols = yearVisibleCols + yearBufferCols * 2;
+  // Year view: continuous quarter columns (3 months stacked per column), gliding 1 quarter column at a time.
+  const yearTrackColumns = React.useMemo(() => {
+    if (viewMode !== "year") return [];
+    const cols: Array<{
+      key: string;
+      year: number;
+      quarter: number;
+      yearLabel: string;
+      months: Array<{ year: number; month: number; title: string; keys: string[] }>;
+    }> = [];
+    const allDaysSet = new Set<string>();
+    for (let idx = -yearBufferCols; idx < yearVisibleCols + yearBufferCols; idx++) {
+      const qStart = addYearMonth(yearStartQuarter.year, yearStartQuarter.month, idx * 3);
+      const quarter = Math.floor((qStart.month - 1) / 3) + 1;
+      const months: Array<{ year: number; month: number; title: string; keys: string[] }> = [];
+      for (let offset = 0; offset < 3; offset++) {
+        const ym = addYearMonth(qStart.year, qStart.month, offset);
+        const daysInMonth = new Date(Date.UTC(ym.year, ym.month, 0)).getUTCDate();
+        for (let d = 1; d <= daysInMonth; d++) {
+          allDaysSet.add(makeDateKey(ym.year, ym.month, d));
+        }
+        months.push({
+          year: ym.year,
+          month: ym.month,
+          title: dateFormatters.monthLongFmt.format(new Date(Date.UTC(ym.year, ym.month - 1, 15))),
+          keys: buildMonthGridDateKeys(ym.year, ym.month),
+        });
+      }
+      cols.push({
+        key: `${qStart.year}-Q${quarter}`,
+        year: qStart.year,
+        quarter,
+        yearLabel: dateFormatters.yearFmt.format(new Date(Date.UTC(qStart.year, 0, 15))),
+        months,
+      });
+    }
+    const occs = expandSchedulesForDateKeys(visibleSchedules, Array.from(allDaysSet), displayOffset, serverOffset);
+    const dayCounts = new Map<string, number>();
+    const monthScheduleIds = new Map<string, Set<number>>();
+    for (const o of occs) {
+      dayCounts.set(o.dateKey, (dayCounts.get(o.dateKey) ?? 0) + 1);
+      const p = parseDateKey(o.dateKey);
+      if (p) {
+        const ymKey = `${p.year}-${p.month}`;
+        const set = monthScheduleIds.get(ymKey) ?? new Set<number>();
+        set.add(o.scheduleId);
+        monthScheduleIds.set(ymKey, set);
+      }
+    }
+    return cols.map((col) => ({
+      ...col,
+      dayCounts,
+      monthScheduleIds,
+    }));
+  }, [viewMode, yearStartQuarter.year, yearStartQuarter.month, yearVisibleCols, yearBufferCols, visibleSchedules, displayOffset, serverOffset, dateFormatters]);
   const upcomingItems = React.useMemo(() => {
     return visibleSchedules
       .filter((s) => s.enabled && s.status !== "completed" && (s.status === "running" || s.next_start))
@@ -330,10 +1006,18 @@ export function ScheduleCalendarWorkspace({
     return translate("schedule.calendar.inDays", { count: Math.round(hrs / 24) });
   };
 
-  // Period header label (e.g. "Nov – Dec 2026" or "2026年12月").
+  // Period header label (e.g. "Nov – Dec 2026", "2026年12月", or "2026年").
   const headerRangeLabel = React.useMemo(() => {
     const fmtMonthYear = (y: number, m: number) =>
-      new Intl.DateTimeFormat(locale, { year: "numeric", month: "short" }).format(new Date(Date.UTC(y, m - 1, 15)));
+      dateFormatters.monthYearShortFmt.format(new Date(Date.UTC(y, m - 1, 15)));
+    if (viewMode === "year") {
+      const firstY = yearStartQuarter.year;
+      const lastYm = addYearMonth(yearStartQuarter.year, yearStartQuarter.month, yearVisibleCols * 3 - 1);
+      const firstLabel = dateFormatters.yearFmt.format(new Date(Date.UTC(firstY, 0, 15)));
+      if (lastYm.year === firstY) return firstLabel;
+      const lastLabel = dateFormatters.yearFmt.format(new Date(Date.UTC(lastYm.year, 0, 15)));
+      return `${firstLabel} – ${lastLabel}`;
+    }
     if (viewMode === "day") {
       return formatDateValue(anchorDateKey);
     }
@@ -344,55 +1028,341 @@ export function ScheduleCalendarWorkspace({
         if (first.year === last.year && first.month === last.month) {
           return fmtMonthYear(first.year, first.month);
         }
-        const m1 = new Intl.DateTimeFormat(locale, { month: "short" }).format(
-          new Date(Date.UTC(first.year, first.month - 1, 15)),
-        );
-        const m2 = new Intl.DateTimeFormat(locale, { month: "short" }).format(
-          new Date(Date.UTC(last.year, last.month - 1, 15)),
-        );
+        const m1 = dateFormatters.monthShortFmt.format(new Date(Date.UTC(first.year, first.month - 1, 15)));
+        const m2 = dateFormatters.monthShortFmt.format(new Date(Date.UTC(last.year, last.month - 1, 15)));
         return `${m1} – ${m2} ${last.year}`;
       }
     }
-    return new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }).format(
-      new Date(Date.UTC(anchorParts.year, anchorParts.month - 1, 15)),
-    );
-  }, [viewMode, anchorDateKey, visibleDateKeys, anchorParts.year, anchorParts.month, locale, formatDateValue]);
-
-  const navigatePeriod = (dir: -1 | 1) => {
-    if (viewMode === "day") {
-      setAnchorDateKey(addDaysToDateKey(anchorDateKey, dir));
-    } else if (viewMode === "week") {
-      setAnchorDateKey(addDaysToDateKey(anchorDateKey, dir * 7));
-    } else {
-      const d = new Date(Date.UTC(anchorParts.year, anchorParts.month - 1 + dir, 1));
-      setAnchorDateKey(makeDateKey(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    if (viewMode === "month") {
+      return dateFormatters.monthYearLongFmt.format(
+        new Date(Date.UTC(monthDominantParts.year, monthDominantParts.month - 1, 15)),
+      );
     }
-  };
+    return dateFormatters.monthYearLongFmt.format(new Date(Date.UTC(anchorParts.year, anchorParts.month - 1, 15)));
+  }, [
+    viewMode,
+    yearStartQuarter.year,
+    yearStartQuarter.month,
+    yearVisibleCols,
+    anchorDateKey,
+    visibleDateKeys,
+    monthDominantParts.year,
+    monthDominantParts.month,
+    anchorParts.year,
+    anchorParts.month,
+    dateFormatters,
+    formatDateValue,
+  ]);
 
-  const shiftMiniMonth = (dir: -1 | 1) => {
-    const d = new Date(Date.UTC(miniMonth.year, miniMonth.month - 1 + dir, 1));
-    setMiniMonth({ year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 });
-  };
+  const shiftTimeGridDays = React.useCallback(
+    (deltaDays: number) => {
+      if (deltaDays === 0) return;
+      setExpandedOccId(null);
+      if (viewMode === "week") {
+        setWeekStartDateKey((prev) => addDaysToDateKey(prev, deltaDays));
+        setAnchorDateKey((prev) => addDaysToDateKey(prev, deltaDays));
+      } else {
+        setAnchorDateKey((prev) => {
+          const next = addDaysToDateKey(prev, deltaDays);
+          setWeekStartDateKey(startOfWeekDateKey(next));
+          return next;
+        });
+      }
+    },
+    [viewMode],
+  );
 
-  // Drag-to-move and drag-to-resize handlers for Week/Day grid.
+  const shiftMonthWeeks = React.useCallback((deltaWeeks: number) => {
+    if (deltaWeeks === 0) return;
+    setExpandedOccId(null);
+    setMonthStartWeekKey((prev) => {
+      const next = addDaysToDateKey(prev, deltaWeeks * 7);
+      const mid = parseDateKey(addDaysToDateKey(next, 2 * 7 + 3));
+      if (mid) {
+        const nextAnchor = makeDateKey(mid.year, mid.month, 1);
+        setAnchorDateKey(nextAnchor);
+        setWeekStartDateKey(startOfWeekDateKey(nextAnchor));
+      }
+      return next;
+    });
+  }, []);
+
+  const shiftYearQuarters = React.useCallback((deltaQuarters: number) => {
+    if (deltaQuarters === 0) return;
+    setExpandedOccId(null);
+    setYearStartQuarter((prev) => {
+      const next = addYearMonth(prev.year, prev.month, deltaQuarters * 3);
+      const nextAnchor = makeDateKey(next.year, next.month, 1);
+      setAnchorDateKey(nextAnchor);
+      setWeekStartDateKey(startOfWeekDateKey(nextAnchor));
+      setMonthStartWeekKey(startOfWeekDateKey(nextAnchor));
+      return next;
+    });
+  }, []);
+
+  const shiftMiniBySteps = React.useCallback(
+    (delta: number) => {
+      if (delta === 0) return;
+      if (miniPickerMode === "months") {
+        setMiniMonth((prev) => ({ year: prev.year + delta, month: prev.month }));
+        return;
+      }
+      if (miniPickerMode === "years") {
+        setMiniMonth((prev) => ({ year: prev.year + delta * 12, month: prev.month }));
+        return;
+      }
+      setMiniMonth((prev) => addYearMonth(prev.year, prev.month, delta));
+    },
+    [miniPickerMode],
+  );
+
+  const timeGridSlide = useContinuousTrackSlider({
+    enabled: (viewMode === "week" || viewMode === "day") && !dragState && !expandDrag,
+    axis: "x",
+    attachKey: viewMode === "week" || viewMode === "day" ? viewMode : "",
+    visibleUnits: timeGridVisibleCols,
+    bufferUnits: timeGridBufferCols,
+    trackKey: viewMode === "week" ? weekStartDateKey : anchorDateKey,
+    onShiftUnits: shiftTimeGridDays,
+    shouldIgnorePointerDown: (target) =>
+      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
+    shouldIgnoreWheel: (target) =>
+      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+  });
+
+  const setDayColumnsViewportRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      dayColumnsRef.current = node;
+      timeGridSlide.viewportRef.current = node;
+    },
+    [timeGridSlide.viewportRef],
+  );
+
+  const monthSlide = useContinuousTrackSlider({
+    enabled: viewMode === "month" && !dragState && !expandDrag,
+    axis: "y",
+    crossAxisWheel: true,
+    attachKey: viewMode === "month" ? "month" : "",
+    visibleUnits: monthVisibleRows,
+    bufferUnits: monthBufferRows,
+    trackKey: monthStartWeekKey,
+    onShiftUnits: shiftMonthWeeks,
+    shouldIgnorePointerDown: (target) =>
+      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
+    shouldIgnoreWheel: (target) =>
+      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+  });
+
+  const yearSlide = useContinuousTrackSlider({
+    enabled: viewMode === "year" && !dragState && !expandDrag,
+    axis: "x",
+    attachKey: viewMode === "year" ? `year-${yearVisibleCols}` : "",
+    visibleUnits: yearVisibleCols,
+    bufferUnits: yearBufferCols,
+    trackKey: `${yearStartQuarter.year}-${yearStartQuarter.month}`,
+    onShiftUnits: shiftYearQuarters,
+    shouldIgnorePointerDown: (target) =>
+      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
+    shouldIgnoreWheel: (target) =>
+      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+  });
+
+  const yearViewportNodeRef = React.useRef<HTMLDivElement | null>(null);
+  const setYearViewportRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      yearViewportNodeRef.current = node;
+      yearSlide.viewportRef.current = node;
+    },
+    [yearSlide.viewportRef],
+  );
+  React.useEffect(() => {
+    if (viewMode !== "year") return;
+    const el = yearViewportNodeRef.current;
+    if (!el) return;
+    const updateCols = () => {
+      const w = el.clientWidth;
+      if (w > 0) setYearVisibleCols(w < 640 ? 2 : 4);
+    };
+    updateCols();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(updateCols);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode]);
+
+  const selectViewMode = React.useCallback(
+    (mode: CalendarViewMode) => {
+      setExpandedOccId(null);
+      if (mode === "month") {
+        const p = parseDateKey(anchorDateKey);
+        if (p) {
+          setMonthStartWeekKey(startOfWeekDateKey(makeDateKey(p.year, p.month, 1)));
+        }
+      } else if (mode === "year") {
+        const p = parseDateKey(anchorDateKey);
+        if (p) {
+          setYearStartQuarter({ year: p.year, month: 1 });
+        }
+      } else if (mode === "week") {
+        setWeekStartDateKey(startOfWeekDateKey(anchorDateKey));
+      }
+      setViewMode(mode);
+    },
+    [anchorDateKey],
+  );
+
+  const navigatePeriod = React.useCallback(
+    (dir: -1 | 1) => {
+      if (viewMode === "week") {
+        timeGridSlide.slideByUnits(dir * 7);
+      } else if (viewMode === "day") {
+        timeGridSlide.slideByUnits(dir);
+      } else if (viewMode === "month") {
+        const target = addYearMonth(monthDominantParts.year, monthDominantParts.month, dir);
+        const targetStartWeek = startOfWeekDateKey(makeDateKey(target.year, target.month, 1));
+        const curMs = Date.parse(`${monthStartWeekKey}T00:00:00Z`);
+        const nextMs = Date.parse(`${targetStartWeek}T00:00:00Z`);
+        const deltaWeeks = Math.round((nextMs - curMs) / (7 * 86_400_000));
+        monthSlide.slideByUnits(deltaWeeks || dir * 4);
+      } else if (viewMode === "year") {
+        yearSlide.slideByUnits(dir * yearVisibleCols);
+      }
+    },
+    [
+      viewMode,
+      timeGridSlide.slideByUnits,
+      monthSlide.slideByUnits,
+      yearSlide.slideByUnits,
+      monthDominantParts.year,
+      monthDominantParts.month,
+      monthStartWeekKey,
+      yearVisibleCols,
+    ],
+  );
+
+  const timeGridTotalCols = timeGridVisibleCols + timeGridBufferCols * 2;
+  const timeGridTrackStyle = React.useMemo<React.CSSProperties>(
+    () => ({
+      width: `${(timeGridTotalCols / timeGridVisibleCols) * 100}%`,
+      gridTemplateColumns: `repeat(${timeGridTotalCols}, minmax(0, 1fr))`,
+    }),
+    [timeGridTotalCols, timeGridVisibleCols],
+  );
+  const monthTrackStyle = React.useMemo<React.CSSProperties>(
+    () => ({
+      height: `${(monthTotalRows / monthVisibleRows) * 100}%`,
+      gridTemplateRows: `repeat(${monthTotalRows}, minmax(0, 1fr))`,
+    }),
+    [monthTotalRows, monthVisibleRows],
+  );
+  const yearTrackStyle = React.useMemo<React.CSSProperties>(
+    () => ({
+      width: `${(yearTotalCols / yearVisibleCols) * 100}%`,
+      gridTemplateColumns: `repeat(${yearTotalCols}, minmax(0, 1fr))`,
+    }),
+    [yearTotalCols, yearVisibleCols],
+  );
+  const threePaneTrackStyle = React.useMemo<React.CSSProperties>(
+    () => ({
+      width: "300%",
+      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+    }),
+    [],
+  );
+
+  const miniSlide = useContinuousTrackSlider({
+    enabled: sidebarOpen,
+    axis: "x",
+    attachKey: miniPickerMode,
+    visibleUnits: 1,
+    bufferUnits: 1,
+    trackKey: `${miniPickerMode}:${miniMonth.year}-${miniMonth.month}`,
+    onShiftUnits: shiftMiniBySteps,
+    shouldIgnorePointerDown: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+    shouldIgnoreWheel: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+  });
+  const shiftMiniPeriod = miniSlide.slideByUnits;
+  // Keyboard Left/Right arrows navigate period; Escape collapses inline expanded card.
+  React.useEffect(() => {
+    if (viewMode === "list" || selectedOccurrence) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "Escape" && expandedOccId) {
+        e.preventDefault();
+        setExpandedOccId(null);
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        navigatePeriod(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        navigatePeriod(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, selectedOccurrence, expandedOccId, navigatePeriod]);
+
+  const miniYearBlockStart = Math.floor(miniMonth.year / 12) * 12;
+  const shortMonthNames = React.useMemo(
+    () =>
+      Array.from({ length: 12 }, (_, idx) =>
+        dateFormatters.monthShortFmt.format(new Date(Date.UTC(2026, idx, 15))),
+      ),
+    [dateFormatters],
+  );
+
+  // Pull-down / pull-up handle to expand or collapse inline schedule details (never modifies schedule times).
+  React.useEffect(() => {
+    if (!expandDrag) return;
+    const handleMove = (e: PointerEvent) => {
+      const dy = e.clientY - expandDrag.originY;
+      setExpandDrag((prev) => (prev ? { ...prev, deltaY: dy } : null));
+    };
+    const handleUp = (e: PointerEvent) => {
+      const dy = e.clientY - expandDrag.originY;
+      const { occId, wasExpanded } = expandDrag;
+      setExpandDrag(null);
+      if (Math.abs(dy) < 6) {
+        setExpandedOccId((prev) => (prev === occId ? null : occId));
+        return;
+      }
+      if (!wasExpanded && dy >= 24) {
+        setExpandedOccId(occId);
+      } else if (wasExpanded && dy <= -24) {
+        setExpandedOccId(null);
+      }
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp, { once: true });
+    window.addEventListener("pointercancel", handleUp, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+    };
+  }, [expandDrag]);
+
+  // Drag-to-move handler for Week/Day grid event card bodies.
   React.useEffect(() => {
     if (!dragState) return;
     const handleMove = (e: PointerEvent) => {
       const dx = e.clientX - dragState.originClientX;
       const dy = e.clientY - dragState.originClientY;
       const moved = dragState.moved || Math.abs(dx) > 4 || Math.abs(dy) > 4;
-      const deltaMinutes = Math.round(((dy / HOUR_HEIGHT) * 60) / 15) * 15;
+      const deltaMinutes = Math.round(((dy / hourHeight) * 60) / 15) * 15;
 
-      if (dragState.mode === "resize") {
-        const nextEnd = Math.max(
-          dragState.occurrence.startMin + 15,
-          Math.min(1440, dragState.occurrence.endMin + deltaMinutes),
-        );
-        setDragState((prev) => (prev ? { ...prev, previewEndMin: nextEnd, moved } : null));
-        return;
-      }
-
-      // Move mode (supports vertical time shift + horizontal day column shift in Week view)
       let nextDateKey = dragState.occurrence.dateKey;
       if (viewMode === "week" && dayColumnsRef.current) {
         const rect = dayColumnsRef.current.getBoundingClientRect();
@@ -421,7 +1391,6 @@ export function ScheduleCalendarWorkspace({
       const current = dragState;
       setDragState(null);
       if (!current.moved) {
-        // Treat as a click -> open detail popover.
         setPopoverTimelineOpen(false);
         setSelectedOccurrence(current.occurrence);
         return;
@@ -442,14 +1411,16 @@ export function ScheduleCalendarWorkspace({
       void onQuickUpdateSchedule(current.occurrence.scheduleId, payload);
     };
 
+    const handleCancel = () => setDragState(null);
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp, { once: true });
+    window.addEventListener("pointercancel", handleCancel, { once: true });
     return () => {
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleCancel);
     };
-  }, [dragState, viewMode, visibleDateKeys, displayOffset, serverOffset, onQuickUpdateSchedule]);
-
+  }, [dragState, viewMode, visibleDateKeys, displayOffset, serverOffset, onQuickUpdateSchedule, hourHeight]);
   // Keep selectedOccurrence synced if schedule refreshes.
   const activeSelectedSchedule = React.useMemo(() => {
     if (!selectedOccurrence) return null;
@@ -458,11 +1429,22 @@ export function ScheduleCalendarWorkspace({
 
   const gmtLabel = formatGMTOffset(displayOffset);
   const liveClockStr = `${String(nowParts.hour).padStart(2, "0")}:${String(nowParts.minute).padStart(2, "0")}`;
-  const miniMonthTitle = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }).format(
-    new Date(Date.UTC(miniMonth.year, miniMonth.month - 1, 15)),
+  const miniMonthTitle = React.useMemo(
+    () => dateFormatters.monthYearLongFmt.format(new Date(Date.UTC(miniMonth.year, miniMonth.month - 1, 15))),
+    [dateFormatters, miniMonth.year, miniMonth.month],
   );
 
-  // Group occurrences by dateKey.
+  // Group occurrences by dateKey for O(1) lookups across Month, Week and Day views.
+  const occurrencesByDate = React.useMemo(() => {
+    const map = new Map<string, CalendarEventOccurrence[]>();
+    for (const ev of occurrences) {
+      const list = map.get(ev.dateKey) ?? [];
+      list.push(ev);
+      map.set(ev.dateKey, list);
+    }
+    return map;
+  }, [occurrences]);
+
   const allDayByDate = React.useMemo(() => {
     const map = new Map<string, CalendarEventOccurrence[]>();
     for (const ev of occurrences) {
@@ -676,9 +1658,23 @@ export function ScheduleCalendarWorkspace({
   };
 
   return (
-    <div className="flex min-h-[calc(100vh-5rem)] flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-xs lg:flex-row">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex-row">
       {/* Left Sidebar: Search + Mini Month Calendar + Status Filters + Up Next */}
-      <aside className="flex w-full shrink-0 flex-col gap-4 border-b bg-muted/15 p-3.5 lg:w-64 lg:border-r lg:border-b-0">
+      <aside
+        aria-hidden={!sidebarOpen}
+        className={cn(
+          "shrink-0 overflow-hidden bg-muted/15 transition-[width,max-height,opacity] duration-200 ease-out",
+          sidebarOpen
+            ? "max-h-60 w-full border-b opacity-100 lg:max-h-none lg:w-56 lg:border-r lg:border-b-0 xl:w-60"
+            : "pointer-events-none max-h-0 w-full border-b-0 opacity-0 lg:max-h-none lg:w-0 lg:border-r-0",
+        )}
+      >
+        <div
+          className={cn(
+            "flex h-full max-h-60 w-full flex-col gap-3 overflow-y-auto p-3 transition-transform duration-200 ease-out lg:max-h-none lg:w-56 xl:w-60",
+            sidebarOpen ? "translate-x-0" : "-translate-x-2",
+          )}
+        >
         {/* Search */}
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -690,17 +1686,36 @@ export function ScheduleCalendarWorkspace({
           />
         </div>
 
-        {/* Mini Month Calendar */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="font-semibold text-xs">{miniMonthTitle}</span>
+        {/* Mini Month / Year Calendar (supports smooth horizontal swipe + drill-down 年/月/日) */}
+        <div
+          ref={miniSlide.containerRef}
+          className="space-y-2 overflow-hidden overscroll-x-contain touch-pan-y select-none"
+          title={translate("schedule.calendar.swipeHint")}
+          onPointerDown={miniSlide.onPointerDown}
+          onClickCapture={miniSlide.onClickCapture}
+        >
+          <div className="flex items-center justify-between px-1" data-no-calendar-swipe="true">
+            <button
+              type="button"
+              title={translate("schedule.calendar.yearPickerHint")}
+              onClick={() =>
+                setMiniPickerMode((prev) => (prev === "days" ? "months" : prev === "months" ? "years" : "days"))
+              }
+              className="rounded px-1 py-0.5 font-semibold text-xs transition-colors hover:bg-accent"
+            >
+              {miniPickerMode === "days"
+                ? miniMonthTitle
+                : miniPickerMode === "months"
+                  ? dateFormatters.yearFmt.format(new Date(Date.UTC(miniMonth.year, 0, 15)))
+                  : `${miniYearBlockStart} – ${miniYearBlockStart + 11}`}
+            </button>
             <div className="flex items-center gap-0.5">
               <Button
                 type="button"
                 size="icon-xs"
                 variant="ghost"
                 aria-label={translate("schedule.calendar.prevMonth")}
-                onClick={() => shiftMiniMonth(-1)}
+                onClick={() => shiftMiniPeriod(-1)}
               >
                 <ChevronLeft className="size-3.5" />
               </Button>
@@ -709,54 +1724,120 @@ export function ScheduleCalendarWorkspace({
                 size="icon-xs"
                 variant="ghost"
                 aria-label={translate("schedule.calendar.nextMonth")}
-                onClick={() => shiftMiniMonth(1)}
+                onClick={() => shiftMiniPeriod(1)}
               >
                 <ChevronRight className="size-3.5" />
               </Button>
             </div>
           </div>
-          <div className="grid grid-cols-7 text-center text-[10px] font-medium text-muted-foreground">
-            {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
-              <div key={wd} className="py-1">
-                {translate(`schedule.calendar.weekdayShort.${wd}`)}
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-7 gap-y-0.5 text-center text-xs">
-            {miniMonthKeys.map((dk) => {
-              const p = parseDateKey(dk);
-              const inMonth = p?.month === miniMonth.month;
-              const isToday = dk === todayKey;
-              const isSelected = dk === anchorDateKey;
-              const hasDot = miniMonthDotDays.has(dk);
-              return (
-                <button
-                  key={dk}
-                  type="button"
-                  onClick={() => {
-                    setAnchorDateKey(dk);
-                    if (viewMode === "list") setViewMode("week");
-                  }}
-                  className={cn(
-                    "relative mx-auto flex size-7 flex-col items-center justify-center rounded-full text-[11px] transition-colors",
-                    !inMonth && "text-muted-foreground/45",
-                    isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
-                    !isToday && isSelected && "bg-accent font-semibold text-foreground ring-1 ring-border",
-                    !isToday && !isSelected && "hover:bg-accent/70",
-                  )}
-                >
-                  <span>{p?.day}</span>
-                  {hasDot ? (
-                    <span
-                      className={cn(
-                        "absolute bottom-0.5 size-1 rounded-full",
-                        isToday ? "bg-white/90" : "bg-blue-500/75",
-                      )}
-                    />
-                  ) : null}
-                </button>
-              );
-            })}
+          {miniPickerMode === "days" ? (
+            <div className="grid grid-cols-7 text-center text-[10px] font-medium text-muted-foreground">
+              {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
+                <div key={wd} className="py-1">
+                  {translate(`schedule.calendar.weekdayShort.${wd}`)}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <div className="overflow-hidden">
+            <div ref={miniSlide.gridTrackRef} className="grid will-change-transform" style={threePaneTrackStyle}>
+              {miniPickerMode === "years"
+                ? [-1, 0, 1].map((delta) => {
+                    const blockStart = miniYearBlockStart + delta * 12;
+                    return (
+                      <div key={blockStart} className="grid grid-cols-3 gap-1 pt-1">
+                        {Array.from({ length: 12 }, (_, idx) => {
+                          const y = blockStart + idx;
+                          const isCurrent = y === nowParts.year;
+                          const isSelected = y === miniMonth.year;
+                          return (
+                            <button
+                              key={y}
+                              type="button"
+                              onClick={() => {
+                                setMiniMonth((prev) => ({ year: y, month: prev.month }));
+                                jumpToDateKey(makeDateKey(y, miniMonth.month, 1));
+                                setMiniPickerMode("months");
+                              }}
+                              className={cn(
+                                "rounded-md py-1.5 font-medium text-xs transition-colors",
+                                isCurrent && "bg-blue-600 text-white hover:bg-blue-700",
+                                !isCurrent && isSelected && "bg-accent text-foreground ring-1 ring-border",
+                                !isCurrent && !isSelected && "hover:bg-accent/70",
+                              )}
+                            >
+                              {y}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })
+                : miniPickerMode === "months"
+                  ? [-1, 0, 1].map((delta) => {
+                      const paneYear = miniMonth.year + delta;
+                      return (
+                        <div key={paneYear} className="grid grid-cols-3 gap-1 pt-1">
+                          {shortMonthNames.map((label, idx) => {
+                            const m = idx + 1;
+                            const isCurrent = paneYear === nowParts.year && m === nowParts.month;
+                            const isSelected = paneYear === anchorParts.year && m === anchorParts.month;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => {
+                                  setMiniMonth({ year: paneYear, month: m });
+                                  jumpToDateKey(makeDateKey(paneYear, m, 1));
+                                  setMiniPickerMode("days");
+                                  if (viewMode === "list") setViewMode("month");
+                                }}
+                                className={cn(
+                                  "rounded-md py-1.5 font-medium text-xs transition-colors",
+                                  isCurrent && "bg-blue-600 text-white hover:bg-blue-700",
+                                  !isCurrent && isSelected && "bg-accent text-foreground ring-1 ring-border",
+                                  !isCurrent && !isSelected && "hover:bg-accent/70",
+                                )}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })
+                  : miniMonthPanes.map((pane) => (
+                      <div key={pane.key} className="grid grid-cols-7 gap-y-0.5 text-center text-xs">
+                        {pane.keys.map((dk) => {
+                          const p = parseDateKey(dk);
+                          const inMonth = p?.month === pane.month;
+                          const isToday = dk === todayKey;
+                          const isSelected = dk === anchorDateKey;
+                          const dayCount = miniMonthCountByDay.get(dk) ?? 0;
+                          return (
+                            <button
+                              key={dk}
+                              type="button"
+                              title={dayCount > 0 ? translate("schedule.calendar.dayEventCount", { count: dayCount }) : undefined}
+                              onClick={() => {
+                                jumpToDateKey(dk);
+                                if (viewMode === "list" || viewMode === "year") setViewMode("day");
+                              }}
+                              className={cn(
+                                "mx-auto flex size-7 items-center justify-center rounded-full text-[11px] transition-colors",
+                                !inMonth && "text-muted-foreground/45",
+                                isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
+                                !isToday && isSelected && "bg-accent font-semibold text-foreground ring-1 ring-border",
+                                !isToday && !isSelected && "hover:bg-accent/70",
+                              )}
+                            >
+                              {p?.day}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
+            </div>
           </div>
         </div>
 
@@ -826,7 +1907,7 @@ export function ScheduleCalendarWorkspace({
                     key={schedule.id}
                     type="button"
                     onClick={() => {
-                      setAnchorDateKey(nextZoned.dateKey);
+                      jumpToDateKey(nextZoned.dateKey);
                       if (viewMode === "list") setViewMode("week");
                       const matchingOcc = occurrences.find((o) => o.scheduleId === schedule.id) ?? {
                         id: `${schedule.id}:${nextZoned.dateKey}:upnext`,
@@ -862,20 +1943,36 @@ export function ScheduleCalendarWorkspace({
             </div>
           )}
         </div>
+        </div>
       </aside>
 
       {/* Main Right Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
-          {/* Left: Today + arrows + period title */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-3 py-2">
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              aria-label={translate(
+                sidebarOpen ? "schedule.calendar.collapseSidebar" : "schedule.calendar.expandSidebar",
+              )}
+              aria-expanded={sidebarOpen}
+              title={translate(
+                sidebarOpen ? "schedule.calendar.collapseSidebar" : "schedule.calendar.expandSidebar",
+              )}
+              className="h-8 w-8 shrink-0 rounded-md"
+              onClick={toggleSidebar}
+            >
+              {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+            </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
               className="h-8 rounded-md px-3 text-xs font-medium"
-              onClick={() => setAnchorDateKey(todayKey)}
+              onClick={() => jumpToDateKey(todayKey)}
             >
               {translate("schedule.calendar.today")}
             </Button>
@@ -899,7 +1996,89 @@ export function ScheduleCalendarWorkspace({
                 <ChevronRight className="size-4" />
               </Button>
             </div>
-            <h2 className="font-semibold text-base tracking-tight">{headerRangeLabel}</h2>
+            <Popover open={quickJumpOpen} onOpenChange={setQuickJumpOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  title={translate("schedule.calendar.yearPickerHint")}
+                  className="rounded-md px-2 py-1 font-semibold text-base tracking-tight transition-colors hover:bg-accent"
+                >
+                  {headerRangeLabel}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-64 space-y-3 p-3">
+                <div className="flex items-center justify-between">
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={translate("schedule.calendar.prevYear")}
+                    onClick={() => setQuickJumpYear((y) => y - 1)}
+                  >
+                    <ChevronLeft className="size-3.5" />
+                  </Button>
+                  <button
+                    type="button"
+                    className="rounded px-2 py-0.5 font-semibold text-sm hover:bg-accent"
+                    onClick={() => {
+                      jumpToDateKey(makeDateKey(quickJumpYear, anchorParts.month, 1));
+                      setViewMode("year");
+                      setQuickJumpOpen(false);
+                    }}
+                  >
+                    {dateFormatters.yearFmt.format(new Date(Date.UTC(quickJumpYear, 0, 15)))}
+                  </button>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={translate("schedule.calendar.nextYear")}
+                    onClick={() => setQuickJumpYear((y) => y + 1)}
+                  >
+                    <ChevronRight className="size-3.5" />
+                  </Button>
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {shortMonthNames.map((label, idx) => {
+                    const m = idx + 1;
+                    const isSelected = quickJumpYear === anchorParts.year && m === anchorParts.month;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          jumpToDateKey(makeDateKey(quickJumpYear, m, 1));
+                          if (viewMode === "year" || viewMode === "list") setViewMode("month");
+                          setQuickJumpOpen(false);
+                        }}
+                        className={cn(
+                          "rounded-md py-1.5 font-medium text-xs transition-colors",
+                          isSelected ? "bg-blue-600 text-white" : "hover:bg-accent",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="space-y-1 border-t pt-2">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {translate("schedule.calendar.jumpDate")}
+                  </div>
+                  <Input
+                    type="date"
+                    value={anchorDateKey}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        jumpToDateKey(e.target.value);
+                        setQuickJumpOpen(false);
+                      }
+                    }}
+                    className="h-8 font-mono text-xs"
+                  />
+                </div>
+              </PopoverContent>
+            </Popover>
           </div>
 
           {/* Right: Server clock & TZ switcher + manual date picker + view switcher + New button */}
@@ -947,22 +2126,52 @@ export function ScheduleCalendarWorkspace({
                   type="date"
                   value={anchorDateKey}
                   onChange={(e) => {
-                    if (e.target.value) setAnchorDateKey(e.target.value);
+                    if (e.target.value) jumpToDateKey(e.target.value);
                   }}
                   className="h-8 font-mono text-xs"
                 />
               </PopoverContent>
             </Popover>
 
+            {/* Auto-fit vs Expanded grid height toggle (Day/Week views) */}
+            {viewMode === "day" || viewMode === "week" ? (
+              <div className="flex items-center rounded-full border bg-muted/40 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setGridDensity("fit")}
+                  className={cn(
+                    "rounded-full px-2 py-1 font-medium transition-colors",
+                    gridDensity === "fit"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {translate("schedule.calendar.densityFit")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGridDensity("comfortable")}
+                  className={cn(
+                    "rounded-full px-2 py-1 font-medium transition-colors",
+                    gridDensity === "comfortable"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {translate("schedule.calendar.densityExpand")}
+                </button>
+              </div>
+            ) : null}
+
             {/* View mode segmented control */}
             <div className="flex items-center rounded-full border bg-muted/40 p-0.5 text-xs">
-              {(["day", "week", "month", "list"] as CalendarViewMode[]).map((mode) => (
+              {(["day", "week", "month", "year", "list"] as CalendarViewMode[]).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  onClick={() => setViewMode(mode)}
+                  onClick={() => selectViewMode(mode)}
                   className={cn(
-                    "rounded-full px-3 py-1 font-medium transition-colors",
+                    "rounded-full px-2.5 py-1 font-medium transition-colors",
                     viewMode === mode
                       ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -977,7 +2186,7 @@ export function ScheduleCalendarWorkspace({
             <Button
               type="button"
               size="sm"
-              className="h-8 rounded-full bg-blue-600 px-3.5 text-xs text-white hover:bg-blue-700"
+              className="h-8 rounded-full bg-blue-600 px-3 text-xs text-white hover:bg-blue-700"
               onClick={onCreateNew}
             >
               <Plus className="mr-1 size-3.5" />
@@ -986,177 +2195,349 @@ export function ScheduleCalendarWorkspace({
           </div>
         </div>
 
-        {/* Main Content Body */}
+        {/* Main Content Body (continuous unit-by-unit track viewports; keyed per viewMode to prevent DOM/transform reuse) */}
         {viewMode === "list" ? (
-          <div className="flex-1 overflow-auto p-4">{listViewContent}</div>
+          <div key="list" className="flex-1 overflow-auto p-4">{listViewContent}</div>
+        ) : viewMode === "year" && yearTrackColumns.length > 0 ? (
+          /* Year View: continuous quarter columns (3 months per column) gliding 1 column at a time horizontally */
+          <div
+            key="year"
+            ref={yearSlide.containerRef}
+            onPointerDown={yearSlide.onPointerDown}
+            onClickCapture={yearSlide.onClickCapture}
+            className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-x-contain touch-pan-y select-none"
+          >
+            <div ref={setYearViewportRef} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+              <div
+                ref={yearSlide.gridTrackRef}
+                className="grid h-full min-h-[612px] will-change-transform"
+                style={yearTrackStyle}
+              >
+                {yearTrackColumns.map((col, colIdx) => {
+                  const isFirstVisible = colIdx === yearBufferCols;
+                  const showYearAccent = col.quarter === 1 || isFirstVisible;
+                  return (
+                    <div
+                      key={col.key}
+                      className={cn(
+                        "flex h-full min-h-0 flex-col border-r p-2.5 last:border-r-0",
+                        col.quarter === 1 && "border-l-2 border-l-blue-500/30",
+                      )}
+                    >
+                      <div className="mb-2 flex shrink-0 items-center justify-between gap-1.5 px-0.5">
+                        <span
+                          className={cn(
+                            "font-semibold text-xs",
+                            showYearAccent ? "text-foreground" : "text-muted-foreground",
+                          )}
+                        >
+                          {col.yearLabel}
+                        </span>
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          Q{col.quarter}
+                        </span>
+                      </div>
+                      <div className="grid min-h-0 flex-1 grid-rows-3 gap-2.5">
+                        {col.months.map(({ year: my, month: m, title: monthTitle, keys: monthKeys }) => {
+                          const monthSchedCount = col.monthScheduleIds.get(`${my}-${m}`)?.size ?? 0;
+                          return (
+                            <div key={`${my}-${m}`} className="flex min-h-0 flex-col rounded-lg border bg-card p-2">
+                              <div className="mb-1 flex shrink-0 items-center justify-between gap-2 px-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    jumpToDateKey(makeDateKey(my, m, 1));
+                                    selectViewMode("month");
+                                  }}
+                                  className="rounded px-1 py-0.5 font-semibold text-xs transition-colors hover:bg-accent"
+                                >
+                                  {monthTitle}
+                                </button>
+                                {monthSchedCount > 0 ? (
+                                  <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                    {translate("schedule.calendar.monthSchedulesCount", { count: monthSchedCount })}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="grid shrink-0 grid-cols-7 text-center text-[10px] font-medium text-muted-foreground">
+                                {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
+                                  <div key={wd} className="py-0.5">
+                                    {translate(`schedule.calendar.weekdayShort.${wd}`)}
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6 place-items-center text-center text-xs">
+                                {monthKeys.map((dk) => {
+                                  const p = parseDateKey(dk);
+                                  const inMonth = p?.month === m;
+                                  const isToday = dk === todayKey;
+                                  const isSelected = dk === anchorDateKey;
+                                  const dayCount = inMonth ? (col.dayCounts.get(dk) ?? 0) : 0;
+                                  return (
+                                    <button
+                                      key={dk}
+                                      type="button"
+                                      title={dayCount > 0 ? translate("schedule.calendar.dayEventCount", { count: dayCount }) : undefined}
+                                      onClick={() => {
+                                        jumpToDateKey(dk);
+                                        selectViewMode("day");
+                                      }}
+                                      className={cn(
+                                        "flex aspect-square h-[calc(100%-2px)] max-h-8 min-h-5 items-center justify-center rounded-full text-[11px] transition-colors",
+                                        !inMonth && "text-muted-foreground/30",
+                                        isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
+                                        !isToday && isSelected && "bg-accent font-semibold text-foreground ring-1 ring-border",
+                                        !isToday &&
+                                          !isSelected &&
+                                          inMonth &&
+                                          dayCount > 0 &&
+                                          "bg-blue-50 font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60",
+                                        !isToday && !isSelected && (!inMonth || dayCount === 0) && "hover:bg-accent/70",
+                                      )}
+                                    >
+                                      {p?.day}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         ) : viewMode === "month" ? (
-          /* Month Grid View */
-          <div className="flex flex-1 flex-col overflow-auto">
-            <div className="grid grid-cols-7 border-b bg-muted/20 text-center text-xs font-medium text-muted-foreground">
+          /* Month Grid View: weekday header pinned; continuous week rows glide smoothly 1 row at a time */
+          <div
+            key="month"
+            ref={monthSlide.containerRef}
+            onPointerDown={monthSlide.onPointerDown}
+            onClickCapture={monthSlide.onClickCapture}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-contain touch-none select-none"
+          >
+            <div className="grid shrink-0 grid-cols-7 border-b bg-muted/20 text-center text-xs font-medium text-muted-foreground">
               {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
-                <div key={wd} className="border-r py-2 last:border-r-0">
+                <div key={wd} className="border-r py-1.5 last:border-r-0">
                   {translate(`schedule.weekday.${wd}`)}
                 </div>
               ))}
             </div>
-            <div className="grid flex-1 grid-cols-7 grid-rows-6">
-              {visibleDateKeys.map((dk) => {
-                const p = parseDateKey(dk);
-                const inMonth = p?.month === anchorParts.month;
-                const isToday = dk === todayKey;
-                const dayEvents = occurrences.filter((o) => o.dateKey === dk);
-                return (
-                  <div
-                    key={dk}
-                    onClick={() => onCreateAtSlot(dk, 9 * 60, 10 * 60)}
-                    className={cn(
-                      "flex min-h-24 cursor-pointer flex-col gap-1 border-r border-b p-1.5 transition-colors hover:bg-muted/20",
-                      !inMonth && "bg-muted/15 text-muted-foreground",
-                    )}
-                  >
-                    <div className="flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setAnchorDateKey(dk);
-                          setViewMode("day");
-                        }}
-                        className={cn(
-                          "flex size-6 items-center justify-center rounded-full text-xs font-medium",
-                          isToday ? "bg-blue-600 text-white" : "hover:bg-accent",
-                        )}
-                      >
-                        {p?.day}
-                      </button>
-                    </div>
-                    <div className="space-y-1">
-                      {dayEvents.slice(0, 3).map((ev) => {
-                        const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
-                        return (
-                          <button
-                            key={ev.id}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setPopoverTimelineOpen(false);
-                              setSelectedOccurrence(ev);
-                            }}
-                            className={cn(
-                              "flex w-full items-center gap-1 truncate rounded border px-1.5 py-0.5 text-left text-[11px] font-medium",
-                              st.card,
-                            )}
-                          >
-                            <span className={cn("size-1.5 shrink-0 rounded-full", st.dot)} />
-                            <span className="truncate">{ev.schedule.name}</span>
-                            <span className="ml-auto shrink-0 font-mono text-[10px] opacity-75">
-                              {ev.schedule.start_time.slice(0, 5)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {dayEvents.length > 3 ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setAnchorDateKey(dk);
-                            setViewMode("day");
-                          }}
-                          className="px-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+            <div ref={monthSlide.viewportRef} className="relative min-h-0 flex-1 overflow-hidden">
+              <div
+                ref={monthSlide.gridTrackRef}
+                className="absolute inset-x-0 top-0 grid will-change-transform"
+                style={monthTrackStyle}
+              >
+                {monthTrackWeeks.map((row) => (
+                  <div key={row.weekStart} className="grid min-h-0 grid-cols-7">
+                    {row.days.map((dk) => {
+                      const p = parseDateKey(dk);
+                      const inMonth = p?.year === monthDominantParts.year && p?.month === monthDominantParts.month;
+                      const isToday = dk === todayKey;
+                      const dayEvents = occurrencesByDate.get(dk) ?? [];
+                      const prevWeekParts = parseDateKey(addDaysToDateKey(dk, -7));
+                      const isMonthTopEdge = Boolean(p && prevWeekParts && (p.month !== prevWeekParts.month || p.year !== prevWeekParts.year));
+                      const shortMonth = p
+                        ? dateFormatters.monthShortFmt.format(new Date(Date.UTC(p.year, p.month - 1, 15)))
+                        : "";
+                      return (
+                        <div
+                          key={dk}
+                          onClick={() => onCreateAtSlot(dk, 9 * 60, 10 * 60)}
+                          className={cn(
+                            "flex min-h-0 cursor-pointer flex-col gap-0.5 overflow-hidden border-r border-b p-1 transition-colors hover:bg-muted/20",
+                            !inMonth && "bg-muted/15 text-muted-foreground",
+                            isMonthTopEdge && "border-t border-t-border/90",
+                          )}
                         >
-                          {translate("schedule.calendar.moreEvents", { count: dayEvents.length - 3 })}
-                        </button>
-                      ) : null}
-                    </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                jumpToDateKey(dk);
+                                selectViewMode("day");
+                              }}
+                              className={cn(
+                                "flex h-6 items-center justify-center rounded-full px-1.5 text-xs font-medium",
+                                p?.day === 1 ? "gap-1" : "w-6 px-0",
+                                isToday ? "bg-blue-600 text-white" : "hover:bg-accent",
+                              )}
+                            >
+                              {p?.day === 1 ? (
+                                <>
+                                  <span className="text-[10px] opacity-80">{shortMonth}</span>
+                                  <span>{p.day}</span>
+                                </>
+                              ) : (
+                                p?.day
+                              )}
+                            </button>
+                          </div>
+                          <div className="space-y-1">
+                            {dayEvents.slice(0, 3).map((ev) => {
+                              const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
+                              return (
+                                <button
+                                  key={ev.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPopoverTimelineOpen(false);
+                                    setSelectedOccurrence(ev);
+                                  }}
+                                  className={cn(
+                                    "flex w-full items-center gap-1 truncate rounded border px-1.5 py-0.5 text-left text-[11px] font-medium",
+                                    st.card,
+                                  )}
+                                >
+                                  <span className={cn("size-1.5 shrink-0 rounded-full", st.dot)} />
+                                  <span className="truncate">{ev.schedule.name}</span>
+                                  <span className="ml-auto shrink-0 font-mono text-[10px] opacity-75">
+                                    {ev.schedule.start_time.slice(0, 5)}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {dayEvents.length > 3 ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  jumpToDateKey(dk);
+                                  selectViewMode("day");
+                                }}
+                                className="px-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                              >
+                                {translate("schedule.calendar.moreEvents", { count: dayEvents.length - 3 })}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                ))}
+              </div>
             </div>
           </div>
         ) : (
-          /* Week & Day Time Grid View */
-          <div className="flex min-h-0 flex-1 flex-col">
+          /* Week & Day Time Grid View: 64px time axis stays fixed while adjacent day columns glide smoothly */
+          <div
+            key={viewMode}
+            ref={timeGridSlide.containerRef}
+            onPointerDown={timeGridSlide.onPointerDown}
+            onClickCapture={timeGridSlide.onClickCapture}
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overscroll-x-contain touch-pan-y select-none"
+          >
             {/* Sticky Day Column Headers */}
-            <div className="grid shrink-0 border-b bg-background" style={{ gridTemplateColumns: `64px repeat(${visibleDateKeys.length}, minmax(0, 1fr))` }}>
-              <div className="flex items-end justify-end border-r px-2 py-2 font-mono text-[10px] text-muted-foreground">
+            <div
+              className="grid shrink-0 border-b bg-background"
+              style={{ gridTemplateColumns: "64px minmax(0, 1fr)" }}
+            >
+              <div className="flex items-end justify-end border-r px-1.5 py-1.5 font-mono text-[10px] whitespace-nowrap text-muted-foreground">
                 {gmtLabel}
               </div>
-              {visibleDateKeys.map((dk) => {
-                const p = parseDateKey(dk);
-                const isToday = dk === todayKey;
-                const d = p ? new Date(Date.UTC(p.year, p.month - 1, p.day)) : new Date();
-                const wdShort = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(d);
-                return (
-                  <div
-                    key={dk}
-                    className="flex items-center justify-center gap-1.5 border-r py-2.5 text-sm last:border-r-0"
-                  >
-                    <span className={cn("text-xs", isToday ? "font-semibold text-blue-600" : "text-muted-foreground")}>
-                      {wdShort}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAnchorDateKey(dk);
-                        if (viewMode === "week") setViewMode("day");
-                      }}
-                      className={cn(
-                        "flex size-7 items-center justify-center rounded-full text-sm font-semibold transition-colors",
-                        isToday ? "bg-blue-600 text-white" : "hover:bg-accent",
-                      )}
-                    >
-                      {p?.day}
-                    </button>
-                  </div>
-                );
-              })}
+              <div className="min-w-0 overflow-hidden">
+                <div
+                  ref={timeGridSlide.headerTrackRef}
+                  className="grid will-change-transform"
+                  style={timeGridTrackStyle}
+                >
+                  {timeGridDateKeys.map((dk) => {
+                    const p = parseDateKey(dk);
+                    const isToday = dk === todayKey;
+                    const d = p ? new Date(Date.UTC(p.year, p.month - 1, p.day)) : new Date();
+                    const wdShort = dateFormatters.weekdayShortFmt.format(d);
+                    return (
+                      <div
+                        key={dk}
+                        className="flex items-center justify-center gap-1.5 border-r py-1.5 text-sm last:border-r-0"
+                      >
+                        <span className={cn("text-xs", isToday ? "font-semibold text-blue-600" : "text-muted-foreground")}>
+                          {wdShort}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            jumpToDateKey(dk);
+                            if (viewMode === "week") selectViewMode("day");
+                          }}
+                          className={cn(
+                            "flex size-7 items-center justify-center rounded-full text-sm font-semibold transition-colors",
+                            isToday ? "bg-blue-600 text-white" : "hover:bg-accent",
+                          )}
+                        >
+                          {p?.day}
+                        </button>
+                        {viewMode === "day" && p ? (
+                          <span className="text-xs text-muted-foreground">
+                            {dateFormatters.monthYearShortFmt.format(d)}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* All-day / Continuous strip */}
             <div
               className="grid shrink-0 border-b bg-muted/10"
-              style={{ gridTemplateColumns: `64px repeat(${visibleDateKeys.length}, minmax(0, 1fr))` }}
+              style={{ gridTemplateColumns: "64px minmax(0, 1fr)" }}
             >
-              <div className="flex items-center justify-end border-r px-2 py-1.5 text-[10px] text-muted-foreground">
-                {translate("schedule.calendar.allDay")}
+              <div className="flex items-center justify-end border-r px-1.5 py-1 text-[10px] whitespace-nowrap text-muted-foreground">
+                {translate("schedule.calendar.allDayShort")}
               </div>
-              {visibleDateKeys.map((dk) => {
-                const pills = allDayByDate.get(dk) ?? [];
-                return (
-                  <div key={dk} className="min-h-8 space-y-1 border-r p-1 last:border-r-0">
-                    {pills.map((ev) => {
-                      const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
-                      return (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          onClick={() => {
-                            setPopoverTimelineOpen(false);
-                            setSelectedOccurrence(ev);
-                          }}
-                          className={cn(
-                            "flex w-full items-center justify-between gap-1 truncate rounded border px-1.5 py-0.5 text-left text-[11px] font-medium",
-                            st.card,
-                            selectedOccurrence?.id === ev.id && st.cardSelected,
-                          )}
-                        >
-                          <span className="truncate">{ev.schedule.name}</span>
-                          <span className="shrink-0 font-mono text-[10px] opacity-75">{ev.displayTimeRange}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })}
+              <div className="min-w-0 overflow-hidden">
+                <div
+                  ref={timeGridSlide.allDayTrackRef}
+                  className="grid will-change-transform"
+                  style={timeGridTrackStyle}
+                >
+                  {timeGridDateKeys.map((dk) => {
+                    const pills = allDayByDate.get(dk) ?? [];
+                    return (
+                      <div key={dk} className="min-h-7 space-y-1 border-r p-1 last:border-r-0">
+                        {pills.map((ev) => {
+                          const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
+                          return (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() => {
+                                setPopoverTimelineOpen(false);
+                                setSelectedOccurrence(ev);
+                              }}
+                              className={cn(
+                                "flex w-full items-center justify-between gap-1 truncate rounded border px-1.5 py-0.5 text-left text-[11px] font-medium",
+                                st.card,
+                                selectedOccurrence?.id === ev.id && st.cardSelected,
+                              )}
+                            >
+                              <span className="truncate">{ev.schedule.name}</span>
+                              <span className="shrink-0 font-mono text-[10px] opacity-75">{ev.displayTimeRange}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Scrollable 24-hour Grid */}
-            <div ref={gridBodyRef} className="relative flex-1 overflow-y-auto">
+            <div ref={gridBodyRef} className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
               <div
                 className="relative grid"
                 style={{
-                  height: `${24 * HOUR_HEIGHT}px`,
+                  height: `${24 * hourHeight}px`,
                   gridTemplateColumns: `64px minmax(0, 1fr)`,
                 }}
               >
@@ -1165,32 +2546,35 @@ export function ScheduleCalendarWorkspace({
                   {Array.from({ length: 24 }, (_, hour) => (
                     <div
                       key={hour}
-                      className="relative pr-2 text-right font-mono text-[10px] text-muted-foreground"
-                      style={{ height: `${HOUR_HEIGHT}px` }}
+                      className="relative pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
+                      style={{ height: `${hourHeight}px` }}
                     >
-                      {hour > 0 ? (
+                      {hour > 0 && (hourHeight >= 25 || hour % 2 === 0) ? (
                         <span className="relative -top-2">{formatHourGutter(hour, isEn)}</span>
                       ) : null}
                     </div>
                   ))}
-                  {/* Red Current-Time Pill on Gutter (matching screenshot's 1:10 red pill) */}
+                  {/* Red Current-Time Pill on Gutter */}
                   {visibleDateKeys.includes(todayKey) ? (
                     <div
-                      className="pointer-events-none absolute right-1 z-20 -translate-y-1/2 rounded-full bg-rose-500 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow-xs"
-                      style={{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }}
+                      title={translate("schedule.calendar.currentTimeTooltip", { time: liveClockStr })}
+                      className="pointer-events-none absolute inset-x-1 z-20 -translate-y-1/2 rounded-full bg-rose-500 px-1 py-px text-center font-mono text-[9px] font-semibold text-white shadow-xs"
+                      style={{ top: `${(nowMinutes / 60) * hourHeight}px` }}
                     >
                       {liveClockStr}
                     </div>
                   ) : null}
                 </div>
 
-                {/* Day Columns */}
-                <div
-                  ref={dayColumnsRef}
-                  className="relative grid"
-                  style={{ gridTemplateColumns: `repeat(${visibleDateKeys.length}, minmax(0, 1fr))` }}
-                >
-                  {visibleDateKeys.map((dk, colIdx) => {
+                {/* Day Columns Viewport (clipped at left time gutter) */}
+                <div ref={setDayColumnsViewportRef} className="relative min-w-0 overflow-hidden">
+                  <div
+                    ref={timeGridSlide.gridTrackRef}
+                    className="relative grid h-full will-change-transform"
+                    style={timeGridTrackStyle}
+                  >
+                  {timeGridDateKeys.map((dk, colIdx) => {
+                    const visibleIdx = colIdx - timeGridBufferCols;
                     const isToday = dk === todayKey;
                     const dayTimed = timedByDate.get(dk) ?? [];
                     const positioned = layoutDayTimedEvents(dayTimed);
@@ -1201,20 +2585,27 @@ export function ScheduleCalendarWorkspace({
                         {Array.from({ length: 24 }, (_, hour) => (
                           <div
                             key={hour}
-                            onClick={() => onCreateAtSlot(dk, hour * 60, Math.min(1440, (hour + 1) * 60))}
+                            onClick={() => {
+                              if (expandedOccId) {
+                                setExpandedOccId(null);
+                                return;
+                              }
+                              onCreateAtSlot(dk, hour * 60, Math.min(1440, (hour + 1) * 60));
+                            }}
                             className="cursor-crosshair border-b border-border/50 transition-colors hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
-                            style={{ height: `${HOUR_HEIGHT}px` }}
+                            style={{ height: `${hourHeight}px` }}
                           />
                         ))}
 
                         {/* Red Current-Time Line with Leading Dot on Today */}
                         {isToday ? (
                           <div
+                            title={translate("schedule.calendar.currentTimeTooltip", { time: liveClockStr })}
                             className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
-                            style={{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }}
+                            style={{ top: `${(nowMinutes / 60) * hourHeight}px` }}
                           >
-                            <span className="-ml-1.5 size-2.5 rounded-full bg-rose-500" />
-                            <div className="h-[2px] flex-1 bg-rose-500" />
+                            <span className="-ml-1 size-2 rounded-full bg-rose-500" />
+                            <div className="h-[1.5px] flex-1 bg-rose-500" />
                           </div>
                         ) : null}
 
@@ -1226,19 +2617,63 @@ export function ScheduleCalendarWorkspace({
                           }
                           const startM = isBeingDragged ? dragState.previewStartMin : ev.startMin;
                           const endM = isBeingDragged ? dragState.previewEndMin : ev.endMin;
-                          const topPx = (startM / 60) * HOUR_HEIGHT;
-                          const heightPx = Math.max(22, ((endM - startM) / 60) * HOUR_HEIGHT - 2);
+                          const topPx = (startM / 60) * hourHeight;
+                          const baseHeightPx = Math.max(22, ((endM - startM) / 60) * hourHeight - 2);
                           const widthPct = 100 / ev.colCount;
                           const leftPct = ev.col * widthPct;
                           const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
                           const canDrag = !ev.isContinuedFromPrev && !ev.isContinuesToNext;
 
+                          const isExpanded = expandedOccId === ev.id;
+                          const isPullingThis = expandDrag?.occId === ev.id;
+                          const pullExtra =
+                            isPullingThis && !expandDrag.wasExpanded
+                              ? Math.max(0, Math.min(220, expandDrag.deltaY))
+                              : 0;
+                          const pullShrink =
+                            isPullingThis && expandDrag.wasExpanded
+                              ? Math.max(0, Math.min(180, -expandDrag.deltaY))
+                              : 0;
+                          const showInlineDetails = isExpanded || pullExtra >= 18;
+                          const nearGridBottom = topPx + 220 > 24 * hourHeight;
+                          const cardHeightPx = isPullingThis
+                            ? expandDrag.wasExpanded
+                              ? Math.max(baseHeightPx, 210 - pullShrink)
+                              : baseHeightPx + pullExtra
+                            : baseHeightPx;
+                          const durationMins = Math.max(0, ev.endMin - ev.startMin);
+                          const linkedTasks = ev.schedule.task_ids.map((id) => ({ id, task: taskById.get(id) }));
+
+                          const anchorRight = timeGridVisibleCols > 1 && visibleIdx >= timeGridVisibleCols - 2;
+                          const cardStyle: React.CSSProperties = showInlineDetails
+                            ? {
+                                ...(nearGridBottom && isExpanded && !isPullingThis
+                                  ? { bottom: "4px" }
+                                  : { top: `${topPx}px` }),
+                                ...(isPullingThis
+                                  ? { height: `${cardHeightPx}px` }
+                                  : { minHeight: `${Math.max(baseHeightPx, 176)}px`, maxHeight: "300px" }),
+                                ...(anchorRight
+                                  ? { right: "2px" }
+                                  : { left: ev.colCount > 1 ? "2px" : `calc(${leftPct}% + 2px)` }),
+                                width: ev.colCount > 1 ? "calc(100% - 4px)" : `calc(${widthPct}% - 4px)`,
+                                minWidth: "220px",
+                              }
+                            : {
+                                top: `${topPx}px`,
+                                height: `${cardHeightPx}px`,
+                                left: `calc(${leftPct}% + 2px)`,
+                                width: `calc(${widthPct}% - 4px)`,
+                              };
+
                           return (
                             <div
                               key={ev.id}
+                              data-calendar-event="true"
                               onPointerDown={(e) => {
                                 if (e.button !== 0) return;
                                 e.stopPropagation();
+                                if (showInlineDetails) return;
                                 if (!canDrag) {
                                   setPopoverTimelineOpen(false);
                                   setSelectedOccurrence(ev);
@@ -1246,7 +2681,6 @@ export function ScheduleCalendarWorkspace({
                                 }
                                 setDragState({
                                   occurrence: ev,
-                                  mode: "move",
                                   originClientX: e.clientX,
                                   originClientY: e.clientY,
                                   originDayIndex: colIdx,
@@ -1256,71 +2690,243 @@ export function ScheduleCalendarWorkspace({
                                   moved: false,
                                 });
                               }}
-                              title={`${ev.schedule.name} · ${ev.displayTimeRange}`}
-                              style={{
-                                top: `${topPx}px`,
-                                height: `${heightPx}px`,
-                                left: `calc(${leftPct}% + 2px)`,
-                                width: `calc(${widthPct}% - 4px)`,
-                              }}
+                              title={showInlineDetails ? undefined : `${ev.schedule.name} · ${ev.displayTimeRange}`}
+                              style={cardStyle}
                               className={cn(
-                                "group absolute z-10 flex select-none flex-col overflow-hidden rounded-md border px-2 py-1 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-shadow",
-                                st.card,
+                                "group absolute flex select-none flex-col overflow-hidden rounded-md border text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)]",
+                                showInlineDetails
+                                  ? "z-30 bg-popover/98 px-2.5 pt-2 pb-4 text-popover-foreground shadow-lg ring-1 ring-border/80 backdrop-blur-xs"
+                                  : cn(
+                                      "z-10 transition-shadow",
+                                      cardHeightPx < 30 ? "justify-center px-1.5 py-0" : "px-2 pt-1 pb-2.5",
+                                      st.card,
+                                      canDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+                                    ),
                                 selectedOccurrence?.id === ev.id && st.cardSelected,
                                 isBeingDragged && "z-30 shadow-lg opacity-95",
-                                canDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
                               )}
                             >
-                              <div className="truncate font-semibold text-xs leading-tight">{ev.schedule.name}</div>
-                              {heightPx >= 34 ? (
-                                <div className="truncate font-mono text-[10px] opacity-80">
-                                  {isBeingDragged
-                                    ? `${formatMinutesAsClock(startM)} - ${formatMinutesAsClock(endM)}`
-                                    : ev.displayTimeRange}
-                                </div>
-                              ) : null}
-                              {heightPx >= 56 && ev.schedule.task_ids.length > 0 ? (
-                                <div className="mt-auto truncate text-[10px] opacity-75">
-                                  {ev.schedule.task_ids.map((id) => `#${id}`).join(", ")}
-                                </div>
-                              ) : null}
+                              {showInlineDetails ? (
+                                <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5 text-[11px]">
+                                  {/* Header: status + full title */}
+                                  <div className="flex items-start justify-between gap-1.5">
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
+                                        <span className="font-semibold text-xs leading-snug break-words">
+                                          {ev.schedule.name}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <Badge variant="outline" className={cn("h-4 shrink-0 px-1.5 text-[10px]", st.pill)}>
+                                      {statusText(ev.schedule)}
+                                    </Badge>
+                                  </div>
 
-                              {/* Bottom resize handle (matching Image #1 vertical resize cursor) */}
-                              {canDrag ? (
-                                <div
-                                  onPointerDown={(e) => {
-                                    if (e.button !== 0) return;
-                                    e.stopPropagation();
-                                    setDragState({
-                                      occurrence: ev,
-                                      mode: "resize",
-                                      originClientX: e.clientX,
-                                      originClientY: e.clientY,
-                                      originDayIndex: colIdx,
-                                      previewDateKey: dk,
-                                      previewStartMin: ev.startMin,
-                                      previewEndMin: ev.endMin,
-                                      moved: false,
-                                    });
-                                  }}
-                                  className="absolute inset-x-1 bottom-0 flex h-2 cursor-ns-resize items-center justify-center opacity-0 transition-opacity group-hover:opacity-100"
-                                >
-                                  <span className="h-0.5 w-6 rounded-full bg-current opacity-40" />
+                                  {/* Time window, duration & rule */}
+                                  <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground">
+                                    <span>{ev.displayTimeRange}</span>
+                                    {durationMins > 0 ? (
+                                      <span>· {formatDurationBadge(durationMins, translate)}</span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                                    <span>{windowLabel(ev.schedule)}</span>
+                                    <span>·</span>
+                                    <span>{timezoneLabel(ev.schedule)}</span>
+                                  </div>
+
+                                  {/* Proxy route if configured */}
+                                  {ev.schedule.proxy_mode && ev.schedule.proxy_mode !== "inherit" ? (
+                                    <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                                      <RouteIcon className="size-3 shrink-0" />
+                                      <span className="truncate font-mono">
+                                        {formatProxyRouteSummary(
+                                          {
+                                            mode: ev.schedule.proxy_mode,
+                                            proxy_pool_id: ev.schedule.proxy_pool_id,
+                                            proxy_url: ev.schedule.proxy_url,
+                                            effective_proxy: ev.schedule.effective_proxy,
+                                          },
+                                          isEn,
+                                          proxyPool,
+                                        )}
+                                      </span>
+                                    </div>
+                                  ) : null}
+
+                                  {/* Remark */}
+                                  {ev.schedule.remark ? (
+                                    <p className="rounded bg-muted/40 px-1.5 py-1 text-[10px] leading-relaxed text-muted-foreground">
+                                      {ev.schedule.remark}
+                                    </p>
+                                  ) : null}
+
+                                  {/* Linked tasks */}
+                                  <div className="space-y-0.5 border-t pt-1">
+                                    <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
+                                      <ListChecksIcon className="size-3" />
+                                      <span>
+                                        {linkedTasks.length > 0
+                                          ? translate("schedule.calendar.boundTasksCount", { count: linkedTasks.length })
+                                          : translate("schedule.calendar.noBoundTasks")}
+                                      </span>
+                                    </div>
+                                    {linkedTasks.length > 0 ? (
+                                      <div className="space-y-0.5">
+                                        {linkedTasks.slice(0, 4).map(({ id, task }) => (
+                                          <Link
+                                            key={id}
+                                            href={`/function/tasks/detail?id=${encodeURIComponent(String(id))}`}
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[10px] hover:bg-muted"
+                                          >
+                                            <span className="truncate font-medium">
+                                              #{id} {task?.name?.trim() || task?.description || ""}
+                                            </span>
+                                            {task?.status ? (
+                                              <span className="shrink-0 text-[9px] text-muted-foreground">
+                                                {task.status}
+                                              </span>
+                                            ) : null}
+                                          </Link>
+                                        ))}
+                                      </div>
+                                    ) : null}
+                                  </div>
+
+                                  {/* Quick inline actions */}
+                                  <div
+                                    className="mt-auto flex flex-wrap items-center gap-1 border-t pt-1.5"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                  >
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      className="h-6 rounded-full bg-blue-600 px-2 text-[10px] text-white hover:bg-blue-700"
+                                      onClick={() => void onAction(ev.schedule.id, "run")}
+                                    >
+                                      <Zap className="mr-0.5 size-3" />
+                                      {translate("schedule.runNow")}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="outline"
+                                      className="h-6 rounded-full px-2 text-[10px]"
+                                      onClick={() =>
+                                        void onAction(ev.schedule.id, ev.schedule.enabled ? "pause" : "resume")
+                                      }
+                                    >
+                                      {ev.schedule.enabled ? (
+                                        <Pause className="mr-0.5 size-3" />
+                                      ) : (
+                                        <Play className="mr-0.5 size-3" />
+                                      )}
+                                      {ev.schedule.enabled ? translate("schedule.pause") : translate("schedule.enable")}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      className="h-6 px-1.5 text-[10px]"
+                                      onClick={() => {
+                                        setExpandedOccId(null);
+                                        onEdit(ev.schedule);
+                                      }}
+                                    >
+                                      <PencilIcon className="mr-0.5 size-3" />
+                                      {translate("schedule.edit")}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      variant="ghost"
+                                      className="ml-auto h-6 px-1.5 text-[10px] text-muted-foreground"
+                                      onClick={() => {
+                                        setExpandedOccId(null);
+                                        setPopoverTimelineOpen(false);
+                                        setSelectedOccurrence(ev);
+                                      }}
+                                    >
+                                      <HistoryIcon className="mr-0.5 size-3" />
+                                      {translate("schedule.calendar.fullDetails")}
+                                    </Button>
+                                  </div>
                                 </div>
-                              ) : null}
+                              ) : (
+                                <>
+                                  {cardHeightPx < 30 ? (
+                                    <div className="flex min-w-0 items-center gap-1 text-[11px] leading-tight">
+                                      <span className="truncate font-semibold">{ev.schedule.name}</span>
+                                      <span className="ml-auto shrink-0 font-mono text-[9px] opacity-75">
+                                        {isBeingDragged ? formatMinutesAsClock(startM) : ev.schedule.start_time.slice(0, 5)}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <div className="truncate font-semibold text-xs leading-tight">{ev.schedule.name}</div>
+                                      <div className="truncate font-mono text-[10px] opacity-80">
+                                        {isBeingDragged
+                                          ? `${formatMinutesAsClock(startM)} - ${formatMinutesAsClock(endM)}`
+                                          : ev.displayTimeRange}
+                                      </div>
+                                    </>
+                                  )}
+                                  {cardHeightPx >= 52 && ev.schedule.task_ids.length > 0 ? (
+                                    <div className="mt-auto truncate text-[10px] opacity-75">
+                                      {ev.schedule.task_ids.map((id) => `#${id}`).join(", ")}
+                                    </div>
+                                  ) : null}
+                                </>
+                              )}
+
+                              {/* Bottom pull-to-expand / collapse handle (inspect details without editing time) */}
+                              <div
+                                role="button"
+                                tabIndex={-1}
+                                aria-expanded={showInlineDetails}
+                                title={
+                                  showInlineDetails
+                                    ? translate("schedule.calendar.collapseDetails")
+                                    : translate("schedule.calendar.expandDetails")
+                                }
+                                onPointerDown={(e) => {
+                                  if (e.button !== 0) return;
+                                  e.stopPropagation();
+                                  setExpandDrag({
+                                    occId: ev.id,
+                                    originY: e.clientY,
+                                    deltaY: 0,
+                                    wasExpanded: isExpanded,
+                                  });
+                                }}
+                                className={cn(
+                                  "absolute inset-x-0 bottom-0 flex h-3.5 cursor-ns-resize items-center justify-center gap-1 transition-opacity",
+                                  showInlineDetails
+                                    ? "border-t bg-muted/40 opacity-100 hover:bg-muted/70"
+                                    : "opacity-45 group-hover:opacity-100",
+                                )}
+                              >
+                                <span className="h-0.5 w-6 rounded-full bg-current opacity-50" />
+                                {showInlineDetails ? (
+                                  <ChevronUp className="size-2.5 opacity-60" />
+                                ) : (
+                                  <ChevronDown className="hidden size-2.5 opacity-60 group-hover:block" />
+                                )}
+                              </div>
                             </div>
                           );
                         })}
 
                         {/* Render drag ghost when dragged into another column */}
                         {dragState &&
-                        dragState.mode === "move" &&
                         dragState.previewDateKey === dk &&
                         dragState.occurrence.dateKey !== dk ? (
                           <div
                             style={{
-                              top: `${(dragState.previewStartMin / 60) * HOUR_HEIGHT}px`,
-                              height: `${Math.max(22, ((dragState.previewEndMin - dragState.previewStartMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                              top: `${(dragState.previewStartMin / 60) * hourHeight}px`,
+                              height: `${Math.max(20, ((dragState.previewEndMin - dragState.previewStartMin) / 60) * hourHeight - 2)}px`,
                             }}
                             className={cn(
                               "pointer-events-none absolute inset-x-1 z-30 overflow-hidden rounded-md border px-2 py-1 shadow-lg",
@@ -1339,6 +2945,7 @@ export function ScheduleCalendarWorkspace({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               </div>
             </div>

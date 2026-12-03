@@ -210,7 +210,7 @@ function ScheduleForm({
     ));
   }
   return (
-    <div className="grid gap-4 rounded-lg border p-4">
+    <div className="grid gap-4">
       <div className="grid gap-2">
         <Label>{translate("schedule.name")}</Label>
         <Input
@@ -219,7 +219,7 @@ function ScheduleForm({
           placeholder={translate("schedule.nameExample")}
         />
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label>{translate("schedule.rule")}</Label>
           <Select
@@ -252,7 +252,7 @@ function ScheduleForm({
         </div>
       </div>
       {draft.schedule_type === "once" ? (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label>{translate("schedule.startDate")}</Label>
             <DateSelect
@@ -289,7 +289,7 @@ function ScheduleForm({
           </div>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label>{translate("schedule.startTime")}</Label>
           <TimeSelect
@@ -981,14 +981,17 @@ export default function SchedulesPage() {
     );
   }
   return (
-    <div className="flex flex-1 flex-col gap-3 p-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-lg">
-            <CalendarClock className="size-5" />
+    <div
+      data-content-padding="false"
+      className="flex h-[calc(100dvh-var(--dashboard-header-height))] min-h-0 min-w-0 flex-col overflow-hidden"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-background px-4 py-2">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1 className="flex shrink-0 items-center gap-1.5 font-semibold text-base">
+            <CalendarClock className="size-4" />
             {translate("schedule.title")}
           </h1>
-          <p className="text-muted-foreground text-xs">{translate("schedule.description")}</p>
+          <p className="hidden truncate text-muted-foreground text-xs md:block">{translate("schedule.description")}</p>
         </div>
       </div>
 
@@ -1015,7 +1018,7 @@ export default function SchedulesPage() {
       />
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-6 sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing?.id ? translate("schedule.editSchedule") : translate("schedule.create")}</DialogTitle>
             <DialogDescription>{translate("schedule.pauseHelp")}</DialogDescription>

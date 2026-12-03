@@ -1,7 +1,7 @@
 import type { ScheduleInput } from "./api";
 import type { TaskSchedule } from "./types";
 
-export type CalendarViewMode = "day" | "week" | "month" | "list";
+export type CalendarViewMode = "day" | "week" | "month" | "year" | "list";
 export type CalendarClockMode = "server" | "beijing" | "local";
 
 export interface ZonedDateParts {
@@ -125,9 +125,12 @@ export function startOfWeekDateKey(dateKey: string): string {
   return addDaysToDateKey(dateKey, -(wd - 1));
 }
 
+export function buildRollingDateKeys(startDateKey: string, count: number): string[] {
+  return Array.from({ length: Math.max(0, count) }, (_, i) => addDaysToDateKey(startDateKey, i));
+}
+
 export function buildWeekDateKeys(anchorDateKey: string): string[] {
-  const monday = startOfWeekDateKey(anchorDateKey);
-  return Array.from({ length: 7 }, (_, i) => addDaysToDateKey(monday, i));
+  return buildRollingDateKeys(startOfWeekDateKey(anchorDateKey), 7);
 }
 
 export function buildMonthGridDateKeys(year: number, month: number): string[] {
@@ -201,7 +204,7 @@ export function expandSchedulesForDateKeys(
 
   const scanDays: string[] = [];
   let cur = minDate;
-  for (let guard = 0; guard < 60 && cur <= maxDate; guard++) {
+  for (let guard = 0; guard < 420 && cur <= maxDate; guard++) {
     scanDays.push(cur);
     cur = addDaysToDateKey(cur, 1);
   }
