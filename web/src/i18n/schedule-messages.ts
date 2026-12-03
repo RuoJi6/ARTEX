@@ -275,8 +275,6 @@ export const scheduleMessages = {
   "schedule.calendar.weekdayShort.5": ["五", "F"],
   "schedule.calendar.weekdayShort.6": ["六", "S"],
   "schedule.calendar.weekdayShort.7": ["日", "S"],
-  "schedule.calendar.densityFit": ["自适应", "Fit"],
-  "schedule.calendar.densityExpand": ["展开", "Expand"],
   "schedule.calendar.currentTimeTooltip": ["当前服务器时间 {{time}}", "Current time {{time}}"],
   "schedule.calendar.dayEventCount": ["当日 {{count}} 个计划", "{{count}} schedule(s) on this day"],
   "schedule.calendar.allDayShort": ["全天", "All day"],
