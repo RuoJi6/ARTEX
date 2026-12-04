@@ -141,6 +141,11 @@ services:
 
 networks:
   artex-internal:
+    # 固定名称（不带 compose 项目名前缀）。容器连接多个网络时，Docker 按网络名字母顺序
+    # 选择默认路由与端口发布所用的网络；若部署目录名为 ARTEX，自动生成的
+    # artex_artex-internal 会排在 artex-sandbox 之后，导致 8787/8788 被转发到沙箱网桥，
+    # 外部无法访问且本机请求被识别为沙箱来源。固定为 artex-internal 保证始终排在前面。
+    name: artex-internal
     driver: bridge
   artex-sandbox:
     name: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}

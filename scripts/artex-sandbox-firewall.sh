@@ -100,8 +100,10 @@ if [ -n "$artex_ct" ]; then
   fi
 fi
 
-# Compose prefixes the internal network with the project name.
-internal_net=$(docker network ls --format '{{.Name}}' | awk '/artex-internal$/ {print; exit}')
+# The internal network is named artex-internal; older deployments used the
+# compose project prefix (<project>_artex-internal). Prefer the exact name.
+internal_net=$(docker network ls --format '{{.Name}}' | awk '$0 == "artex-internal" {print; exit}')
+[ -n "$internal_net" ] || internal_net=$(docker network ls --format '{{.Name}}' | awk '/artex-internal$/ {print; exit}')
 if [ -n "$internal_net" ]; then
   internal_cidr=$(docker network inspect "$internal_net" --format '{{(index .IPAM.Config 0).Subnet}}')
   if [ -n "$internal_cidr" ]; then

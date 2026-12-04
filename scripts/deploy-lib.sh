@@ -380,6 +380,14 @@ prepare_env_for_docker(){
   env_ensure ARTEX_SANDBOX_ALLOW_NET_RAW "true" "$file"
   ensure_sandbox_subnet "$file"
 
+  # Docker 按网络名字母顺序选择默认网络与端口发布目标；沙箱网络名必须排在 artex-internal 之后。
+  local sbx_net_name
+  sbx_net_name="$(env_get ARTEX_SANDBOX_NETWORK "$file")"
+  if [ -n "$sbx_net_name" ] && [ "$(printf '%s\nartex-internal\n' "$sbx_net_name" | LC_ALL=C sort | head -n 1)" = "$sbx_net_name" ]; then
+    warn_l "ARTEX_SANDBOX_NETWORK=${sbx_net_name} 按字母顺序排在 artex-internal 之前，会导致 8787 端口被转发到沙箱网络、外部无法访问；请改用排在其后的名称（如默认的 artex-sandbox）" \
+           "ARTEX_SANDBOX_NETWORK=${sbx_net_name} sorts before artex-internal, which makes Docker publish :8787 via the sandbox network (unreachable from outside); use a name that sorts after it (e.g. the default artex-sandbox)"
+  fi
+
   local cur_data abs_data
   cur_data="$(env_get ARTEX_HOST_DATA_DIR "$file")"
   abs_data="$(pwd)/data"
