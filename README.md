@@ -4,6 +4,8 @@
 
 AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
+**简体中文** | [English](README_EN.md)
+
 <p>
   <a href="https://www.chainreactors.ai" target="_blank" rel="noopener noreferrer">
     <img src="screenshots/chainreactors.png" alt="ChainReactors" height="45" />
@@ -13,6 +15,9 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 </div>
 
 ---
+
+> **链式反应「开源守护计划」**：免费为开源基础设施项目提供价值 3 万元/月的 CYBER AI 安全检测额度（赠送 3 个月），并由专业团队协助修复，零门槛服务开源社区。
+> 链接：[chainreactors.ai/guardian](https://www.chainreactors.ai/guardian/)
 
 ## 截图预览
 
