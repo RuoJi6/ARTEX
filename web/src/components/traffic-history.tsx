@@ -49,6 +49,13 @@ import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { TrafficDetail, TrafficExchange, TrafficHost, TrafficResp } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -149,30 +156,49 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
   const [importing, setImporting] = React.useState(false);
   const importLock = React.useRef(false);
   const [linking, setLinking] = React.useState(false);
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [host, setHost] = React.useState(""); // raw host input
+  // 视图状态（游标、每页条数、各筛选框、右侧详情）按作用域（任务内 / 全局）分别存：
+  // 离开再回来停在原来的页与筛选上。
+  const viewScope = taskId ? `traffic.task.${taskId}` : "traffic.global";
+  const [page, setPage, pageHydrated] = usePersistedNumber(`${viewScope}.page`, 0, { min: 0 });
+  const [size, setSize, sizeHydrated] = usePersistedNumber(`${viewScope}.size`, 50, { allowed: PAGE_SIZES });
+  const [host, setHost, hostHydrated] = usePersistedString(`${viewScope}.host`, ""); // raw host input
   const [hostQ, setHostQ] = React.useState(""); // debounced → server
-  const [query, setQuery] = React.useState(""); // raw free-text input
+  const [query, setQuery, queryHydrated] = usePersistedString(`${viewScope}.query`, ""); // raw free-text input
   const [queryQ, setQueryQ] = React.useState(""); // debounced → server
-  const [method, setMethod] = React.useState("all");
+  const [method, setMethod, methodHydrated] = usePersistedString(`${viewScope}.method`, "all", ["all", ...METHODS]);
 
   // Advanced filters (issue #177): response-body content, path, status class and
   // response-size range. Text inputs are debounced like host/query; the status
   // select applies immediately.
-  const [body, setBody] = React.useState("");
+  const [body, setBody, bodyHydrated] = usePersistedString(`${viewScope}.body`, "");
   const [bodyQ, setBodyQ] = React.useState("");
-  const [path, setPath] = React.useState("");
+  const [path, setPath, pathHydrated] = usePersistedString(`${viewScope}.path`, "");
   const [pathQ, setPathQ] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState("all");
-  const [respMin, setRespMin] = React.useState("");
+  const [statusFilter, setStatusFilter, statusHydrated] = usePersistedString(`${viewScope}.status`, "all", [
+    "all",
+    ...STATUS_BUCKETS,
+  ]);
+  const [respMin, setRespMin, respMinHydrated] = usePersistedString(`${viewScope}.respMin`, "");
   const [respMinQ, setRespMinQ] = React.useState("");
-  const [respMax, setRespMax] = React.useState("");
+  const [respMax, setRespMax, respMaxHydrated] = usePersistedString(`${viewScope}.respMax`, "");
   const [respMaxQ, setRespMaxQ] = React.useState("");
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
   const [traffic, setTraffic] = React.useState<TrafficResp | null>(null);
   const [selected, setSelected] = React.useState<TrafficExchange | null>(null);
+  const [selectedId, setSelectedId, selectedIdHydrated] = usePersistedString(`${viewScope}.selected`, "");
+  const viewStateHydrated = useAllHydrated(
+    pageHydrated,
+    sizeHydrated,
+    hostHydrated,
+    queryHydrated,
+    methodHydrated,
+    bodyHydrated,
+    pathHydrated,
+    statusHydrated,
+    respMinHydrated,
+    respMaxHydrated,
+  );
   const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
 
@@ -224,11 +250,25 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
     setRespMaxQ("");
   };
 
-  // Any filter/size/sort change resets to the first page.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these values intentionally trigger a page reset.
-  React.useEffect(() => {
-    setPage(0);
-  }, [hostQ, queryQ, method, size, bodyQ, pathQ, statusFilter, respMinQ, respMaxQ, sort, taskId]);
+  // 任何筛选/每页条数/排序变化都回到最新一页；挂载那一帧不回退，否则会把恢复出来的游标冲掉。
+  // 指纹用未防抖的输入值，避免 300ms 防抖那一下触发重置。
+  useResetOnChange(
+    [
+      host.trim(),
+      query.trim(),
+      method,
+      size,
+      body.trim(),
+      path.trim(),
+      statusFilter,
+      respMin.trim(),
+      respMax.trim(),
+      `${sort.field}:${sort.direction}`,
+      taskId ?? "",
+    ].join("|"),
+    () => setPage(0),
+    viewStateHydrated,
+  );
 
   // Load the current page. Auto-refresh only on page 0 (newest) so paging back
   // through history isn't yanked out from under the user.
@@ -423,6 +463,22 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
   const pageCount = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + exchanges.length;
+  // 记录被删/过滤变窄后，恢复出来的游标可能越界，收敛到最后一页。
+  useClampPage({ page, pageSize: size, total, ready: Boolean(traffic) && total > 0, setPage, zeroBased: true });
+  // 恢复上次打开的报文详情：只恢复仍在当前页里的那条，找不到就保持关闭。
+  const selectionRestoredRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!selectedIdHydrated || selectionRestoredRef.current) return;
+    if (!traffic) return;
+    selectionRestoredRef.current = true;
+    if (!selectedId) return;
+    const hit = exchanges.find((item) => item.id === selectedId);
+    if (hit) setSelected(hit);
+  }, [selectedIdHydrated, selectedId, exchanges, traffic]);
+  React.useEffect(() => {
+    if (!selectionRestoredRef.current) return;
+    setSelectedId(selected?.id ?? "");
+  }, [selected, setSelectedId]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">

@@ -33,6 +33,7 @@ import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import type { Edge, ExploreKind, FindingAsset, NewAssetType, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { usePersistedNumber, usePersistedString } from "@/lib/view-state";
 
 const PAGE_SIZES = [20, 50, 100];
 const POLL_MS = 8000;
@@ -472,11 +473,15 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
   const { ui } = useUITranslation();
 
   const [kinds, setKinds] = React.useState<ExploreKind[]>([]);
-  const [queryInput, setQueryInput] = React.useState("");
+  // 视图状态按任务分开存：切到别的 tab 再回来，筛选词、排序、每页条数都还在。
+  // 页码不存：这里是最新在前的直播位（page 1），回到旧页会把新播报藏起来。
+  const viewScope = `broadcast.${taskId}`;
+  const [queryInput, setQueryInput] = usePersistedString(`${viewScope}.query`, "");
   const [query, setQuery] = React.useState("");
-  const [order, setOrder] = React.useState<"asc" | "desc">("desc");
+  const [orderValue, setOrder] = usePersistedString(`${viewScope}.order`, "desc", ["asc", "desc"]);
+  const order = orderValue as "asc" | "desc";
   const [page, setPage] = React.useState(1);
-  const [size, setSize] = React.useState(20);
+  const [size, setSize] = usePersistedNumber(`${viewScope}.size`, 20, { allowed: PAGE_SIZES });
   const [live, setLive] = React.useState(true);
 
   const [items, setItems] = React.useState<TaskNode[]>([]);

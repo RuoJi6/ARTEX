@@ -15,15 +15,28 @@ import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import { statusMeta, toneClasses } from "@/lib/status";
 import type { NotificationChannel, NotificationDelivery } from "@/lib/types";
+import { useClampPage, usePersistedNumber, usePersistedString } from "@/lib/view-state";
 
 // DeliveryList 是投递记录表：可按渠道与状态筛选，失败项可手动重发。
 export function DeliveryList({ channels }: { channels: NotificationChannel[] }) {
   const { t: translate, liveT, i18n } = useLiveTranslation();
   const [rows, setRows] = React.useState<NotificationDelivery[]>([]);
   const [total, setTotal] = React.useState(0);
-  const [page, setPage] = React.useState(1);
-  const [channelID, setChannelID] = React.useState<number | undefined>(undefined);
-  const [state, setState] = React.useState<string | undefined>(undefined);
+  // 视图状态（页码、渠道与状态筛选）跨挂载保留。
+  const [page, setPage] = usePersistedNumber("notifyDeliveries.page", 1);
+  const [channelValue, setChannelValue] = usePersistedString("notifyDeliveries.channel", "all");
+  const [stateValue, setStateValue] = usePersistedString("notifyDeliveries.state", "all", [
+    "all",
+    "pending",
+    "sending",
+    "sent",
+    "failed",
+    "skipped",
+  ]);
+  const channelID = channelValue === "all" ? undefined : Number(channelValue);
+  const setChannelID = (value: number | undefined) => setChannelValue(value === undefined ? "all" : String(value));
+  const state = stateValue === "all" ? undefined : stateValue;
+  const setState = (value: string | undefined) => setStateValue(value ?? "all");
   const [loading, setLoading] = React.useState(false);
   const pageSize = 50;
 
@@ -53,6 +66,8 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   }
 
   const maxPage = Math.max(1, Math.ceil(total / pageSize));
+  // 记录变少时把恢复出来的页码收敛到最后一页。
+  useClampPage({ page, pageSize, total, ready: !loading && total > 0, setPage });
 
   return (
     <div className="flex flex-col gap-3">

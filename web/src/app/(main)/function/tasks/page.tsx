@@ -145,6 +145,13 @@ import type {
 } from "@/lib/types";
 import { MAX_TASK_REMARK_RUNES, MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 // fmtBytes renders a human file size for the upload manifest.
 function fmtBytes(n: number): string {
@@ -272,6 +279,10 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
 type TaskSortField = "id" | "created" | "duration" | "status";
 
 const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
+// 任务列表的标签页与每页条数选项，和持久化校验共用一份，避免两处漂移。
+const TASK_TABS = ["current", "archived"];
+const TASK_PAGE_SIZES = [10, 20, 50];
+
 const TASK_SORT_PREFERENCE_KEY = "artex_task_list_sort";
 const TASK_FILTER_PREFERENCE_KEY = "artex_task_list_filters";
 const TASK_COLUMNS_PREFERENCE_KEY = "artex_task_list_columns";
@@ -354,11 +365,13 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
 
 export default function TasksPage() {
   const { t: translate, liveT } = useLiveTranslation();
-  const [activeTab, setActiveTab] = React.useState("current");
+  // 视图状态（当前标签页、搜索词、页码、每页条数）走统一持久化：从任务详情返回、
+  // 或去别的页面转一圈回来，列表都停在离开时的位置。
+  const [activeTab, setActiveTab, tabHydrated] = usePersistedString("tasks.tab", "current", TASK_TABS);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = React.useState(false);
-  const [query, setQuery] = React.useState("");
+  const [query, setQuery, queryHydrated] = usePersistedString("tasks.query", "");
   const [statusFilter, setStatusFilter] = React.useState<TaskStatus | "all">("all");
   const [categoryFilter, setCategoryFilter] = React.useState("all");
   const [filtersHydrated, setFiltersHydrated] = React.useState(false);
@@ -369,8 +382,10 @@ export default function TasksPage() {
     "desc",
   );
   const { field: sortField, direction: sortDirection } = sortPreference;
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(20);
+  const [page, setPage, pageHydrated] = usePersistedNumber("tasks.page", 1);
+  const [pageSize, setPageSize, pageSizeHydrated] = usePersistedNumber("tasks.pageSize", 20, {
+    allowed: TASK_PAGE_SIZES,
+  });
   const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
   const [batchControlling, setBatchControlling] = React.useState<"pause" | "resume" | null>(null);
   const [movingCategory, setMovingCategory] = React.useState(false);
@@ -466,16 +481,20 @@ export default function TasksPage() {
     [setSortPreference],
   );
 
-  // reset to page 1 whenever filters or ordering change
-  // biome-ignore lint/correctness/useExhaustiveDependencies: both filters intentionally reset pagination.
-  React.useEffect(() => {
-    setPage(1);
-  }, [query, statusFilter, categoryFilter, sortField, sortDirection]);
+  // 筛选或排序变了才回第一页。挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  const viewStateHydrated = useAllHydrated(tabHydrated, queryHydrated, pageHydrated, pageSizeHydrated);
+  useResetOnChange(
+    `${query}|${statusFilter}|${categoryFilter}|${sortField}|${sortDirection}`,
+    () => setPage(1),
+    viewStateHydrated,
+  );
 
   const paginated = React.useMemo(
     () => ordered.slice((page - 1) * pageSize, page * pageSize),
     [ordered, page, pageSize],
   );
+  // 任务被删/归档后总数变少，恢复出来的页码可能落到最后一页之外。
+  useClampPage({ page, pageSize, total: filtered.length, ready: tasks.length > 0, setPage });
 
   // 多选删除:选择跨翻页/筛选保留,只在任务真的消失(被删或后端不再返回)时收敛。
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
@@ -740,7 +759,7 @@ export default function TasksPage() {
         throw error;
       }
     },
-    [load, liveT],
+    [load, liveT, setActiveTab],
   );
 
   // deleteTasks 逐个删除所选任务:后端没有批量接口,且单次删除会连带清理资产/流量/文件,
@@ -850,7 +869,7 @@ export default function TasksPage() {
     setActiveTab("archived");
     lastRef.current = "";
     load();
-  }, [archivableTaskIDs, load, liveT]);
+  }, [archivableTaskIDs, load, liveT, setActiveTab]);
 
   const controlSelectedTasks = React.useCallback(
     async (action: "pause" | "resume", ids: string[]) => {

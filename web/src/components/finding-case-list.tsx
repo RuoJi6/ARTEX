@@ -25,6 +25,11 @@ import type {
   FindingQuery,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useClampPage, usePersistedNumber, useResetOnChange } from "@/lib/view-state";
+
+// 「按漏洞」列表的每页条数选项：与 TablePagination 的 pageSizeOptions 共用一份，
+// 存盘值必须在这个集合里才算有效（否则退回默认 20）。
+const CASE_PAGE_SIZES = [10, 20, 50, 100];
 
 export function FindingSeverityCounts({
   counts,
@@ -198,7 +203,7 @@ export function FindingCaseMembers({
             setPageSize(size);
             setPage(1);
           }}
-          pageSizeOptions={[10, 20, 50, 100]}
+          pageSizeOptions={CASE_PAGE_SIZES}
         />
       ) : null}
     </div>
@@ -335,6 +340,7 @@ export function FindingCaseList({
   onTotal,
   refreshKey = 0,
   reviewRefreshKey = 0,
+  viewStateKey = "",
 }: {
   query: Omit<FindingQuery, "page" | "pageSize">;
   selectedIds?: Set<string>;
@@ -345,19 +351,25 @@ export function FindingCaseList({
   onTotal?: (total: number) => void;
   refreshKey?: number;
   reviewRefreshKey?: number;
+  /** 视图状态（页码/每页条数）的持久化 key；留空则不跨挂载保留。 */
+  viewStateKey?: string;
 }) {
   const { ui } = useUITranslation();
 
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(20);
+  // 页码与每页条数属于视图状态：从「按漏洞」列表点进详情再返回时，页面会重新挂载，
+  // 不记下来就会退回第 1 页（这也是筛选、展开状态一起丢的那一类问题）。
+  const pageKey = viewStateKey ? `${viewStateKey}.page` : "";
+  const pageSizeKey = viewStateKey ? `${viewStateKey}.pageSize` : "";
+  const [page, setPage, pageHydrated] = usePersistedNumber(pageKey, 1);
+  const [pageSize, setPageSize] = usePersistedNumber(pageSizeKey, 20, {
+    allowed: CASE_PAGE_SIZES,
+  });
   const [data, setData] = React.useState<FindingCasePage | null>(null);
   const [error, setError] = React.useState("");
   const [refresh, setRefresh] = React.useState(0);
   const key = JSON.stringify(query);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset pagination when the filter fingerprint or external refresh changes.
-  React.useEffect(() => {
-    setPage(1);
-  }, [key, refreshKey]);
+  // 筛选或外部刷新变了才回第一页；挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  useResetOnChange(`${key}|${refreshKey}`, () => setPage(1), pageHydrated);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh is an explicit reload requested after grouping/retry.
   React.useEffect(() => {
     let active = true;
@@ -384,6 +396,8 @@ export function FindingCaseList({
   React.useEffect(() => {
     if (data) onTotal?.(data.total);
   }, [data, onTotal]);
+  // 记录被删 / 数据变少时，恢复出来的页码可能落在最后一页之外，收敛回去。
+  useClampPage({ page, pageSize, total: data?.total ?? 0, ready: !!data, setPage });
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {showReviewPanel && !readOnly ? (
@@ -456,7 +470,7 @@ export function FindingCaseList({
             setPageSize(size);
             setPage(1);
           }}
-          pageSizeOptions={[10, 20, 50, 100]}
+          pageSizeOptions={CASE_PAGE_SIZES}
         />
       ) : null}
     </div>

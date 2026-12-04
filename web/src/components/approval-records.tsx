@@ -42,6 +42,14 @@ import type {
   InterceptReviewInput,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedJson,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 function fmtTime(value: string | undefined, ui: UITranslate) {
   if (!value) return "—";
@@ -895,21 +903,61 @@ function ApprovalTable({
   );
 }
 
+// 每页条数下拉与持久化校验共用一份。
+const APPROVAL_PAGE_SIZES = [10, 20, 50];
+
+// 恢复存盘筛选时逐字段校验，畸形值直接丢弃（宁可少恢复也不把脏值送进查询）。
+function parseApprovalFilter(raw: unknown): InterceptApprovalFilter | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const source = raw as Record<string, unknown>;
+  const next: InterceptApprovalFilter = {};
+  const str = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  if (str(source.q)) next.q = str(source.q);
+  if (str(source.from)) next.from = str(source.from);
+  if (str(source.to)) next.to = str(source.to);
+  if (str(source.status)) next.status = source.status as InterceptApprovalFilter["status"];
+  if (
+    source.decision_source === "rule" ||
+    source.decision_source === "model" ||
+    source.decision_source === "manual" ||
+    source.decision_source === "unknown"
+  ) {
+    next.decision_source = source.decision_source;
+  }
+  return next;
+}
+
 export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const { ui, liveUI } = useUITranslation();
 
   const [rows, setRows] = React.useState<InterceptApprovalRow[]>([]);
   const [pendingRows, setPendingRows] = React.useState<InterceptPending[]>([]);
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState(20);
+  // 审批记录的视图状态按作用域（任务内 / 全局）分开存：离开页面再回来停在原处。
+  const viewScope = taskId ? `approvals.task.${taskId}` : "approvals.global";
+  const [page, setPage, pageHydrated] = usePersistedNumber(`${viewScope}.page`, 1);
+  const [pageSize, setPageSize, pageSizeHydrated] = usePersistedNumber(`${viewScope}.pageSize`, 20, {
+    allowed: APPROVAL_PAGE_SIZES,
+  });
   const [total, setTotal] = React.useState(0);
   const [totalApproximate, setTotalApproximate] = React.useState(false);
   const [totalCapped, setTotalCapped] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false);
-  const [filter, setFilter] = React.useState<InterceptApprovalFilter>({});
-  const [searchText, setSearchText] = React.useState("");
-  const [fromDate, setFromDate] = React.useState("");
-  const [toDate, setToDate] = React.useState("");
+  const [filter, setFilter, filterHydrated] = usePersistedJson<InterceptApprovalFilter>(
+    `${viewScope}.filter`,
+    {},
+    parseApprovalFilter,
+  );
+  const [searchText, setSearchText, searchHydrated] = usePersistedString(`${viewScope}.q`, "");
+  const [fromDate, setFromDate, fromHydrated] = usePersistedString(`${viewScope}.from`, "");
+  const [toDate, setToDate, toHydrated] = usePersistedString(`${viewScope}.to`, "");
+  const viewStateHydrated = useAllHydrated(
+    pageHydrated,
+    pageSizeHydrated,
+    filterHydrated,
+    searchHydrated,
+    fromHydrated,
+    toHydrated,
+  );
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -925,10 +973,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
 
   // A task can stay mounted while the user switches between task details.
   // Reset the cursor so the new scope always starts at its newest records.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: taskId intentionally resets pagination when scope changes.
-  React.useEffect(() => {
-    setPage(1);
-  }, [taskId]);
+  // 水合那一帧不回退，否则刚恢复出来的页码会被冲掉。
+  useResetOnChange(taskId ?? "global", () => setPage(1), viewStateHydrated);
 
   const load = React.useCallback(
     async (mode: "full" | "manual" | "poll" = "full") => {
@@ -1033,6 +1079,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     setPage(1);
   };
 
+  // 记录变少时把恢复出来的页码收敛到最后一页。
+  useClampPage({ page, pageSize, total, ready: !loading && total > 0, setPage });
+
   const changeFilter = (next: InterceptApprovalFilter) => {
     // An in-flight response for the old filter must not repopulate the table.
     request.current++;
@@ -1060,6 +1109,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   };
 
   React.useEffect(() => {
+    if (!viewStateHydrated) return;
     const q = searchText.trim();
     if (q === (filter.q ?? "")) return;
     const timer = setTimeout(() => {
@@ -1075,7 +1125,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       setLoading(true);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchText, filter.q]);
+  }, [filter.q, searchText, setFilter, setPage, viewStateHydrated]);
 
   const decide: Decide = async (id, decision) => {
     if (decisionLock.current) return;
@@ -1326,7 +1376,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             hasMore={hasMore}
             onPageChange={setPage}
             onPageSizeChange={changePageSize}
-            pageSizeOptions={[10, 20, 50]}
+            pageSizeOptions={APPROVAL_PAGE_SIZES}
           />
         ) : null}
       </section>

@@ -21,6 +21,7 @@ import { api } from "@/lib/api";
 import { findingDisplayName } from "@/lib/finding-label";
 import { SEVERITY_FILTER_OPTIONS } from "@/lib/status";
 import type { Finding, FindingsPage, Severity } from "@/lib/types";
+import { usePersistedNumber, usePersistedString, useResetOnChange } from "@/lib/view-state";
 
 const PAGE_SIZE = 20;
 
@@ -32,9 +33,18 @@ export function RetestsTab({ taskId }: { taskId: string }) {
   const { ui } = useUITranslation();
 
   const { t } = useTranslation();
-  const [page, setPage] = React.useState(1);
-  const [severity, setSeverity] = React.useState<"all" | Severity>("all");
-  const [search, setSearch] = React.useState("");
+  // 视图状态按任务分开存：切到别的 tab 或离开页面再回来，仍停在原来的筛选与页码。
+  const viewScope = `retests.${taskId}`;
+  const [page, setPage, pageHydrated] = usePersistedNumber(`${viewScope}.page`, 1);
+  const [severityValue, setSeverity, severityHydrated] = usePersistedString(`${viewScope}.severity`, "all", [
+    "all",
+    "critical",
+    "high",
+    "medium",
+    "low",
+  ]);
+  const severity = severityValue as "all" | Severity;
+  const [search, setSearch] = usePersistedString(`${viewScope}.search`, "");
   const [query, setQuery] = React.useState("");
   const [data, setData] = React.useState<
     (FindingsPage & { taskId: string; severity: "all" | Severity; query: string }) | null
@@ -44,10 +54,8 @@ export function RetestsTab({ taskId }: { taskId: string }) {
   const [refreshVersion, setRefreshVersion] = React.useState(0);
   const refresh = React.useCallback(() => setRefreshVersion((version) => version + 1), []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Filter changes restart pagination.
-  React.useEffect(() => {
-    setPage(1);
-  }, [severity, query]);
+  // 筛选变了才回到第一页；挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  useResetOnChange(`${severity}|${query}`, () => setPage(1), pageHydrated && severityHydrated);
 
   // Only this task's own findings, including those without graph nodes.
   // Fetch history only for the selection, and wait for each poll to finish.
@@ -87,7 +95,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [taskId, page, refreshVersion, severity, query]);
+  }, [taskId, page, refreshVersion, severity, query, setPage]);
 
   const loaded = data?.page === page && data.taskId === taskId && data.severity === severity && data.query === query;
   const findings = loaded ? data.items : [];

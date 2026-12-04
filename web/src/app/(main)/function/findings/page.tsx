@@ -81,6 +81,63 @@ type FindingView = "cases" | "flat" | "grouped" | "asset";
 
 const FINDING_VIEWS: FindingView[] = ["cases", "flat", "grouped", "asset"];
 
+// 每页条数选项:分组视图的组头分页(组数)、组内发现列表、平铺/资产大表各一套。
+const GROUP_PAGE_SIZES = [5, 10, 20];
+const GROUP_FINDINGS_PAGE_SIZES = [10, 20, 50];
+const FLAT_PAGE_SIZES = [10, 20, 50, 100];
+
+// 展开状态与各处分页属于交互状态,但「从发现详情点返回」是 Link push,
+// FindingsPage 会重挂载,state 全部回到初值(用户看到的就是面板收起 + 页码回到 1)。
+// 所以和筛选一起落到同一条偏好记录里,水合时原样恢复。
+interface FindingListSnapshot {
+  expandedGroups: string[];
+  groupPages: Record<string, { page: number; pageSize: number }>;
+  page: number;
+  pageSize: number;
+  flatPage: number;
+  flatPageSize: number;
+}
+
+// 只接受正整数(且落盘值必须在当前选项里),畸形/历史残留一律退回默认值。
+function sanitizePageValue(value: unknown, fallback: number, allowed?: number[]) {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) return fallback;
+  if (allowed && !allowed.includes(value)) return fallback;
+  return value;
+}
+
+function parseListSnapshot(raw: unknown): FindingListSnapshot {
+  const source = (raw ?? {}) as {
+    expandedGroups?: unknown;
+    groupPages?: unknown;
+    page?: unknown;
+    pageSize?: unknown;
+    flatPage?: unknown;
+    flatPageSize?: unknown;
+  };
+  const expandedGroups = Array.isArray(source.expandedGroups)
+    ? source.expandedGroups.filter((key): key is string => typeof key === "string" && key.length > 0)
+    : [];
+  const groupPages: FindingListSnapshot["groupPages"] = {};
+  if (source.groupPages && typeof source.groupPages === "object") {
+    for (const [key, value] of Object.entries(source.groupPages as Record<string, unknown>)) {
+      if (!value || typeof value !== "object") continue;
+      const entry = value as { page?: unknown; pageSize?: unknown };
+      groupPages[key] = {
+        page: sanitizePageValue(entry.page, 1),
+        pageSize: sanitizePageValue(entry.pageSize, 10, GROUP_FINDINGS_PAGE_SIZES),
+      };
+    }
+  }
+  return {
+    expandedGroups,
+    groupPages,
+    page: sanitizePageValue(source.page, 1),
+    pageSize: sanitizePageValue(source.pageSize, 10, GROUP_PAGE_SIZES),
+    flatPage: sanitizePageValue(source.flatPage, 1),
+    flatPageSize: sanitizePageValue(source.flatPageSize, 20, FLAT_PAGE_SIZES),
+  };
+}
+
 // 资产树的一次性快照。与另外两个视图不同,资产视图不轮询:进入视图、改筛选、
 // 或本页改动了发现之后才重新查询。
 interface AssetTreeState {
@@ -215,6 +272,11 @@ export default function FindingsPage() {
     };
   }, [liveUI]);
 
+  // 恢复出来但还没拉过数据的组页码:补拉时用,见下面的「恢复展开组补拉」effect。
+  const restoredGroupPagesRef = React.useRef<FindingListSnapshot["groupPages"]>({});
+
+  // 偏好水合:筛选 + 展开状态 + 各处分页一次性回填到同一批 state 里。
+  // 分开回填会让首轮请求先按第 1 页/收起态跑一遍,再跳回恢复值。
   React.useEffect(() => {
     const raw = getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY);
     if (raw) {
@@ -226,6 +288,7 @@ export default function FindingsPage() {
           vulnclass?: unknown;
           task?: unknown;
           sort?: unknown;
+          list?: unknown;
         };
         if (FINDING_VIEWS.includes(parsed.view as FindingView)) setView(parsed.view as FindingView);
         if (parsed.severity === "all" || SEVERITIES.includes(parsed.severity as Severity)) {
@@ -237,6 +300,15 @@ export default function FindingsPage() {
         if (typeof parsed.vulnclass === "string" && parsed.vulnclass) setVulnclass(parsed.vulnclass);
         if (typeof parsed.task === "string" && parsed.task) setTask(parsed.task);
         if (parsed.sort === "severity" || parsed.sort === "time") setSort(parsed.sort);
+        if (parsed.list) {
+          const list = parseListSnapshot(parsed.list);
+          setPage(list.page);
+          setPageSize(list.pageSize);
+          setFlatPage(list.flatPage);
+          setFlatPageSize(list.flatPageSize);
+          restoredGroupPagesRef.current = list.groupPages;
+          if (list.expandedGroups.length > 0) setExpandedGroups(new Set(list.expandedGroups));
+        }
       } catch {
         // Ignore malformed or legacy preferences and retain the defaults.
       }
@@ -244,13 +316,36 @@ export default function FindingsPage() {
     setPreferencesHydrated(true);
   }, []);
 
+  // 展开状态/页码的快照串成 JSON 再做依赖:轮询刷新(值其实没变)不会反复写盘。
+  const listSnapshotJson = React.useMemo(() => {
+    const snapshot: FindingListSnapshot = {
+      expandedGroups: [...expandedGroups].sort(),
+      groupPages: Object.fromEntries(
+        Object.entries(groupFindings).map(([key, state]) => [key, { page: state.page, pageSize: state.pageSize }]),
+      ),
+      page,
+      pageSize,
+      flatPage,
+      flatPageSize,
+    };
+    return JSON.stringify(snapshot);
+  }, [expandedGroups, flatPage, flatPageSize, groupFindings, page, pageSize]);
+
   React.useEffect(() => {
     if (!preferencesHydrated) return;
     setLocalStorageValue(
       FINDING_LIST_PREFERENCE_KEY,
-      JSON.stringify({ view, severity, status, vulnclass, task, sort }),
+      JSON.stringify({
+        view,
+        severity,
+        status,
+        vulnclass,
+        task,
+        sort,
+        list: JSON.parse(listSnapshotJson) as FindingListSnapshot,
+      }),
     );
-  }, [preferencesHydrated, severity, sort, status, task, view, vulnclass]);
+  }, [listSnapshotJson, preferencesHydrated, severity, sort, status, task, view, vulnclass]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => setQuery(search.trim()), 300);
@@ -596,9 +691,31 @@ export default function FindingsPage() {
     [loadAssetTree, loadFlat, loadGroup, refreshGroups, view],
   );
 
-  // Reset every view's pagination and expansion when a shared finding filter changes.
+  // 恢复出来的展开组没有行数据缓存:等分组列表回来后按记住的页码补拉一次。
+  // 只在「已展开但没有数据」时动手,且 groupFindings 走 ref 不进依赖,失败不会自旋。
   React.useEffect(() => {
+    if (!preferencesHydrated || view !== "grouped") return;
+    for (const key of expandedGroups) {
+      if (!groups.some((group) => findingGroupKey(group) === key)) continue;
+      const state = groupFindingsRef.current[key];
+      if (state?.loaded || state?.loading) continue;
+      const saved = restoredGroupPagesRef.current[key];
+      void loadGroup(key, saved?.page ?? state?.page ?? 1, saved?.pageSize ?? state?.pageSize ?? 10);
+    }
+  }, [expandedGroups, groups, loadGroup, preferencesHydrated, view]);
+
+  // Reset every view's pagination and expansion when a shared finding filter changes.
+  // 首轮(水合完的那一帧)不算「筛选变了」:那正是刚恢复出来的展开状态与页码要生效的时候,
+  // 照旧重置会把它们立刻清掉,用户看到的仍是「面板收起 + 页码回到 1」。
+  const filterBaselineRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!preferencesHydrated) return;
     void filterFingerprint;
+    if (filterBaselineRef.current === null || filterBaselineRef.current === filterFingerprint) {
+      filterBaselineRef.current = filterFingerprint;
+      return;
+    }
+    filterBaselineRef.current = filterFingerprint;
     setPage(1);
     setExpanded(null);
     setExpandedGroups(new Set());
@@ -608,11 +725,20 @@ export default function FindingsPage() {
     // 筛选变了树也会变,原先选中的节点可能已经不在树里,退回「全部资产」。
     setAssetScope(null);
     setAssetTree(EMPTY_ASSET_TREE);
-  }, [filterFingerprint]);
+    // 旧的组页码对应的是上一套筛选结果,不再适用。
+    restoredGroupPagesRef.current = {};
+  }, [filterFingerprint, preferencesHydrated]);
 
-  // 换资产节点等于换了一份结果集,回到第一页。
+  // 换资产节点等于换了一份结果集,回到第一页。首帧同理不算「换了节点」,
+  // 否则会把刚水合回来的平铺页码按回第 1 页。
+  const assetScopeBaselineRef = React.useRef<string | null | undefined>(undefined);
   React.useEffect(() => {
-    void assetScope;
+    if (assetScopeBaselineRef.current === undefined) {
+      assetScopeBaselineRef.current = assetScope;
+      return;
+    }
+    if (assetScopeBaselineRef.current === assetScope) return;
+    assetScopeBaselineRef.current = assetScope;
     setFlatPage(1);
   }, [assetScope]);
 
@@ -1007,7 +1133,7 @@ export default function FindingsPage() {
                 setFlatPageSize(nextSize);
                 setFlatPage(1);
               }}
-              pageSizeOptions={[10, 20, 50, 100]}
+              pageSizeOptions={FLAT_PAGE_SIZES}
             />
           </>
         )}
@@ -1249,6 +1375,7 @@ export default function FindingsPage() {
 
         {view === "cases" && (
           <FindingCaseList
+            viewStateKey="findings.cases"
             onTotal={setCaseTotal}
             query={{ severity, status, vulnclass, task, query, sort, ...dateRange }}
             selectedIds={selectedIds}
@@ -1356,6 +1483,7 @@ export default function FindingsPage() {
                             total={state.total}
                             onPageChange={(nextPage) => void loadGroup(key, nextPage, state.pageSize)}
                             onPageSizeChange={(nextSize) => void loadGroup(key, 1, nextSize)}
+                            pageSizeOptions={GROUP_FINDINGS_PAGE_SIZES}
                           />
                         </>
                       )}
@@ -1380,7 +1508,7 @@ export default function FindingsPage() {
                 setPageSize(nextPageSize);
                 setPage(1);
               }}
-              pageSizeOptions={[5, 10, 20]}
+              pageSizeOptions={GROUP_PAGE_SIZES}
             />
           </div>
         )}
