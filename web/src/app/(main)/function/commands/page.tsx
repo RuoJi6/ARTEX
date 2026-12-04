@@ -15,6 +15,13 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { CommandRecord, ToolStat } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -52,11 +59,14 @@ const CMD_MAX_LEN = 80;
 export default function CommandsPage() {
   const { ui } = useUITranslation();
 
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [query, setQuery] = React.useState("");
+  // 视图状态（页码、每页条数、已提交的搜索词、任务筛选、右侧详情）跨挂载保留。
+  const [page, setPage, pageHydrated] = usePersistedNumber("commands.page", 0, { min: 0 });
+  const [size, setSize, sizeHydrated] = usePersistedNumber("commands.size", 50, { allowed: PAGE_SIZES });
+  const [query, setQuery, queryHydrated] = usePersistedString("commands.query", "");
   const [queryQ, setQueryQ] = React.useState("");
-  const [taskFilter, setTaskFilter] = React.useState("");
+  const [taskFilter, setTaskFilter, taskHydrated] = usePersistedString("commands.task", "");
+  const [selectedId, setSelectedId, selectedIdHydrated] = usePersistedString("commands.selected", "");
+  const viewStateHydrated = useAllHydrated(pageHydrated, sizeHydrated, queryHydrated, taskHydrated);
 
   const [commands, setCommands] = React.useState<CommandRecord[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -76,11 +86,9 @@ export default function CommandsPage() {
     return () => clearTimeout(t);
   }, [query]);
 
-  // Reset page on filter change.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: every filter change intentionally resets pagination.
-  React.useEffect(() => {
-    setPage(0);
-  }, [queryQ, taskFilter, size]);
+  // 筛选变了才回到第一页；挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  // 用 query 而不是 queryQ 做指纹，避免 300ms 防抖那一下触发重置。
+  useResetOnChange(`${query.trim()}|${taskFilter}|${size}`, () => setPage(0), viewStateHydrated);
 
   // Load data.
   React.useEffect(() => {
@@ -103,6 +111,24 @@ export default function CommandsPage() {
       alive = false;
     };
   }, [page, size, queryQ, taskFilter]);
+
+  // 记录被删/过滤变窄后，恢复出来的游标可能越界，收敛到最后一页。
+  useClampPage({ page, pageSize: size, total, ready: !loading && total > 0, setPage, zeroBased: true });
+
+  // 恢复上次打开的执行详情：只恢复仍在当前页里的记录，找不到就保持关闭。
+  const selectionRestoredRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!selectedIdHydrated || selectionRestoredRef.current) return;
+    if (loading || commands.length === 0) return;
+    selectionRestoredRef.current = true;
+    if (!selectedId) return;
+    const hit = commands.find((record) => String(record.id) === selectedId);
+    if (hit) setSelected(hit);
+  }, [selectedIdHydrated, selectedId, commands, loading]);
+  React.useEffect(() => {
+    if (!selectionRestoredRef.current) return;
+    setSelectedId(selected ? String(selected.id) : "");
+  }, [selected, setSelectedId]);
 
   // 统计跟随筛选条件走，和表格描述的是同一批记录（但不分页）。
   React.useEffect(() => {

@@ -271,7 +271,7 @@ export function FindingAutoChat({
             </p>
             <p className="truncate text-muted-foreground text-xs">
               {ui("screen.3fdce31ce96ae8")}
-              {findingId} · {safeTitle}
+              {findingId} {safeTitle}
             </p>
           </div>
           <Button

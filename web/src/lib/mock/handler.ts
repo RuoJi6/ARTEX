@@ -1151,7 +1151,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       ...D.findings.map((finding, index) => ({
         kind: "finding",
         id: index + 1,
-        label: finding.name || finding.vulnclass,
+        label: `#${index + 1} ${finding.name || finding.vulnclass}`,
         description: `${finding.severity} · ${finding.summary}`,
       })),
       ...D.companies.map((company) => ({ kind: "company", id: company.id, label: company.name, description: "企业" })),
@@ -2221,7 +2221,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       mockConversations.unshift({
         id: conversationID,
         agent_key: "retester",
-        title: `复测 #${finding.id} · ${finding.name || finding.vulnclass}`,
+        title: `复测 #${finding.id} ${finding.name || finding.vulnclass}`,
         pinned: false,
         created_at: now,
         updated_at: now,

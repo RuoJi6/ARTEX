@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { SSProject, SSTask } from "@/lib/types";
+import { usePersistedNumber, usePersistedString, useResetOnChange } from "@/lib/view-state";
 
 type SSStatus = {
   exists: boolean;
@@ -225,7 +226,10 @@ function StatusBadge({ status, loading }: { status: SSStatus | null; loading: bo
 function SyncWorkbench() {
   const { ui, liveUI } = useUITranslation();
 
-  const [dimension, setDimension] = React.useState<Dimension>("project");
+  const [dimension, setDimension, dimensionHydrated] = usePersistedString("assetSync.dimension", "project", [
+    "project",
+    "task",
+  ]);
   const [assetTypes, setAssetTypes] = React.useState<Record<string, boolean>>({
     subdomain: true,
     service: true,
@@ -236,8 +240,9 @@ function SyncWorkbench() {
   const [projects, setProjects] = React.useState<SSProject[]>([]);
   const [tasks, setTasks] = React.useState<SSTask[]>([]);
   const [loading, setLoading] = React.useState(false);
-  const [search, setSearch] = React.useState("");
-  const [page, setPage] = React.useState(1);
+  // 视图状态（维度、搜索词、页码）跨挂载保留：从资产页跳过去再回来不用重查一遍。
+  const [search, setSearch, searchHydrated] = usePersistedString("assetSync.search", "");
+  const [page, setPage, pageHydrated] = usePersistedNumber("assetSync.page", 1);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
 
   const [syncing, setSyncing] = React.useState(false);
@@ -256,6 +261,9 @@ function SyncWorkbench() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  // 维度或搜索词变了才回到第 1 页；挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  useResetOnChange(`${dimension}|${search}`, () => setPage(1), searchHydrated && pageHydrated && dimensionHydrated);
 
   const rows = dimension === "project" ? projects : tasks;
   const idOf = (row: SSProject | SSTask) => (dimension === "project" ? (row as SSProject).id : (row as SSTask).name);
@@ -288,7 +296,7 @@ function SyncWorkbench() {
     setResult(null);
     try {
       const r = await api.ssSync({
-        dimension,
+        dimension: dimension as Dimension,
         targets: [...selected],
         asset_types: chosenTypes,
         create_company: dimension === "project" ? createCompany : false,

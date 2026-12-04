@@ -43,6 +43,13 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 const PAGE_SIZES = [25, 50, 100, 200];
 
@@ -354,10 +361,20 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const [total, setTotal] = React.useState(0);
   const [counts, setCounts] = React.useState<Record<string, number>>({});
   const [loaded, setLoaded] = React.useState(false);
-  const [tab, setTab] = React.useState<NewAssetType>("root_domain");
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [query, setQuery] = React.useState("");
+  // 视图状态按任务分开存：切到别的 tab 再回来，仍停在原来的资产类型、查询与页码。
+  const viewScope = `taskAssets.${taskId}`;
+  const [tabValue, setTab, tabHydrated] = usePersistedString(`${viewScope}.tab`, "root_domain", [
+    "root_domain",
+    "subdomain",
+    "ip",
+    "port",
+    "service",
+    "app",
+    "endpoint",
+  ]);
+  const [page, setPage, pageHydrated] = usePersistedNumber(`${viewScope}.page`, 0, { min: 0 });
+  const [size, setSize, sizeHydrated] = usePersistedNumber(`${viewScope}.size`, 50, { allowed: PAGE_SIZES });
+  const [query, setQuery, queryHydrated] = usePersistedString(`${viewScope}.query`, "");
   const [loading, setLoading] = React.useState(false);
   const [dslError, setDslError] = React.useState("");
   const [refreshKey, setRefreshKey] = React.useState(0);
@@ -365,25 +382,29 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const [removeTarget, setRemoveTarget] = React.useState<Asset | null>(null);
   const [removing, setRemoving] = React.useState(false);
   const assetsRequestRef = React.useRef(0);
+  const tab = tabValue as NewAssetType;
+  const viewStateHydrated = useAllHydrated(tabHydrated, pageHydrated, sizeHydrated, queryHydrated);
   const dslMode = query.trim() !== "";
+  // 资产变少时把恢复出来的游标收敛到最后一页。
+  useClampPage({ page, pageSize: size, total, ready: loaded && total > 0, setPage, zeroBased: true });
 
-  React.useEffect(() => {
-    setPage(0);
-    setRows([]);
-    setLoaded(false);
-  }, []);
+  // 挂载时不再无条件 setPage(0)：那会把恢复出来的游标冲掉。
 
   // Switching type tabs resets the search (DSL fields differ per type; matches
   // the global asset view).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tab changes intentionally reset tab-local controls.
+  // 水合后的第一帧不清空查询（否则会冲掉恢复值），只在用户真的切类型时清空。
+  const tabResetRef = React.useRef<string | null>(null);
   React.useEffect(() => {
+    if (!viewStateHydrated) return;
+    const firstHydratedFrame = tabResetRef.current === null;
+    tabResetRef.current = tab;
+    if (firstHydratedFrame) return;
     setQuery("");
     setDslError("");
-  }, [tab]);
+  }, [tab, setQuery, viewStateHydrated]);
 
-  // Query / tab / page-size changes restart server pagination.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these controls intentionally reset server pagination.
-  React.useEffect(() => setPage(0), [tab, size, query]);
+  // Query / tab / page-size changes restart server pagination（挂载那一帧不回退）。
+  useResetOnChange(`${tab}|${size}|${query}`, () => setPage(0), viewStateHydrated);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
   React.useEffect(() => {
@@ -432,11 +453,6 @@ export function AssetsTab({ taskId }: { taskId: string }) {
       clearInterval(timer);
     };
   }, [page, query, refreshKey, size, tab, taskId, liveUI]);
-
-  React.useEffect(() => {
-    const maxPage = Math.max(0, Math.ceil(total / size) - 1);
-    if (page > maxPage) setPage(maxPage);
-  }, [page, size, total]);
 
   const refresh = React.useCallback(() => {
     setLoaded(false);

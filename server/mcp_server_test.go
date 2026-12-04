@@ -388,7 +388,7 @@ func TestMCPServerToolsFollowTokenScopes(t *testing.T) {
 		return out
 	}
 	read := names(mcpTestReadToken)
-	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "list_companies", "list_task_categories", "list_llm_profiles"} {
+	for _, name := range []string{"list_tasks", "get_task", "get_task_graph", "list_task_findings", "get_finding", "list_companies", "list_task_categories", "list_llm_profiles"} {
 		if readOnly, ok := read[name]; !ok || !readOnly {
 			t.Errorf("read token: %s listed=%v readOnly=%v", name, ok, readOnly)
 		}
@@ -399,7 +399,7 @@ func TestMCPServerToolsFollowTokenScopes(t *testing.T) {
 		}
 	}
 	full := names(mcpTestFullToken)
-	if len(full) != 11 || full["spawn_task"] || full["pause_task"] {
+	if len(full) != 12 || full["spawn_task"] || full["pause_task"] {
 		t.Fatalf("full token tools=%v", full)
 	}
 	// Nothing that edits tools, skills, MCP servers, files or settings is exposed.
@@ -603,7 +603,7 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	}
 	defer full.Close()
 	tools, err := full.Tools(context.Background())
-	if err != nil || len(tools) != 11 {
+	if err != nil || len(tools) != 12 {
 		t.Fatalf("tools=%d err=%v", len(tools), err)
 	}
 
@@ -685,6 +685,49 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 		}
 	}
 
+	// get_finding returns one finding's detail: numeric ids, evidence text and the
+	// Markdown report, but never the raw request/response bodies.
+	parentID, _ := strconv.ParseInt(parent.TaskID, 10, 64)
+	childID, _ := strconv.ParseInt(child.TaskID, 10, 64)
+	visibleFinding, err := m.pg.AddFinding(parentID, 0, "SQLi", "MCP 注入", "high", "目标返回 SQL 报错", "payload: 1' OR '1'='1", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hiddenFinding, err := m.pg.AddFinding(childID, 0, "XSS", "MCP 反射型 XSS", "medium", "脚本被回显", "payload: <script>alert(1)</script>", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.pg.DeleteFinding(visibleFinding)
+		_, _ = m.pg.DeleteFinding(hiddenFinding)
+	}()
+	if _, err := m.pg.SetFindingReport(visibleFinding, "# 详细报告\n正文"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.SetFindingRemark(visibleFinding, "人工备注"); err != nil {
+		t.Fatal(err)
+	}
+
+	var finding map[string]any
+	if _, err := mcpCallTool(t, full, "get_finding", map[string]any{"finding_id": visibleFinding}, &finding); err != nil {
+		t.Fatalf("get_finding: %v", err)
+	}
+	if finding["id"] != float64(visibleFinding) || finding["task_id"] != float64(parentID) ||
+		finding["vulnclass"] != "SQLi" || finding["severity"] != "high" || finding["remark"] != "人工备注" ||
+		finding["report"] != "# 详细报告\n正文" || finding["summary"] != "目标返回 SQL 报错" {
+		t.Fatalf("get_finding=%v", finding)
+	}
+	// Ids may arrive as a JSON string; unknown and missing ids are refused.
+	if _, err := mcpCallTool(t, full, "get_finding", map[string]any{"finding_id": strconv.FormatInt(visibleFinding, 10)}, nil); err != nil {
+		t.Fatalf("get_finding string id: %v", err)
+	}
+	if _, err := mcpCallTool(t, full, "get_finding", map[string]any{"finding_id": 999999999}, nil); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("unknown finding: %v", err)
+	}
+	if _, err := mcpCallTool(t, full, "get_finding", map[string]any{}, nil); err == nil {
+		t.Fatal("missing finding_id accepted")
+	}
+
 	// A company-restricted token sees and controls only that company's tasks.
 	scopedToken, _ := newToken(`{"name":"scoped","scopes":["read","task:create","task:control"],"company_ids":[` + strconv.FormatInt(allowedID, 10) + `],"max_active_tasks":1}`)
 	scoped, err := connect(scopedToken)
@@ -704,6 +747,13 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 		if _, err := mcpCallTool(t, scoped, name, map[string]any{"task_id": child.TaskID}, nil); err == nil || !strings.Contains(err.Error(), "不存在") {
 			t.Errorf("%s on hidden task: %v", name, err)
 		}
+	}
+	// Findings inherit the task's visibility, in both directions.
+	if _, err := mcpCallTool(t, scoped, "get_finding", map[string]any{"finding_id": hiddenFinding}, nil); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("get_finding on hidden finding: %v", err)
+	}
+	if _, err := mcpCallTool(t, scoped, "get_finding", map[string]any{"finding_id": visibleFinding}, nil); err != nil {
+		t.Errorf("get_finding on visible finding: %v", err)
 	}
 	var companies struct {
 		Companies []map[string]any `json:"companies"`

@@ -39,7 +39,11 @@ import { api, type ScheduleInput } from "@/lib/api";
 import { scheduleDisplay } from "@/lib/schedule-display";
 import { formatMinutesAsClock, weekdayOfDateKey } from "@/lib/schedule-calendar";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
+import { useAllHydrated, useClampPage, usePersistedNumber, usePersistedString } from "@/lib/view-state";
 import { ScheduleCalendarWorkspace } from "./_components/schedule-calendar-workspace";
+
+// 与页面里的每页条数下拉共用一份，持久化时用它做合法性校验。
+const SCHEDULE_PAGE_SIZES = ["10", "20", "50"];
 
 const blank: ScheduleInput = {
   name: "",
@@ -389,11 +393,16 @@ export default function SchedulesPage() {
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState<{ id?: number; value: ScheduleInput } | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const [query, setQuery] = React.useState("");
-  const [page, setPage] = React.useState(1);
-  const [pageSize, setPageSize] = React.useState("10");
+  // 视图状态（搜索词、页码、每页条数、展开的计划行）跨挂载保留：离开再回来停在原处。
+  const [query, setQuery, queryHydrated] = usePersistedString("schedules.query", "");
+  const [page, setPage, pageHydrated] = usePersistedNumber("schedules.page", 1);
+  const [pageSize, setPageSize, pageSizeHydrated] = usePersistedString("schedules.pageSize", "10", SCHEDULE_PAGE_SIZES);
   const [selectedIds, setSelectedIds] = React.useState<number[]>([]);
-  const [expandedId, setExpandedId] = React.useState<number | null>(null);
+  const [expandedIdValue, setExpandedIdValue, expandedHydrated] = usePersistedString("schedules.expanded", "");
+  const expandedIdNumber = Number(expandedIdValue);
+  const expandedId = expandedIdValue && Number.isFinite(expandedIdNumber) ? expandedIdNumber : null;
+  const setExpandedId = (id: number | null) => setExpandedIdValue(id === null ? "" : String(id));
+  const viewStateHydrated = useAllHydrated(queryHydrated, pageHydrated, pageSizeHydrated, expandedHydrated);
   const [timelineById, setTimelineById] = React.useState<Record<number, TaskSchedule>>({});
   const [timelineLoadingId, setTimelineLoadingId] = React.useState<number | null>(null);
   const load = React.useCallback(async () => {
@@ -441,9 +450,16 @@ export default function SchedulesPage() {
   let headerSelectionState: boolean | "indeterminate" = false;
   if (allVisibleSelected) headerSelectionState = true;
   else if (someVisibleSelected) headerSelectionState = "indeterminate";
+  // 数据就绪后把恢复出来的页码收敛到最后一页；加载中 totalPages 还是 1，此时动手会把页码冲掉。
+  useClampPage({ page, pageSize: size, total: filteredItems.length, ready: !loading, setPage });
+  // 恢复出来的展开行需要补拉时间轴（原先只在点击时拉取）。
+  const restoredTimelineRef = React.useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one-shot restore after hydration; refreshTimeline is a stable-in-practice closure.
   React.useEffect(() => {
-    setPage((current) => Math.min(current, totalPages));
-  }, [totalPages]);
+    if (!viewStateHydrated || restoredTimelineRef.current) return;
+    restoredTimelineRef.current = true;
+    if (expandedId !== null && !timelineById[expandedId]) void refreshTimeline(expandedId);
+  }, [viewStateHydrated, expandedId, timelineById]);
   const updateQuery = (value: string) => {
     setQuery(value);
     setPage(1);

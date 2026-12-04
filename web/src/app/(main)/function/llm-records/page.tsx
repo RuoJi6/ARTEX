@@ -35,6 +35,14 @@ import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { LLMRecordDetail, LLMRecordItem, LLMTask } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedBoolean,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 function fmtTime(ts: string, ui: UITranslate) {
   return new Date(ts).toLocaleString(ui("screen.91610255157661"), {
@@ -121,11 +129,15 @@ const PAGE_SIZES = [25, 50, 100];
 export default function LLMRecordsPage() {
   const { ui } = useUITranslation();
 
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [session, setSession] = React.useState("");
+  // 视图状态（页码、每页条数、筛选、右侧原文视图、当前打开的记录）跨挂载保留：
+  // 去任务详情看一眼再回来，仍是原来的页与同一条记录。
+  const [page, setPage, pageHydrated] = usePersistedNumber("llmRecords.page", 0, { min: 0 });
+  const [size, setSize, sizeHydrated] = usePersistedNumber("llmRecords.size", 50, { allowed: PAGE_SIZES });
+  const [session, setSession, sessionHydrated] = usePersistedString("llmRecords.session", "");
   const [sessionQ, setSessionQ] = React.useState("");
-  const [model, setModel] = React.useState("");
+  const [model, setModel, modelHydrated] = usePersistedString("llmRecords.model", "");
+  const [selectedId, setSelectedId, selectedIdHydrated] = usePersistedString("llmRecords.selected", "");
+  const viewStateHydrated = useAllHydrated(pageHydrated, sizeHydrated, sessionHydrated, modelHydrated);
 
   const [records, setRecords] = React.useState<LLMRecordItem[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -142,7 +154,7 @@ export default function LLMRecordsPage() {
   const [detailLoading, setDetailLoading] = React.useState(false);
   // 归一化视图 / HTTP 原文视图。原文是排查 provider 侧问题的唯一依据：归一化视图
   // 不含工具 schema，响应里也没有 tool_use 块。
-  const [rawView, setRawView] = React.useState(false);
+  const [rawView, setRawView] = usePersistedBoolean("llmRecords.rawView", false);
 
   const hasRaw = !!(detail?.raw_request || detail?.raw_response);
   // 开关保持用户选择，但切到一条无原文的旧记录时自动落回解析视图，而不是显示空白。
@@ -194,10 +206,9 @@ export default function LLMRecordsPage() {
     return () => clearTimeout(t);
   }, [session]);
 
-  // Reset page on filter change.
-  React.useEffect(() => {
-    setPage(0);
-  }, [sessionQ, model, size, pickedTask]);
+  // 筛选（已提交的会话关键词、模型、每页条数）变了才回到第一页；挂载那一帧不回退，
+  // 否则会把恢复出来的页码冲掉。用 session 而不是 sessionQ 做指纹，避免防抖那一下触发重置。
+  useResetOnChange(`${session.trim()}|${model}|${size}|${pickedTask}`, () => setPage(0), viewStateHydrated);
 
   // Load list.
   React.useEffect(() => {
@@ -268,6 +279,25 @@ export default function LLMRecordsPage() {
       alive = false;
     };
   }, [selected]);
+
+  // 记录被删/过滤变窄后，恢复出来的游标可能越界，收敛到最后一页。
+  useClampPage({ page, pageSize: size, total, ready: !loading && total > 0, setPage, zeroBased: true });
+
+  // 恢复上次打开的内嵌详情：只恢复仍在当前页里的记录，找不到就保持关闭（不额外请求）。
+  const selectionRestoredRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!selectedIdHydrated || selectionRestoredRef.current) return;
+    if (loading || records.length === 0) return;
+    selectionRestoredRef.current = true;
+    if (!selectedId) return;
+    const hit = records.find((record) => String(record.id) === selectedId);
+    if (hit) setSelected(hit);
+  }, [selectedIdHydrated, selectedId, records, loading]);
+  // 用户点选/关闭详情后回写到存盘值。
+  React.useEffect(() => {
+    if (!selectionRestoredRef.current) return;
+    setSelectedId(selected ? String(selected.id) : "");
+  }, [selected, setSelectedId]);
 
   const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;

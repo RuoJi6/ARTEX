@@ -26,6 +26,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import { type FindingSortField, filterAndSortFindings } from "@/lib/finding-severity";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
@@ -36,9 +37,7 @@ const FINDING_SORT_FIELDS: readonly FindingSortField[] = ["time", "severity"];
 const FINDING_SORT_PREFERENCE_KEY = "artex_task_findings_sort";
 
 function findingLabel(finding: Finding, ui: UITranslate): string {
-  if (finding.name?.trim()) return finding.name;
-  if (finding.vulnclass?.trim()) return finding.vulnclass;
-  return ui("screen.54b89f90127458");
+  return findingDisplayName(finding, ui("screen.54b89f90127458"));
 }
 
 const FINDING_STATUSES: FindingStatus[] = [
@@ -346,6 +345,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
         }}
         contextTask={taskId}
         reviewRefreshKey={reviewRefreshKey}
+        viewStateKey={`taskFindings.own.${taskId}`}
       />
       {[
         ...new Set(
@@ -370,6 +370,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
             }}
             contextTask={taskId}
             readOnly
+            viewStateKey={`taskFindings.inherited.${taskId}.${source}`}
           />
         </div>
       ))}

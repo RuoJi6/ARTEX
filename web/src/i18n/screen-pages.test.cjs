@@ -281,6 +281,12 @@ test("populated findings translate actions and headers while retaining original 
   const english = visible(render(FindingsTable, props));
   for (const word of ["Finding name", "Retest", "Investigate", "Original title", "原始 AI 发现内容", "人工排查备注"])
     assert.ok(english.includes(word), word);
+  // 漏洞名称前带编号前缀,与「按漏洞」列表口径一致;「原始上报」「按任务分组」「按资产」
+  // 三张表共用这张表,三种呈现都必须带前缀。
+  for (const presentation of ["records", "task", "asset"]) {
+    const html = visible(render(FindingsTable, { ...props, presentation }));
+    assert.ok(html.includes("#1"), `${presentation}: ${html}`);
+  }
   assert.doesNotMatch(english.replaceAll("原始 AI 发现内容", "").replaceAll("人工排查备注", ""), /[\p{Script=Han}]/u);
   await i18n.changeLanguage("zh-CN");
   assert.match(visible(render(FindingsTable, props)), /漏洞名称/);

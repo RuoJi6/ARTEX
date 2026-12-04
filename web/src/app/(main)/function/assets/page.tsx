@@ -65,6 +65,13 @@ import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  useAllHydrated,
+  useClampPage,
+  usePersistedNumber,
+  usePersistedString,
+  useResetOnChange,
+} from "@/lib/view-state";
 
 const METHOD_COLOR: Record<string, string> = {
   GET: "bg-emerald-100 text-emerald-700",
@@ -117,6 +124,26 @@ function AssetsContent() {
   const requestedAsset = searchParams.get("asset") ?? "";
   const [assetTarget, setAssetTarget] = React.useState<{ id: number; type: string }>();
   const [assetTargetError, setAssetTargetError] = React.useState("");
+  const [intelligenceAsset, setIntelligenceAsset] = React.useState<number | null>(null);
+  const [rows, setRows] = React.useState<Asset[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [companies, setCompanies] = React.useState<Company[]>([]);
+  const [counts, setCounts] = React.useState<Record<string, number>>({});
+  // 视图状态（当前资产类型、查询串、游标、每页条数）跨挂载保留：
+  // 去资产详情看一眼再回来，仍是原来的类型、查询与页码。
+  const assetTabKeys = React.useMemo(() => TABS(ui).map((item) => item.key), [ui]);
+  const [tab, setTab, tabHydrated] = usePersistedString("assets.tab", "company", assetTabKeys);
+  const [query, setQuery, queryHydrated] = usePersistedString("assets.query", "");
+  const [loaded, setLoaded] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [page, setPage, pageHydrated] = usePersistedNumber("assets.page", 0, { min: 0 });
+  const [size, setSize, sizeHydrated] = usePersistedNumber("assets.size", 50, { allowed: PAGE_SIZES });
+  const viewStateHydrated = useAllHydrated(tabHydrated, queryHydrated, pageHydrated, sizeHydrated);
+  const [dslError, setDslError] = React.useState("");
+  const [refreshKey, setRefreshKey] = React.useState(0);
+  const assetsRequestRef = React.useRef(0);
+  const [rowsTab, setRowsTab] = React.useState("");
+
   React.useEffect(() => {
     let alive = true;
     setAssetTarget(undefined);
@@ -142,22 +169,7 @@ function AssetsContent() {
     return () => {
       alive = false;
     };
-  }, [requestedAsset, liveUI]);
-  const [intelligenceAsset, setIntelligenceAsset] = React.useState<number | null>(null);
-  const [rows, setRows] = React.useState<Asset[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [companies, setCompanies] = React.useState<Company[]>([]);
-  const [counts, setCounts] = React.useState<Record<string, number>>({});
-  const [tab, setTab] = React.useState("company");
-  const [query, setQuery] = React.useState("");
-  const [loaded, setLoaded] = React.useState(false);
-  const [loading, setLoading] = React.useState(false);
-  const [page, setPage] = React.useState(0);
-  const [size, setSize] = React.useState(50);
-  const [dslError, setDslError] = React.useState("");
-  const [refreshKey, setRefreshKey] = React.useState(0);
-  const assetsRequestRef = React.useRef(0);
-  const [rowsTab, setRowsTab] = React.useState("");
+  }, [requestedAsset, liveUI, setPage, setTab]);
 
   // asset selection & delete
   const [selected, setSelected] = React.useState<Set<number>>(new Set());
@@ -263,9 +275,15 @@ function AssetsContent() {
     loadMeta();
   }, [loadMeta]);
 
-  // Reset query + page + selection when switching tabs
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tab changes intentionally reset tab-local controls.
+  // 切换资产类型时清空该类型下的查询与选择。水合后的第一帧不清空（否则会把恢复出来的
+  // 查询串冲掉）；但如果 URL 深链指定了某条资产，则照常把查询串设为它的 id 过滤。
+  const tabResetRef = React.useRef<string | null>(null);
   React.useEffect(() => {
+    if (!viewStateHydrated) return;
+    const fingerprint = `${tab}|${assetTarget ? assetTarget.id : ""}`;
+    const firstHydratedFrame = tabResetRef.current === null;
+    tabResetRef.current = fingerprint;
+    if (firstHydratedFrame && !assetTarget) return;
     setQuery(assetTarget?.type === tab ? `id==${assetTarget.id}` : "");
     setDslError("");
     setSelected(new Set());
@@ -273,12 +291,14 @@ function AssetsContent() {
     setRowsTab("");
     setTotal(0);
     setLoaded(false);
-  }, [tab, assetTarget]);
+  }, [assetTarget, setQuery, tab, viewStateHydrated]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these controls intentionally reset server pagination.
-  React.useEffect(() => setPage(0), [tab, size, query]);
+  // 类型/每页条数/查询串变了才回到第一页；挂载那一帧不回退，否则会把恢复出来的页码冲掉。
+  useResetOnChange(`${tab}|${size}|${query}`, () => setPage(0), viewStateHydrated);
 
   const dslMode = query.trim() !== "";
+  // 资产变少时把恢复出来的游标收敛到最后一页。
+  useClampPage({ page, pageSize: size, total, ready: loaded && total > 0, setPage, zeroBased: true });
 
   // Server-side paginated page loader for the active data tab (company tab excluded).
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
@@ -315,12 +335,6 @@ function AssetsContent() {
       if (assetsRequestRef.current === request) assetsRequestRef.current++;
     };
   }, [tab, page, size, query, refreshKey]);
-
-  React.useEffect(() => {
-    if (tab === "company") return;
-    const lastPage = Math.max(0, Math.ceil(total / size) - 1);
-    if (page > lastPage) setPage(lastPage);
-  }, [page, size, tab, total]);
 
   const companyById = React.useMemo(() => {
     const m = new Map<number, string>();

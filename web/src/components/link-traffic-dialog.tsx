@@ -17,6 +17,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import type { Finding, FindingsPage } from "@/lib/types";
 
 export function LinkTrafficDialog({
@@ -122,9 +123,7 @@ export function LinkTrafficDialog({
               onClick={() => setSelected(f)}
             >
               <span className="flex min-w-0 flex-col gap-1">
-                <span>
-                  #{f.finding_id ?? f.id} · {f.name || f.vulnclass}
-                </span>
+                <span>{findingDisplayName(f)}</span>
                 <span className="line-clamp-2 text-xs text-muted-foreground">{f.summary}</span>
               </span>
             </Button>
