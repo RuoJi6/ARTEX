@@ -9,7 +9,7 @@
 #
 # Run on the Docker host after the networks exist. Safe to repeat.
 # Pass --cleanup to remove ARTEX sandbox firewall and residual gateway rules
-# (used when switching back / rolling back from sandbox edition to standalone).
+# (used on teardown or rollback).
 set -eu
 
 sandbox_net="${ARTEX_SANDBOX_NETWORK:-artex-sandbox}"

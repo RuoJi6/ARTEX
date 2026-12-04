@@ -8,10 +8,21 @@ import {
   ExternalLinkIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,6 +56,7 @@ export function UpdateCard() {
   const { t, liveT } = useLiveTranslation();
   const [info, setInfo] = React.useState<UpdateCheck | null>(null);
   const [checking, setChecking] = React.useState(true);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [progress, setProgress] = React.useState<UpdateProgress | null>(null);
   // 与 progress 分开：暂存完成后进程就没了，SSE 会断，此时要切到轮询 /api/version。
   const [restarting, setRestarting] = React.useState(false);
@@ -186,25 +198,10 @@ export function UpdateCard() {
     [waitForNewVersion, liveT],
   );
 
-  const isSandboxDocker = info?.mode === "docker" && info?.deploy_edition === "sandbox";
-  let editionBadgeLabel = t("settings.standalone");
-  if (info?.mode === "docker") {
-    editionBadgeLabel = isSandboxDocker ? t("settings.dockerSandboxEdition") : t("settings.dockerStandaloneEdition");
-  }
-
-  const doUpdate = () => {
+  const executeUpdate = () => {
     if (!info) return;
     const from = info.current;
-    let dockerWarn = "";
-    if (info.mode === "docker") {
-      dockerWarn = isSandboxDocker
-        ? t("settings.sandboxUpdateWarning")
-        : t("settings.dockerUpdateWarningStart") + t("settings.dockerUpdateWarningEnd");
-    }
-    const ok = window.confirm(
-      t("settings.confirmUpdateVersion", { version: info.latest }) + t("settings.updateInterruptWarning") + dockerWarn,
-    );
-    if (!ok) return;
+    setConfirmOpen(false);
     setBusy(true);
     setProgress({ phase: "downloading", percent: 0, message: t("settings.preparing") });
     api
@@ -221,9 +218,10 @@ export function UpdateCard() {
 
   const doRollback = () => {
     if (!info) return;
-    const confirmMsg = isSandboxDocker
-      ? t("settings.confirmRollback") + t("settings.sandboxRollbackWarning")
-      : t("settings.confirmRollback");
+    const confirmMsg =
+      info.mode === "docker"
+        ? t("settings.confirmRollback") + t("settings.dockerRollbackWarning")
+        : t("settings.confirmRollback");
     if (!window.confirm(confirmMsg)) return;
     const from = info.current;
     setBusy(true);
@@ -303,7 +301,7 @@ export function UpdateCard() {
               <Badge variant="outline" className="font-mono">
                 {info.os}/{info.arch}
               </Badge>
-              <Badge variant="outline">{editionBadgeLabel}</Badge>
+              <Badge variant="outline">{info.mode === "docker" ? "Docker" : t("settings.standalone")}</Badge>
             </>
           )}
           {info?.latest && (
@@ -378,23 +376,11 @@ export function UpdateCard() {
 
         {info?.mode === "docker" && (info.has_update || info.has_backup) && (
           <p className="text-muted-foreground text-xs">
-            {isSandboxDocker ? (
-              <>
-                {t("settings.sandboxUpdateHelpStart")}
-                <span className="font-mono"> ./update.sh </span>
-                {t("settings.sandboxUpdateHelpMiddle")}
-                <span className="font-mono"> ./update.sh --rollback</span>
-                {t("settings.sandboxUpdateHelpEnd")}
-              </>
-            ) : (
-              <>
-                {t("settings.dockerUpdateHelpStart")}
-                <span className="font-mono"> docker compose up -d </span>
-                {t("settings.dockerUpdateHelpMiddle")}
-                <span className="font-mono"> ./update.sh</span>
-                {t("settings.dockerUpdateHelpEnd")}
-              </>
-            )}
+            {t("settings.dockerUpdateHelpStart")}
+            <span className="font-mono"> ./update.sh </span>
+            {t("settings.dockerUpdateHelpMiddle")}
+            <span className="font-mono"> ./update.sh --rollback</span>
+            {t("settings.dockerUpdateHelpEnd")}
           </p>
         )}
 
@@ -433,7 +419,7 @@ export function UpdateCard() {
           </Button>
           <Button
             size="sm"
-            onClick={doUpdate}
+            onClick={() => setConfirmOpen(true)}
             disabled={
               checking ||
               networkDirty ||
@@ -465,6 +451,32 @@ export function UpdateCard() {
           {t("settings.restartScriptHelpEnd")}
         </p>
       </CardContent>
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.confirmUpdateVersion", { version: info?.latest ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2.5 text-left">
+                <p>{t("settings.updateInterruptWarning")}</p>
+                <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 text-xs dark:text-amber-300">
+                  <p className="flex items-center gap-1.5 font-medium">
+                    <ShieldCheckIcon className="size-4 shrink-0" />
+                    {t("settings.standaloneToSandboxTitle")}
+                  </p>
+                  <p className="leading-relaxed">{t("settings.standaloneToSandboxWarning")}</p>
+                </div>
+                {info?.mode === "docker" && (
+                  <p className="text-muted-foreground text-xs">{t("settings.dockerUpdateWarning")}</p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={executeUpdate}>{t("settings.confirmUpgradeAction")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

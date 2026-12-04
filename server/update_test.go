@@ -2,14 +2,11 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/selfupdate"
 )
 
@@ -197,67 +194,5 @@ func TestUpdateSettingsValidation(t *testing.T) {
 		if err := cfg.validate(); (err == nil) != tc.valid {
 			t.Errorf("validation: %v", err)
 		}
-	}
-}
-
-func TestUpdateCheckReportsDeployEdition(t *testing.T) {
-	origMgr := sandbox.Default()
-	origFetch := relCache.fetch
-	t.Cleanup(func() {
-		sandbox.SetDefault(origMgr)
-		relCache.mu.Lock()
-		relCache.fetch = origFetch
-		relCache.at = time.Time{}
-		relCache.mu.Unlock()
-	})
-	relCache.mu.Lock()
-	relCache.fetch = func(context.Context, *http.Client) (*selfupdate.Release, error) {
-		return &selfupdate.Release{TagName: "v0.3.33"}, nil
-	}
-	relCache.at = time.Time{}
-	relCache.mu.Unlock()
-
-	s := &Server{m: &Manager{}}
-
-	// Local/standalone mode
-	localMgr, err := sandbox.New(sandbox.Config{Mode: sandbox.ModeLocal, DataDir: t.TempDir()})
-	if err != nil {
-		t.Fatalf("sandbox.New local: %v", err)
-	}
-	sandbox.SetDefault(localMgr)
-	rec := httptest.NewRecorder()
-	s.updateCheck(rec, httptest.NewRequest(http.MethodGet, "/api/update/check", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("updateCheck local status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode local resp: %v", err)
-	}
-	if resp["deploy_edition"] != "standalone" {
-		t.Fatalf("expected deploy_edition=standalone, got %v", resp["deploy_edition"])
-	}
-
-	// Docker sandbox mode
-	dockerMgr, err := sandbox.New(sandbox.Config{
-		Mode:       sandbox.ModeDocker,
-		DockerHost: "http://127.0.0.1:2375",
-		DataDir:    t.TempDir(),
-	})
-	if err != nil {
-		t.Fatalf("sandbox.New docker: %v", err)
-	}
-	sandbox.SetDefault(dockerMgr)
-	rec2 := httptest.NewRecorder()
-	s.updateCheck(rec2, httptest.NewRequest(http.MethodGet, "/api/update/check", nil))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("updateCheck docker status=%d body=%s", rec2.Code, rec2.Body.String())
-	}
-	var resp2 map[string]any
-	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
-		t.Fatalf("decode docker resp: %v", err)
-	}
-	if resp2["deploy_edition"] != "sandbox" {
-		t.Fatalf("expected deploy_edition=sandbox, got %v", resp2["deploy_edition"])
 	}
 }
