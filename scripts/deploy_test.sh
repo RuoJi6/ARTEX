@@ -476,4 +476,36 @@ printf 'ARTEX_SANDBOX_NETWORK=aaa-sandbox\nPOSTGRES_PASSWORD=x\n' > "$WARN_DIR/.
 assert_contains "$TMP_DIR/netname.err" "aaa-sandbox" "warns when custom sandbox network sorts before artex-internal"
 pass "fixed internal network name keeps :8787 off the sandbox bridge"
 
+# 7. git pull that updates the upgrade scripts re-executes update.sh with the new version (once)
+UPSTREAM="$TMP_DIR/upstream"; CLONE="$TMP_DIR/clone"
+mkdir -p "$UPSTREAM/scripts"
+cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$REPO_ROOT/.env.example" "$REPO_ROOT/docker-compose.yml" "$UPSTREAM/"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$UPSTREAM/scripts/"
+(
+  cd "$UPSTREAM" && git init -q -b main && git config user.email t@t && git config user.name t
+  git add -A && git commit -qm base
+)
+git clone -q "$UPSTREAM" "$CLONE"
+cat > "$CLONE/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.32
+POSTGRES_PASSWORD=pw
+ENV
+mkdir -p "$CLONE/data"
+(
+  cd "$UPSTREAM"
+  printf '\nprintf "REEXEC_NEW_LIB_LOADED\\n" >&2\n' >> scripts/deploy-lib.sh
+  git commit -qam "new deploy-lib"
+)
+printf 'ok\n' > "$STATE_STUB/health_mode"
+( cd "$CLONE" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.35 --yes ) >"$TMP_DIR/reexec.out" 2>&1 || { cat "$TMP_DIR/reexec.out"; fail "update.sh with self re-exec failed"; }
+assert_contains "$TMP_DIR/reexec.out" "Upgrade scripts changed; re-running" "update.sh announces re-exec after git pull"
+assert_eq "$(grep -c REEXEC_NEW_LIB_LOADED "$TMP_DIR/reexec.out")" "1" "new deploy-lib loaded exactly once (re-exec, no loop)"
+assert_eq "$(cd "$CLONE" && . ./scripts/deploy-lib.sh 2>/dev/null && env_get ARTEX_TAG .env)" "v0.3.35" "re-executed run still applies requested tag"
+# No script changes upstream -> no re-exec
+( cd "$UPSTREAM" && echo "doc" > NOTES.md && git add NOTES.md && git commit -qm docs )
+( cd "$CLONE" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.35 --yes ) >"$TMP_DIR/reexec2.out" 2>&1 || { cat "$TMP_DIR/reexec2.out"; fail "update.sh second run failed"; }
+grep -q "re-running" "$TMP_DIR/reexec2.out" && fail "must not re-exec when scripts are unchanged"
+pass "update.sh re-executes itself once when git pull updates the upgrade scripts"
+
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

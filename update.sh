@@ -5,6 +5,7 @@
 #   - 本地 Go 编译更新（自动备份 ./artex -> ./artex.old 支持回滚）
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
+ARTEX_ORIG_ARGS=("$@")
 
 # shellcheck source=scripts/deploy-lib.sh
 . ./scripts/deploy-lib.sh
@@ -13,9 +14,28 @@ sync_repo(){
   [ "${ARTEX_SKIP_GIT_PULL:-0}" = "1" ] && return 0
   [ -d .git ] && command -v git >/dev/null 2>&1 || { warn_l "非 git 工作副本，跳过 git pull" "Not a git working tree; skipping git pull"; return 0; }
   is_yes "$(ask_l '拉取最新代码 (git pull --ff-only)? (y/n)' 'Pull latest code (git pull --ff-only)? (y/n)' y)" || return 0
+  local before after
+  before="$(git rev-parse HEAD 2>/dev/null || true)"
   if ! git pull --ff-only; then
     warn_l "git pull 未能快进（本地有改动或分支分叉）——请手动处理后重试，本次沿用当前代码" \
            "git pull could not fast-forward (local changes or diverged branch) -- continuing with current files"
+    return 0
+  fi
+  after="$(git rev-parse HEAD 2>/dev/null || true)"
+  # 本脚本与 scripts/deploy-lib.sh 已在拉取前读入内存；若拉取后它们有变化，
+  # 用新脚本重新执行一次，确保本次升级用的就是新版逻辑（仅重启一次，避免循环）。
+  if [ -n "$before" ] && [ "$before" != "$after" ] && [ "${ARTEX_UPDATE_REEXEC:-0}" != "1" ] \
+     && ! git diff --quiet "$before" "$after" -- update.sh scripts/deploy-lib.sh 2>/dev/null; then
+    info_l "升级脚本已更新，使用新版脚本重新执行…" "Upgrade scripts changed; re-running with the updated version..."
+    local reexec_args=("${ARTEX_ORIG_ARGS[@]+"${ARTEX_ORIG_ARGS[@]}"}")
+    # 交互菜单进入时没有动作参数，补上对应动作，避免重新执行后再次弹出菜单。
+    if [ -n "${1:-}" ]; then
+      case " ${reexec_args[*]+"${reexec_args[*]}"} " in
+        *" --upgrade "*|*" --local "*) ;;
+        *) reexec_args+=("$1") ;;
+      esac
+    fi
+    ARTEX_UPDATE_REEXEC=1 ARTEX_SKIP_GIT_PULL=1 exec bash ./update.sh "${reexec_args[@]+"${reexec_args[@]}"}"
   fi
 }
 
@@ -188,7 +208,7 @@ done
 
 case "$ACTION" in
   upgrade)
-    sync_repo
+    sync_repo --upgrade
     update_docker "$OPT_TAG" "$OPT_SKIP_DB"
     exit 0
     ;;
@@ -201,7 +221,7 @@ case "$ACTION" in
     exit 0
     ;;
   local)
-    sync_repo
+    sync_repo --local
     update_local
     exit 0
     ;;
@@ -214,8 +234,8 @@ echo "$(msg '  2) 回滚到历史部署快照' '  2) Roll back to a previous sna
 echo "$(msg '  3) 本地更新（Go 重新编译）' '  3) Local update (rebuild with Go)')"
 echo "=========================================="
 case "$(ask_l '选择' 'Select' 1)" in
-  1) sync_repo; update_docker "$OPT_TAG" "$OPT_SKIP_DB" ;;
+  1) sync_repo --upgrade; update_docker "$OPT_TAG" "$OPT_SKIP_DB" ;;
   2) interactive_rollback "$OPT_SNAP" "$OPT_RESTORE_DB" ;;
-  3) sync_repo; update_local ;;
+  3) sync_repo --local; update_local ;;
   *) die_l "无效选择" "Invalid selection" ;;
 esac
