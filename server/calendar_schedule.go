@@ -272,6 +272,9 @@ func (sc *Scheduler) fireTaskSchedulesAt(now time.Time) {
 	for _, item := range items {
 		w := windows[item.ID]
 		errors := []string{}
+		if w.active {
+			sc.s.applyScheduleProxyToTasks(item)
+		}
 		for _, id := range item.TaskIDs {
 			if seen[id] {
 				continue

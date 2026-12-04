@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+#
+# ARTEX 沙箱全流量透明代理网关镜像（#218 Phase 3）：
+# 仅本轻量容器持有 CAP_NET_ADMIN + network_mode: host，负责接管 artex-sandbox 网桥的
+# 全量 TCP / DNS / UDP 流量，消除环境变量绕过；沙箱容器继续保持非 root + CapDrop: ALL。
+FROM golang:1.26-bookworm AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/artex-gateway ./cmd/artex-gateway
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates iptables iproute2 tzdata \
+    && rm -rf /var/lib/apt/lists/*
+ENV TZ=Asia/Shanghai
+COPY --from=builder /out/artex-gateway /usr/local/bin/artex-gateway
+ENTRYPOINT ["/usr/local/bin/artex-gateway"]

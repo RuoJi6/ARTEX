@@ -934,4 +934,13 @@ export const taskMessages = {
   "taskUI.phase.delete_metadata": ["删除归档元数据", "Deleting archive metadata"],
   "taskUI.phase.ready": ["可还原", "Ready to restore"],
   "taskUI.phase.failed": ["失败", "Failed"],
+  "taskUI.proxy": ["出口代理 / 代理池", "Egress Proxy / Proxy Pool"],
+  "taskUI.proxyHelp": [
+    "为本任务沙箱容器单独设置出口代理（继承全局、强制直连、代理池自动轮换、指定节点或自定义 URL）。",
+    "Override the sandbox container egress proxy for this task (direct, auto-rotating proxy pool, specific pool node, or custom URL).",
+  ],
+  "taskUI.proxyRequired": [
+    "请选择代理池节点或输入自定义代理 URL",
+    "Select a proxy pool node or enter a custom proxy URL",
+  ],
 } as const;

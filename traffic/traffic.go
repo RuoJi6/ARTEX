@@ -39,17 +39,23 @@ import (
 
 const indexSchema = `
 CREATE TABLE IF NOT EXISTS exchanges (
-  id           TEXT PRIMARY KEY,
-  ts           INTEGER,
-  host         TEXT,
-  method       TEXT,
-  url_template TEXT,
-  url          TEXT,
-  status       INTEGER,
-  content_type TEXT,
-  req_len      INTEGER,
-  resp_len     INTEGER,
-  path         TEXT
+  id               TEXT PRIMARY KEY,
+  ts               INTEGER,
+  host             TEXT,
+  method           TEXT,
+  url_template     TEXT,
+  url              TEXT,
+  status           INTEGER,
+  content_type     TEXT,
+  req_len          INTEGER,
+  resp_len         INTEGER,
+  path             TEXT,
+  sandbox_scope    TEXT NOT NULL DEFAULT '',
+  sandbox_owner_id TEXT NOT NULL DEFAULT '',
+  container_id     TEXT NOT NULL DEFAULT '',
+  session_id       TEXT NOT NULL DEFAULT '',
+  intent_id        INTEGER NOT NULL DEFAULT 0,
+  src_ip           TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ex_host ON exchanges(host);
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
@@ -131,7 +137,7 @@ const (
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
-const TrafficSearchDescription = "查询记录代理已抓取的目标流量（必须指定 host；支持裸主机、主机:端口或完整 URL，可再按 URL 子串或正文关键词过滤）。指定端口时只返回该服务的流量，避免同一 IP 的不同端口串包。body_contains 会在已抓取的请求/响应头与正文中做全文搜索，支持任意子串和中文（至少 3 个字符）。仅返回极轻量索引(id/method/url/status/resp_len)，不含响应内容；结果非空后必须用 traffic_get 逐条核实请求/响应，再把确实支持当前漏洞的 ID 交给 bind_finding_traffic。默认只返回 3 条、每页最多 10 条；结果多时用 page 翻页。"
+const TrafficSearchDescription = "查询记录代理与透明网关已抓取的目标流量（HTTP/HTTPS 默认按 host 过滤，支持裸主机、主机:端口或完整 URL，可再按 URL 子串或正文关键词过滤；也可通过 protocol='tcp'|'tls'|'udp'|'dns' 查询非 HTTP 原始 TCP/UDP 连接和 DNS 解析记录，支持按 action='block' 查出口拦截记录）。HTTP 流量仅返回轻量索引(id/method/url/status/resp_len)，需用 traffic_get 核实正文后再交给 bind_finding_traffic。"
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
@@ -172,6 +178,42 @@ type Traffic struct {
 	upstream        atomic.Pointer[url.URL]
 	upstreamMu      sync.RWMutex
 	upstreamFailure func(error)
+	ssrf            atomic.Pointer[ssrfGuard]
+	blacklist       atomic.Pointer[egressBlacklist]
+	blockLog        *blockEventLog
+	attrMu           sync.RWMutex
+	sourceResolver   SourceResolver
+	taskBlacklistFn  TaskBlacklistChecker
+	upstreamResolver UpstreamResolver
+	gatewayToken     string
+	udpPolicy        string
+	dnsUpstream      string
+	storeErrorTraffic atomic.Bool
+	ssrfCfg          *SSRFGuardConfig
+	dnsCache         *dnsReverseCache
+	nfWrites         atomic.Int64
+	dnsWrites        atomic.Int64
+	flowAttr         sync.Map // uuid.UUID -> SourceIdentity
+	connAttr         sync.Map // remoteAddr(string) -> connAttrEntry
+}
+// EnableSSRFGuard installs an outbound destination filter on the recording
+// proxy so sandboxed workloads cannot pivot to localhost, cloud metadata, or
+// ARTEX's own management/database endpoints.
+func (t *Traffic) EnableSSRFGuard(cfg SSRFGuardConfig) {
+	if t == nil {
+		return
+	}
+	t.attrMu.Lock()
+	if !cfg.Enabled {
+		t.ssrfCfg = nil
+		t.attrMu.Unlock()
+		t.ssrf.Store(nil)
+		return
+	}
+	cp := cfg
+	t.ssrfCfg = &cp
+	t.attrMu.Unlock()
+	t.ssrf.Store(newSSRFGuard(cfg))
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -197,7 +239,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{})}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), blockLog: &blockEventLog{}, dnsCache: newDNSReverseCache()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -220,17 +262,90 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	// Dial-time rejection. Requestheaders can answer a plain HTTP proxy request
+	// with 403, but a CONNECT (HTTPS) still dials the target unless this returns
+	// an error: go-mitmproxy ignores a synthetic response on the CONNECT path.
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if err := t.rejectBlockedDestination(req); err != nil {
+			return nil, err
+		}
+		if req != nil {
+			src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
+			return t.resolveUpstreamForSource(src), nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
+	// Blocked destinations stay intercepted so the addon can return 403 before dial.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
-		_, tunnel := t.pass.Load(hostOnly(req.Host))
+		if req != nil {
+			scheme := ""
+			if req.URL != nil {
+				scheme = req.URL.Scheme
+			}
+			src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
+			if t.checkOutboundForSource(req.Host, scheme, src) != nil {
+				return true
+			}
+		}
+		host := ""
+		if req != nil {
+			host = req.Host
+		}
+		_, tunnel := t.pass.Load(hostOnly(host))
 		return !tunnel
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
 	return t, nil
+}
+
+// rejectBlockedDestination refuses to dial loopback, metadata, and the hosts
+// configured on the SSRF guard. An empty host is left to the caller: some
+// internal proxy requests have no target yet, and blocking those would drop
+// legitimate traffic.
+func (t *Traffic) rejectBlockedDestination(req *http.Request) error {
+	if t == nil || req == nil {
+		return nil
+	}
+	host := req.Host
+	scheme := ""
+	rawURL := ""
+	if req.URL != nil {
+		if host == "" {
+			host = req.URL.Host
+		}
+		scheme = req.URL.Scheme
+		rawURL = req.URL.String()
+	}
+	if strings.TrimSpace(host) == "" {
+		return nil
+	}
+	src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
+	if m := t.checkOutboundForSource(host, scheme, src); m != nil {
+		h, port := splitHostAndPort(host)
+		t.blockLog.Record(EgressBlockEvent{
+			Host:     h,
+			Port:     port,
+			Method:   req.Method,
+			URL:      rawURL,
+			SrcIP:    src.SrcIP,
+			Scope:    src.Scope,
+			OwnerID:  src.OwnerID,
+			Reason:   m.Reason,
+			RuleKind: m.RuleKind,
+			RuleID:   m.RuleID,
+			Pattern:  m.Pattern,
+			Source:   m.Source,
+		})
+		if m.Source == "ssrf_guard" {
+			return fmt.Errorf("blocked by ARTEX proxy SSRF guard: %s", m.Reason)
+		}
+		return fmt.Errorf("blocked by ARTEX egress blacklist: %s", m.Reason)
+	}
+	return nil
 }
 
 // initIndex applies the schema on a single pinned connection. Pinning is what
@@ -285,11 +400,70 @@ func (t *Traffic) initIndex() error {
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
 	}
+	if err := ensureAttributionColumns(ctx, conn); err != nil {
+		return err
+	}
+	if err := ensureNetFlowSchema(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		log.Printf("[traffic] 全文索引不可用，正文搜索将被禁用（元数据搜索不受影响）：%v", err)
 		return nil
 	}
 	t.fts = true
+	return nil
+}
+
+func ensureAttributionColumns(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchanges)`)
+	if err != nil {
+		return err
+	}
+	have := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	cols := []struct {
+		name string
+		ddl  string
+	}{
+		{"sandbox_scope", `ALTER TABLE exchanges ADD COLUMN sandbox_scope TEXT NOT NULL DEFAULT ''`},
+		{"sandbox_owner_id", `ALTER TABLE exchanges ADD COLUMN sandbox_owner_id TEXT NOT NULL DEFAULT ''`},
+		{"container_id", `ALTER TABLE exchanges ADD COLUMN container_id TEXT NOT NULL DEFAULT ''`},
+		{"session_id", `ALTER TABLE exchanges ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`},
+		{"intent_id", `ALTER TABLE exchanges ADD COLUMN intent_id INTEGER NOT NULL DEFAULT 0`},
+		{"src_ip", `ALTER TABLE exchanges ADD COLUMN src_ip TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, c := range cols {
+		if !have[c.name] {
+			if _, err := conn.ExecContext(ctx, c.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	for _, idx := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_ex_owner ON exchanges(sandbox_scope, sandbox_owner_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_ex_container ON exchanges(container_id)`,
+	} {
+		if _, err := conn.ExecContext(ctx, idx); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -426,6 +600,48 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
+	if s.t != nil {
+		host := ""
+		scheme := ""
+		rawURL := ""
+		if f.Request.URL != nil {
+			host = f.Request.URL.Host
+			scheme = f.Request.URL.Scheme
+			rawURL = f.Request.URL.String()
+		}
+		if host == "" && f.Request.Header != nil {
+			host = f.Request.Header.Get("Host")
+		}
+		src := s.t.resolveSourceForConn(flowClientAddr(f), f.Request.Header)
+		if m := s.t.checkOutboundForSource(host, scheme, src); m != nil {
+			h, port := splitHostAndPort(host)
+			s.t.blockLog.Record(EgressBlockEvent{
+				Host:     h,
+				Port:     port,
+				Method:   f.Request.Method,
+				URL:      rawURL,
+				SrcIP:    src.SrcIP,
+				Scope:    src.Scope,
+				OwnerID:  src.OwnerID,
+				Reason:   m.Reason,
+				RuleKind: m.RuleKind,
+				RuleID:   m.RuleID,
+				Pattern:  m.Pattern,
+				Source:   m.Source,
+			})
+			prefix := "blocked by ARTEX egress blacklist: "
+			if m.Source == "ssrf_guard" {
+				prefix = "blocked by ARTEX proxy SSRF guard: "
+			}
+			f.Response = &mproxy.Response{
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}},
+				Body:       []byte(prefix + m.Reason),
+			}
+			return
+		}
+		s.t.flowAttr.Store(f.Id, src)
+	}
 	if f.Request.Header == nil {
 		f.Request.Header = make(http.Header)
 	}
@@ -434,6 +650,35 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	}
 }
 
+func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
+	if s.t == nil || c == nil || c.Conn == nil || c.Conn.RemoteAddr() == nil {
+		return
+	}
+	s.t.connAttr.Delete(c.Conn.RemoteAddr().String())
+}
+
+func (s *sink) ServerConnected(connCtx *mproxy.ConnContext) {
+	if connCtx == nil || connCtx.ServerConn == nil || s.t == nil {
+		return
+	}
+	src := s.t.resolveSourceForConn(connClientAddr(connCtx), nil)
+	if m := s.t.checkOutboundForSource(connCtx.ServerConn.Address, "", src); m != nil && connCtx.ServerConn.Conn != nil {
+		h, port := splitHostAndPort(connCtx.ServerConn.Address)
+		s.t.blockLog.Record(EgressBlockEvent{
+			Host:     h,
+			Port:     port,
+			SrcIP:    src.SrcIP,
+			Scope:    src.Scope,
+			OwnerID:  src.OwnerID,
+			Reason:   m.Reason,
+			RuleKind: m.RuleKind,
+			RuleID:   m.RuleID,
+			Pattern:  m.Pattern,
+			Source:   m.Source,
+		})
+		_ = connCtx.ServerConn.Conn.Close()
+	}
+}
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return
@@ -446,10 +691,12 @@ func (s *sink) Response(f *mproxy.Flow) {
 // errors) — not a plain target-unreachable error — we flag the host for
 // transparent passthrough so future requests to it succeed instead of dying.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	if f != nil && s.t != nil {
+		s.t.flowAttr.Delete(f.Id)
+	}
 	s.t.reportUpstreamFailure(err)
 	s.t.maybePassthrough(f, err)
 }
-
 func (s *sink) HTTPConnectError(_ *mproxy.Flow, err error) {
 	s.t.reportUpstreamFailure(err)
 }
@@ -513,14 +760,23 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
+	var src SourceIdentity
+	if v, ok := t.flowAttr.LoadAndDelete(f.Id); ok {
+		if s, ok2 := v.(SourceIdentity); ok2 {
+			src = s
+		}
+	} else {
+		src = t.resolveSourceForConn(flowClientAddr(f), nil)
+	}
+
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,sandbox_scope,sandbox_owner_id,container_id,session_id,intent_id,src_ip)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)`,
 		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
-		len(f.Request.Body), len(f.Response.Body))
+		len(f.Request.Body), len(f.Response.Body),
+		src.Scope, src.OwnerID, src.ContainerID, src.SessionID, src.IntentID, src.SrcIP)
 	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写索引）：%v", url, err)
 		return
 	}
 	rowid, err := res.LastInsertId()
@@ -805,16 +1061,22 @@ func (t *Traffic) BlobRange(hash string, offset, length int64) (data []byte, tot
 
 // ExchangeMeta is one row of the index (returned by Search).
 type ExchangeMeta struct {
-	ID          string `json:"id"`
-	TS          int64  `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URLTemplate string `json:"url_template"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
-	Path        string `json:"path"`
+	ID             string `json:"id"`
+	TS             int64  `json:"ts"`
+	Host           string `json:"host"`
+	Method         string `json:"method"`
+	URLTemplate    string `json:"url_template"`
+	URL            string `json:"url"`
+	Status         int    `json:"status"`
+	ContentType    string `json:"content_type"`
+	RespLen        int    `json:"resp_len"`
+	Path           string `json:"path"`
+	SandboxScope   string `json:"sandbox_scope,omitempty"`
+	SandboxOwnerID string `json:"sandbox_owner_id,omitempty"`
+	ContainerID    string `json:"container_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	IntentID       int64  `json:"intent_id,omitempty"`
+	SrcIP          string `json:"src_ip,omitempty"`
 }
 
 // Search returns paged exchange metadata (never bodies).
@@ -822,7 +1084,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	if size <= 0 || size > 500 {
 		size = 100
 	}
-	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges`
+	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(sandbox_scope,''),COALESCE(sandbox_owner_id,''),COALESCE(container_id,''),COALESCE(session_id,''),COALESCE(intent_id,0),COALESCE(src_ip,'') FROM exchanges`
 	args := []any{}
 	if host != "" {
 		q += ` WHERE host=?`
@@ -838,7 +1100,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 	var out []ExchangeMeta
 	for rows.Next() {
 		var m ExchangeMeta
-		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rows.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -870,17 +1132,23 @@ func ftsQuote(s string) string {
 // of -1 skip the response-size bounds. An empty Sort/Order defaults to
 // newest-first by timestamp.
 type PageQuery struct {
-	Host    string   // host substring
-	Hosts   []string // task-scoped host candidates (exact host or host:port)
-	Method  string   // exact method (case-insensitive)
-	Query   string   // broad search box: metadata columns OR captured text
-	Body    string   // content box: captured request/response text only (full-text)
-	Path    string   // url_template substring — the vulnerability's path
-	Status  string   // exact code ("404") or class bucket ("4xx")
-	RespMin int64    // minimum resp_len, or -1 when unset
-	RespMax int64    // maximum resp_len, or -1 when unset
-	Sort    string   // ts | status | resp_len (default ts)
-	Order   string   // asc | desc (default desc)
+	Host           string   // host substring
+	Hosts          []string // task-scoped host candidates (exact host or host:port)
+	OwnerTaskID    string   // task ID for strict attribution matching (+ legacy unattributed fallback on Hosts)
+	SandboxScope   string   // exact sandbox_scope ("task" | "session")
+	SandboxOwnerID string   // exact sandbox_owner_id
+	ContainerID    string   // container_id prefix match
+	SessionID      string   // exact session_id
+	IntentID       int64    // exact intent_id (>0)
+	Method         string   // exact method (case-insensitive)
+	Query          string   // broad search box: metadata columns OR captured text
+	Body           string   // content box: captured request/response text only (full-text)
+	Path           string   // url_template substring — the vulnerability's path
+	Status         string   // exact code ("404") or class bucket ("4xx")
+	RespMin        int64    // minimum resp_len, or -1 when unset
+	RespMax        int64    // maximum resp_len, or -1 when unset
+	Sort           string   // ts | status | resp_len (default ts)
+	Order          string   // asc | desc (default desc)
 }
 
 // hostScopeClause limits traffic to the hosts attached to a task. Captures
@@ -967,8 +1235,32 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if h := strings.TrimSpace(f.Host); h != "" {
 		add("host LIKE ?", "%"+h+"%")
 	}
-	if cond, scopeArgs := hostScopeClause(f.Hosts); cond != "" {
+	if ownerTaskID := strings.TrimSpace(f.OwnerTaskID); ownerTaskID != "" {
+		if cond, scopeArgs := hostScopeClause(f.Hosts); cond != "" {
+			allArgs := make([]any, 0, 1+len(scopeArgs))
+			allArgs = append(allArgs, ownerTaskID)
+			allArgs = append(allArgs, scopeArgs...)
+			add("((sandbox_scope='task' AND sandbox_owner_id=?) OR (COALESCE(sandbox_owner_id,'')='' AND "+cond+"))", allArgs...)
+		} else {
+			add("(sandbox_scope='task' AND sandbox_owner_id=?)", ownerTaskID)
+		}
+	} else if cond, scopeArgs := hostScopeClause(f.Hosts); cond != "" {
 		add(cond, scopeArgs...)
+	}
+	if sc := strings.TrimSpace(f.SandboxScope); sc != "" {
+		add("sandbox_scope=?", sc)
+	}
+	if ow := strings.TrimSpace(f.SandboxOwnerID); ow != "" {
+		add("sandbox_owner_id=?", ow)
+	}
+	if cid := strings.TrimSpace(f.ContainerID); cid != "" {
+		add("container_id LIKE ?", cid+"%")
+	}
+	if sid := strings.TrimSpace(f.SessionID); sid != "" {
+		add("session_id=?", sid)
+	}
+	if f.IntentID > 0 {
+		add("intent_id=?", f.IntentID)
 	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
@@ -1018,7 +1310,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,COALESCE(sandbox_scope,''),COALESCE(sandbox_owner_id,''),COALESCE(container_id,''),COALESCE(session_id,''),COALESCE(intent_id,0),COALESCE(src_ip,'') FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1028,7 +1320,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.SandboxScope, &m.SandboxOwnerID, &m.ContainerID, &m.SessionID, &m.IntentID, &m.SrcIP); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
@@ -1131,6 +1423,39 @@ func (t *Traffic) HostsForScope(scope []string) ([]HostCount, error) {
 	return out, rows.Err()
 }
 
+// HostsForTask returns distinct recorded hosts attributed to ownerTaskID OR
+// matching legacy unattributed exchanges in scope.
+func (t *Traffic) HostsForTask(ownerTaskID string, scope []string) ([]HostCount, error) {
+	ownerTaskID = strings.TrimSpace(ownerTaskID)
+	if ownerTaskID == "" {
+		return t.HostsForScope(scope)
+	}
+	var where string
+	var args []any
+	if cond, scopeArgs := hostScopeClause(scope); cond != "" {
+		where = "((sandbox_scope='task' AND sandbox_owner_id=?) OR (COALESCE(sandbox_owner_id,'')='' AND " + cond + "))"
+		args = append(args, ownerTaskID)
+		args = append(args, scopeArgs...)
+	} else {
+		where = "(sandbox_scope='task' AND sandbox_owner_id=?)"
+		args = append(args, ownerTaskID)
+	}
+	rows, err := t.db.Query(`SELECT host, COUNT(*) AS n, MAX(ts) AS last FROM exchanges WHERE `+where+` GROUP BY host ORDER BY last DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostCount
+	for rows.Next() {
+		var h HostCount
+		var last int64
+		if err := rows.Scan(&h.Host, &h.Count, &last); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
 // Count returns total recorded exchanges.
 func (t *Traffic) Count() (int, error) {
 	var n int
@@ -1213,6 +1538,8 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if deleted, err = t.deleteWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
+	_, _ = tx.Exec(`DELETE FROM net_flows`)
+	_, _ = tx.Exec(`DELETE FROM dns_queries`)
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, exactly as in DeleteHost.
 	stageDir, moves, err := t.stageTrees(trees)
@@ -2126,48 +2453,104 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"host":          map[string]any{"type": "string", "description": "按主机过滤（必填；如 '107.172.96.177'、'107.172.96.177:8082' 或 'http://107.172.96.177:8082/path'）"},
-				"contains":      map[string]any{"type": "string", "description": "URL 子串过滤（可选，如 'api' / 'login'）"},
-				"body_contains": map[string]any{"type": "string", "description": "正文全文搜索（可选，至少 3 个字符），匹配请求/响应的头与正文，如 'password' / 'root:x:0' / '内网测试'"},
+				"protocol":      map[string]any{"type": "string", "description": "协议类型：http（默认，含 HTTPS）、tcp、tls、udp、dns"},
+				"host":          map[string]any{"type": "string", "description": "HTTP 协议下必填（如 '107.172.96.177'、'107.172.96.177:8082' 或完整 URL）；非 HTTP 协议下可选，按目标主机/IP/域名过滤"},
+				"contains":      map[string]any{"type": "string", "description": "URL 子串或非 HTTP 关键词过滤（可选，如 'api' / 'login'）"},
+				"body_contains": map[string]any{"type": "string", "description": "HTTP 正文全文搜索（可选，至少 3 个字符），匹配请求/响应头与正文"},
+				"action":        map[string]any{"type": "string", "description": "非 HTTP 动作过滤（可选）：allow / block / error / passthrough"},
+				"task_id":       map[string]any{"type": "string", "description": "按任务 ID 过滤（可选）"},
 				"limit":         map[string]any{"type": "integer", "description": "每页条数，默认 3，最大 10"},
 				"page":          map[string]any{"type": "integer", "description": "页码，从 0 开始，默认 0（按 ts 倒序分页）"},
 			},
-			"required": []any{"host"},
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
-				Host, Contains string
-				BodyContains   string `json:"body_contains"`
-				Limit          int
-				Page           int
+				Protocol     string
+				Host         string
+				Contains     string
+				BodyContains string `json:"body_contains"`
+				Action       string
+				TaskID       string `json:"task_id"`
+				Limit        int
+				Page         int
 			}
 			_ = json.Unmarshal(in, &a)
-			if strings.TrimSpace(a.Host) == "" {
-				return actool.Errorf("host 为必填参数：请指定裸主机、主机:端口或完整 URL，避免全库扫描。"), nil
+			proto := strings.ToLower(strings.TrimSpace(a.Protocol))
+			if proto == "" {
+				proto = "http"
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
+			limit := a.Limit
+			if limit <= 0 {
+				limit = 3
 			}
-			if len(rows) == 0 {
-				return actool.Text("无匹配流量。"), nil
+			if limit > 10 {
+				limit = 10
 			}
-			// 精简为最小索引：仅保留定位所需字段 + 响应码/长度，不带任何响应内容。
-			type liteRow struct {
-				ID      string `json:"id"`
-				Method  string `json:"method"`
-				URL     string `json:"url"`
-				Status  int    `json:"status"`
-				RespLen int    `json:"resp_len"`
+			switch proto {
+			case "dns":
+				kw := strings.TrimSpace(a.Host)
+				if kw == "" {
+					kw = strings.TrimSpace(a.Contains)
+				}
+				rows, _, err := t.PageDNSQueries(DNSQueryFilter{
+					Action:      a.Action,
+					OwnerTaskID: a.TaskID,
+					Query:       kw,
+				}, a.Page, limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if len(rows) == 0 {
+					return actool.Text("无匹配 DNS 记录。"), nil
+				}
+				b, _ := json.Marshal(rows)
+				return actool.Text(string(b)), nil
+			case "tcp", "tls", "udp":
+				kw := strings.TrimSpace(a.Host)
+				if kw == "" {
+					kw = strings.TrimSpace(a.Contains)
+				}
+				rows, _, err := t.PageNetFlows(NetFlowQuery{
+					Protocol:    proto,
+					Action:      a.Action,
+					OwnerTaskID: a.TaskID,
+					Query:       kw,
+				}, a.Page, limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if len(rows) == 0 {
+					return actool.Text("无匹配非 HTTP 流量。"), nil
+				}
+				b, _ := json.Marshal(rows)
+				return actool.Text(string(b)), nil
+			default:
+				if strings.TrimSpace(a.Host) == "" {
+					return actool.Errorf("host 为必填参数：请指定裸主机、主机:端口或完整 URL，避免全库扫描。"), nil
+				}
+				rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if len(rows) == 0 {
+					return actool.Text("无匹配流量。"), nil
+				}
+				type liteRow struct {
+					ID      string `json:"id"`
+					Method  string `json:"method"`
+					URL     string `json:"url"`
+					Status  int    `json:"status"`
+					RespLen int    `json:"resp_len"`
+				}
+				lite := make([]liteRow, 0, len(rows))
+				for _, r := range rows {
+					lite = append(lite, liteRow{ID: r.ID, Method: r.Method, URL: r.URL, Status: r.Status, RespLen: r.RespLen})
+				}
+				b, _ := json.Marshal(lite)
+				return actool.Text(string(b)), nil
 			}
-			lite := make([]liteRow, 0, len(rows))
-			for _, r := range rows {
-				lite = append(lite, liteRow{ID: r.ID, Method: r.Method, URL: r.URL, Status: r.Status, RespLen: r.RespLen})
-			}
-			b, _ := json.Marshal(lite)
-			return actool.Text(string(b)), nil
 		},
 	})
 

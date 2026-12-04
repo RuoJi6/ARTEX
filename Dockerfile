@@ -10,25 +10,12 @@
 #   cp -r web/out server/webui/dist
 #   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
 #   docker build -t artex:local .
-FROM python:3.12-slim-bookworm
+FROM debian:bookworm-slim
 ARG TARGETARCH
-# 常用工具：ripgrep / curl / vim，加一批 recon 常备件（按需增删）。
-# Node 从 NodeSource 装 22.x，与前端构建使用的主版本一致。
+# 主服务镜像只保留运行 ARTEX Go 控制面所需的最小基础依赖；
+# 渗透工具链与 Playwright/Chromium 已拆入独立沙箱镜像（Dockerfile.sandbox）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip \
-      tzdata \
-      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
-# 预装 Playwright MCP 与 CLI（全局），运行时优先直接调用 playwright-mcp，无需 npx 联网下载。
-# 必须通过 playwright-mcp 自身的 install-browser 安装对应版本的 chromium 及其系统依赖，
-# 避免全局 playwright 与 @playwright/mcp 内置 playwright-core 版本不一致导致找不到浏览器可执行文件。
-RUN npm install -g @playwright/mcp@latest @playwright/cli@latest \
-    && playwright-mcp --version \
-    && playwright-cli --help \
-    && playwright-mcp install-browser --with-deps chromium \
-    && playwright-cli install-browser chromium \
+      ca-certificates curl tzdata \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV TZ=Asia/Shanghai

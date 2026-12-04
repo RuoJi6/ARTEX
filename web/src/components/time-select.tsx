@@ -110,7 +110,7 @@ export function TimeSelect({
 
   return (
     <div
-      className="flex w-[9.25rem] min-w-0 items-center gap-1.5"
+      className="flex w-fit min-w-0 items-center gap-1.5"
       title={optional && !hasValue ? (placeholder ?? t("time.select")) : undefined}
     >
       <TimePart

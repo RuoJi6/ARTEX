@@ -28,6 +28,7 @@ import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
+  ActiveFindingRetest,
   Activity,
   Agent,
   ConvTokenSummary,
@@ -35,6 +36,7 @@ import type {
   InterceptPending,
   LLMProfile,
   MCPServer,
+  SandboxGlobalStatus,
   Settings,
   SkillItem,
   Stats,
@@ -46,6 +48,8 @@ import type {
   UsageStats,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+import { EnvironmentLifecycleRow } from "./_components/environment-lifecycle-row";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -194,6 +198,8 @@ export default function DashboardPage() {
   const [tools, setTools] = React.useState<Tool[]>([]);
   const [llmProfiles, setLLMProfiles] = React.useState<LLMProfile[]>([]);
   const [systemMetrics, setSystemMetrics] = React.useState<SystemMetrics | null>(null);
+  const [sandboxStatus, setSandboxStatus] = React.useState<SandboxGlobalStatus | null>(null);
+  const [activeRetests, setActiveRetests] = React.useState<ActiveFindingRetest[]>([]);
 
   React.useEffect(() => {
     let alive = true;
@@ -207,6 +213,49 @@ export default function DashboardPage() {
     };
     void load();
     const timer = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let alive = true;
+    let loading = false;
+    const load = async (progressive: boolean) => {
+      if (loading) return;
+      loading = true;
+      try {
+        const fast = await api.sandboxStatus(!progressive);
+        if (!alive) return;
+        setSandboxStatus(fast);
+        if (
+          progressive &&
+          fast.enabled &&
+          Array.isArray(fast.containers) &&
+          fast.containers.some((c) => c.state === "running")
+        ) {
+          void api
+            .sandboxStatus(true)
+            .then((fresh) => {
+              if (alive) setSandboxStatus(fresh);
+            })
+            .catch(() => {
+              /* ignore transient live stats errors */
+            });
+        }
+      } catch {
+        /* retry on the next interval */
+      } finally {
+        loading = false;
+      }
+    };
+    void load(true);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void load(false);
+      }
+    }, 10000);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -252,7 +301,7 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens] = await Promise.all([
+        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests] = await Promise.all([
           api.findings(),
           api.stats(),
           api.settings(),
@@ -260,6 +309,7 @@ export default function DashboardPage() {
           api.activity(undefined, { limit: 30 }),
           api.tokenStats(),
           api.conversationTokens(),
+          api.activeFindingRetests().catch(() => [] as ActiveFindingRetest[]),
         ]);
         if (!alive) return;
         setFindings(findings);
@@ -269,6 +319,7 @@ export default function DashboardPage() {
         setActivity(activity.items);
         setTokens(tokens.total ?? null);
         setConvTokens(conversationTokens);
+        setActiveRetests(retests);
       } catch {
         // Preserve stale data and retry on the next interval.
       } finally {
@@ -941,6 +992,14 @@ export default function DashboardPage() {
           </div>
         </div>
       </Card>
+
+      {/* ── Row 3: 漏洞、容器与生命周期趋势 ── */}
+      <EnvironmentLifecycleRow
+        sandboxStatus={sandboxStatus}
+        findings={findings}
+        tasks={tasks}
+        activeRetests={activeRetests}
+      />
 
       {/* ── Row 3: 活动流 | 发现 ── */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">

@@ -10,7 +10,16 @@ test("mention trigger supports Chinese and cursor placement without hijacking em
 });
 
 test("categories, Chinese aliases, IP and keyword search", () => {
-  assert.equal(mentionSearch("").categories.length, 9);
+  assert.equal(mentionSearch("").categories.length, 11);
+  assert.equal(mentionSearch("任").categories[0].kind, "task");
+  assert.equal(mentionSearch("任务").kind, "task");
+  assert.equal(mentionSearch("任务 5").query, "5");
+  assert.equal(mentionSearch("task 5").kind, "task");
+  assert.equal(mentionSearch("计划").categories[0].kind, "schedule");
+  assert.equal(mentionSearch("计划任务").kind, "schedule");
+  assert.equal(mentionSearch("计划任务 夜间").query, "夜间");
+  assert.equal(mentionSearch("schedule 2").kind, "schedule");
+  assert.equal(mentionSearch("schedule 2").query, "2");
   assert.equal(mentionSearch("漏").categories[0].kind, "finding");
   assert.equal(mentionSearch("漏洞").kind, "finding");
   assert.equal(mentionSearch("漏洞SQL注入").query, "SQL注入");
@@ -31,8 +40,8 @@ test("tokens roundtrip labels and removing one reference preserves its neighbors
 });
 
 test("all mention kinds use stable tokens and recognize their legacy Chinese form", () => {
- const kinds = ["finding", "asset", "company", "endpoint", "ip", "app", "root_domain", "subdomain", "service"];
- const legacy = ["漏洞", "资产", "企业", "接口", "IP", "应用", "域名", "子域名", "服务"];
+ const kinds = ["task", "schedule", "finding", "asset", "company", "endpoint", "ip", "app", "root_domain", "subdomain", "service"];
+ const legacy = ["任务", "计划任务", "漏洞", "资产", "企业", "接口", "IP", "应用", "域名", "子域名", "服务"];
  for (const [i, kind] of kinds.entries()) {
    const token = mentionToken({kind, id:i + 1, label:"Keep 用户名称"});
    assert.ok(token.startsWith("@[" + kind + "#"));

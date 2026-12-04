@@ -24,6 +24,9 @@ type TaskSchedule struct {
 	StartTime        string     `json:"start_time"`
 	EndTime          string     `json:"end_time,omitempty"`
 	StartImmediately bool       `json:"start_immediately"`
+	ProxyMode        string     `json:"proxy_mode,omitempty"`
+	ProxyPoolID      string     `json:"proxy_pool_id,omitempty"`
+	ProxyURL         string     `json:"proxy_url,omitempty"`
 	Status           string     `json:"status"`
 	LastWindowKey    string     `json:"last_window_key,omitempty"`
 	LastTransitionAt *time.Time `json:"last_transition_at,omitempty"`
@@ -44,13 +47,16 @@ type TaskScheduleInput struct {
 	StartTime        string
 	EndTime          string
 	StartImmediately bool
+	ProxyMode        string
+	ProxyPoolID      string
+	ProxyURL         string
 	TaskIDs          []int64
 }
 
 const scheduleCols = `id,name,remark,enabled,timezone_mode,schedule_type,
 COALESCE(to_char(run_date,'YYYY-MM-DD'),''),weekdays,to_char(start_time,'HH24:MI:SS'),
 COALESCE(to_char(end_date,'YYYY-MM-DD'),''),
-COALESCE(to_char(end_time,'HH24:MI:SS'),''),start_immediately,status,last_window_key,
+COALESCE(to_char(end_time,'HH24:MI:SS'),''),start_immediately,proxy_mode,proxy_pool_id,proxy_url,status,last_window_key,
 last_transition_at,last_error,created_at,updated_at`
 
 func marshalWeekdays(days []int) string {
@@ -66,6 +72,7 @@ func scanSchedule(sc interface{ Scan(...any) error }) (*TaskSchedule, error) {
 	var rawDays string
 	if err := sc.Scan(&s.ID, &s.Name, &s.Remark, &s.Enabled, &s.TimezoneMode, &s.ScheduleType,
 		&s.RunDate, &rawDays, &s.StartTime, &s.EndDate, &s.EndTime, &s.StartImmediately,
+		&s.ProxyMode, &s.ProxyPoolID, &s.ProxyURL,
 		&s.Status, &s.LastWindowKey, &s.LastTransitionAt, &s.LastError,
 		&s.CreatedAt, &s.UpdatedAt); err != nil {
 		return nil, err
@@ -144,6 +151,19 @@ func normalizeScheduleInput(in TaskScheduleInput) (TaskScheduleInput, error) {
 	if len(in.TaskIDs) > 100 {
 		return in, fmt.Errorf("最多选择100个任务")
 	}
+	in.ProxyMode = strings.ToLower(strings.TrimSpace(in.ProxyMode))
+	if in.ProxyMode == "" {
+		in.ProxyMode = "inherit"
+	}
+	if in.ProxyMode != "inherit" && in.ProxyMode != "direct" && in.ProxyMode != "pool" && in.ProxyMode != "proxy" {
+		return in, fmt.Errorf("计划任务代理模式无效")
+	}
+	in.ProxyPoolID = strings.TrimSpace(in.ProxyPoolID)
+	in.ProxyURL = strings.TrimSpace(in.ProxyURL)
+	if in.ProxyMode != "proxy" {
+		in.ProxyPoolID = ""
+		in.ProxyURL = ""
+	}
 	return in, nil
 }
 
@@ -172,9 +192,9 @@ func createTaskScheduleTxCommit(tx *sql.Tx, in TaskScheduleInput) (*TaskSchedule
 }
 
 func insertTaskSchedule(tx *sql.Tx, in TaskScheduleInput) (*TaskSchedule, error) {
-	row := tx.QueryRow(`INSERT INTO task_schedules(name,enabled,timezone_mode,schedule_type,run_date,end_date,weekdays,start_time,end_time,start_immediately)
-VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,NULLIF($6,'')::date,$7,$8::time,NULLIF($9,'')::time,$10) RETURNING `+scheduleCols,
-		in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately)
+	row := tx.QueryRow(`INSERT INTO task_schedules(name,enabled,timezone_mode,schedule_type,run_date,end_date,weekdays,start_time,end_time,start_immediately,proxy_mode,proxy_pool_id,proxy_url)
+VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,NULLIF($6,'')::date,$7,$8::time,NULLIF($9,'')::time,$10,$11,$12,$13) RETURNING `+scheduleCols,
+		in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately, in.ProxyMode, in.ProxyPoolID, in.ProxyURL)
 	s, err := scanSchedule(row)
 	if err != nil {
 		return nil, err
@@ -208,8 +228,8 @@ func (d *DB) UpdateTaskSchedule(id int64, in TaskScheduleInput) (*TaskSchedule, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	row := tx.QueryRow(`UPDATE task_schedules SET name=$2,enabled=$3,timezone_mode=$4,schedule_type=$5,run_date=NULLIF($6,'')::date,end_date=NULLIF($7,'')::date,weekdays=$8,start_time=$9::time,end_time=NULLIF($10,'')::time,start_immediately=$11,status=CASE WHEN $3 THEN CASE WHEN status='completed' THEN 'waiting' ELSE status END ELSE 'paused' END,last_error='',last_window_key='' WHERE id=$1 RETURNING `+scheduleCols,
-		id, in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately)
+	row := tx.QueryRow(`UPDATE task_schedules SET name=$2,enabled=$3,timezone_mode=$4,schedule_type=$5,run_date=NULLIF($6,'')::date,end_date=NULLIF($7,'')::date,weekdays=$8,start_time=$9::time,end_time=NULLIF($10,'')::time,start_immediately=$11,proxy_mode=$12,proxy_pool_id=$13,proxy_url=$14,status=CASE WHEN $3 THEN CASE WHEN status='completed' THEN 'waiting' ELSE status END ELSE 'paused' END,last_error='',last_window_key='' WHERE id=$1 RETURNING `+scheduleCols,
+		id, in.Name, in.Enabled, in.TimezoneMode, in.ScheduleType, in.RunDate, in.EndDate, marshalWeekdays(in.Weekdays), in.StartTime, in.EndTime, in.StartImmediately, in.ProxyMode, in.ProxyPoolID, in.ProxyURL)
 	s, err := scanSchedule(row)
 	if err != nil {
 		return nil, err

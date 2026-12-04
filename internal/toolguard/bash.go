@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -57,6 +58,9 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	}
 	cfg := FromEnv()
 	timeout := cfg.ResolveTimeout(in.TimeoutMS)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		return runGuardedBashSandbox(ctx, mgr, tc, cfg, in.Command, timeout, in.RunInBackground)
+	}
 	if in.RunInBackground && tc != nil && tc.Tasks != nil && !actool.BackgroundTasksDisabled() {
 		return runGuardedBashBackground(tc, cfg, in.Command, timeout)
 	}
@@ -121,4 +125,60 @@ func mergedEnv(extra []string) []string {
 
 func timeoutNote(limit time.Duration) string {
 	return fmt.Sprintf("\n\n[command timed out (configured limit %s)]", limit)
+}
+
+func runGuardedBashSandbox(ctx context.Context, mgr *sandbox.Manager, tc *actool.ToolContext, cfg Config, command string, timeout time.Duration, background bool) (actool.Result, error) {
+	target, ok := sandbox.TargetFrom(ctx)
+	ephemeral := false
+	if !ok {
+		target = sandbox.Target{Scope: sandbox.ScopeEphemeral, OwnerID: fmt.Sprintf("bash-%d", time.Now().UnixNano())}
+		ephemeral = true
+		defer func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = mgr.Remove(rctx, target)
+		}()
+	}
+	containerWorkDir := sandbox.ContainerWorkDir
+	if tc != nil && tc.WorkingDir != "" {
+		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), tc.WorkingDir)
+	}
+	if background && !ephemeral && tc != nil && tc.Tasks != nil && !actool.BackgroundTasksDisabled() {
+		return runGuardedBashBackgroundSandbox(tc, mgr, target, containerWorkDir, cfg, command, timeout)
+	}
+	var extraEnv []string
+	if tc != nil && len(tc.Env) > 0 {
+		extraEnv = append(extraEnv, tc.Env...)
+	}
+	res := mgr.Exec(ctx, target, sandbox.ExecSpec{
+		Cmd:         []string{"bash", "-c", command},
+		WorkDir:     containerWorkDir,
+		Env:         extraEnv,
+		Timeout:     timeout,
+		MaxOutput:   cfg.MaxOutputBytes,
+		KillOnAbort: true,
+	})
+	out := actool.Capture(tc, res.Output)
+	if res.OutputTruncated {
+		out += outputLimitNote
+	}
+	if res.TimedOut {
+		return actool.Errorf(out + timeoutNote(timeout)), nil
+	}
+	if ctx.Err() != nil {
+		return actool.Errorf("Error: " + ctx.Err().Error()), nil
+	}
+	if res.Err != nil {
+		if res.ExitCode >= 0 {
+			if strings.TrimSpace(out) == "" {
+				out = "(no output)"
+			}
+			return actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", out, res.ExitCode)), nil
+		}
+		return actool.Errorf(fmt.Sprintf("%s\n\n[failed to run in sandbox: %v]", out, res.Err)), nil
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(command produced no output)"
+	}
+	return actool.Text(out), nil
 }

@@ -7,6 +7,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-artex}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - artex-internal
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
       interval: 5s
@@ -14,16 +16,39 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # 收敛宿主机 Docker API 权限：只暴露沙箱容器管理所需的接口，不把完整宿主机 docker.sock 直接交给主服务。
+  docker-socket-proxy:
+    image: ${ARTEX_DOCKER_PROXY_IMAGE:-tecnativa/docker-socket-proxy:latest}
+    environment:
+      CONTAINERS: 1
+      EXEC: 1
+      IMAGES: 1
+      NETWORKS: 1
+      INFO: 1
+      PING: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - artex-internal
+    restart: unless-stopped
+
   artex:
     image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
     depends_on:
       postgres:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
     environment:
       TZ: Asia/Shanghai
       ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
       ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
       ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
@@ -32,9 +57,34 @@ services:
       ARTEX_TOOL_MEMORY_LIMIT_MB: ${ARTEX_TOOL_MEMORY_LIMIT_MB:-}
       ARTEX_TOOL_TIMEOUT_S: ${ARTEX_TOOL_TIMEOUT_S:-}
       ARTEX_TOOL_PIDS_LIMIT: ${ARTEX_TOOL_PIDS_LIMIT:-}
+      # 沙箱容器隔离配置（子 Agent 的 Bash / 文件 / 脚本 / Playwright 在独立容器内执行）
+      ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-docker}
+      ARTEX_DOCKER_HOST: ${ARTEX_DOCKER_HOST:-http://docker-socket-proxy:2375}
+      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
+      # auto 自动探测 artex-sandbox 网桥网关地址（如 http://172.30.0.1:8788），兼容 enable_icc=false
+      ARTEX_SANDBOX_PROXY_URL: ${ARTEX_SANDBOX_PROXY_URL:-auto}
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR:?请在 .env 设置宿主机 ./data 绝对路径 ARTEX_HOST_DATA_DIR}
+      ARTEX_SANDBOX_MEMORY_MB: ${ARTEX_SANDBOX_MEMORY_MB:-2048}
+      ARTEX_SANDBOX_CPUS: ${ARTEX_SANDBOX_CPUS:-2}
+      ARTEX_SANDBOX_PIDS_LIMIT: ${ARTEX_SANDBOX_PIDS_LIMIT:-256}
+      ARTEX_SANDBOX_SHM_MB: ${ARTEX_SANDBOX_SHM_MB:-512}
+      ARTEX_SANDBOX_AUTO_STOP: ${ARTEX_SANDBOX_AUTO_STOP:-true}
+      ARTEX_SANDBOX_SESSION_IDLE_MIN: ${ARTEX_SANDBOX_SESSION_IDLE_MIN:-20}
+      # 允许沙箱内经 file-cap 授权的 nmap/nping/ping 使用 CAP_NET_RAW（普通进程 CapEff=0）；
+      # 若运行不受信任的自定义镜像可设为 false 以强制开启 no-new-privileges:true
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+      ARTEX_PROXY_BLOCK_PRIVATE: ${ARTEX_PROXY_BLOCK_PRIVATE:-false}
+      # 宿主机局域网地址。这些地址上的其他端口仍可扫描；:8787 / :8788 由抓包代理拒绝，避免沙箱借代理回连管理口。
+      ARTEX_PROXY_PROTECT_IPS: ${ARTEX_PROXY_PROTECT_IPS:-}
+      # 全流量透明代理网关配置（#218 Phase 3：与 artex-gateway 共享鉴权令牌）
+      ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-true}
+      ARTEX_SANDBOX_DNS: ${ARTEX_SANDBOX_DNS:-}
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
     ports:
       - "8787:8787"
-      - "127.0.0.1:8788:8788"
+      - "8788:8788"
     volumes:
       # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
@@ -42,12 +92,68 @@ services:
       # 把项目根目录的 skills 挂进容器（覆盖镜像内置的 /app/skills）；
       # 改 skill 无需重建镜像，容器读的就是宿主机这份。
       - ./skills:/app/skills
-    # 容器级内存/进程上限，防止单个重工具（如 innoextract/7z/playwright/ffuf）打满宿主机内存并触发 swap 抖动。
-    # memswap_limit 与 mem_limit 保持一致以禁止容器吃宿主机 swap；可通过 .env 中的 ARTEX_MEMORY_LIMIT / ARTEX_PIDS_LIMIT 调整。
-    mem_limit: ${ARTEX_MEMORY_LIMIT:-4g}
-    memswap_limit: ${ARTEX_MEMORY_LIMIT:-4g}
+    networks:
+      - artex-internal
+      # 直接接入 artex-sandbox 二层网段以消除网桥 SNAT，让抓包代理拿到真实沙箱容器源 IP（#218）。
+      # 需配合 scripts/artex-sandbox-firewall.sh 仅放行沙箱网桥到本容器 :8788，并阻断 :8787 管理口。
+      - artex-sandbox
+    # 主服务已剥离重工具链，资源上限主要用于控制面进程
+    mem_limit: ${ARTEX_MEMORY_LIMIT:-2g}
+    memswap_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     pids_limit: ${ARTEX_PIDS_LIMIT:-512}
     restart: unless-stopped
 
+  # 独立透明代理网关（#218 Phase 3）：仅本容器持有 CAP_NET_ADMIN，接管 artex-sandbox 网桥的
+  # 全部 TCP / DNS / UDP 流量并阻断直连外网 NAT，沙箱容器继续保持非 root + CapDrop: ALL。
+  artex-gateway:
+    image: ${ARTEX_GATEWAY_IMAGE:-ruoji6/artex-gateway}:${ARTEX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    depends_on:
+      artex:
+        condition: service_started
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: Asia/Shanghai
+      ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
+      ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      ARTEX_GATEWAY_MODE: ${ARTEX_GATEWAY_MODE:-tun}
+      ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+      ARTEX_SANDBOX_GATEWAY: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+      ARTEX_GATEWAY_TCP_PORT: ${ARTEX_GATEWAY_TCP_PORT:-15001}
+      ARTEX_GATEWAY_UDP_PORT: ${ARTEX_GATEWAY_UDP_PORT:-15002}
+      ARTEX_GATEWAY_DNS_PORT: ${ARTEX_GATEWAY_DNS_PORT:-15053}
+      ARTEX_GATEWAY_APPLY_IPTABLES: ${ARTEX_GATEWAY_APPLY_IPTABLES:-true}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    mem_limit: 256m
+    pids_limit: 128
+    restart: unless-stopped
+
+networks:
+  artex-internal:
+    driver: bridge
+  artex-sandbox:
+    name: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+          gateway: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+    driver_opts:
+      # 关闭沙箱容器间互通，防止被反制的任务容器横向攻击其他任务容器。
+      # 沙箱经网桥网关访问宿主机上发布的 :8788 抓包代理。
+      # 宿主机还需执行 scripts/artex-sandbox-firewall.sh，丢掉沙箱网桥到 :8787、
+      # 内部网络（postgres / docker-socket-proxy）和 169.254.169.254 的直连。
+      com.docker.network.bridge.enable_icc: "false"
 volumes:
   pgdata:

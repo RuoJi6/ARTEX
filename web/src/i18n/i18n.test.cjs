@@ -122,6 +122,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
     "app/(main)/system/settings/page.tsx",
     "app/(main)/chat/page.tsx",
     "app/(main)/function/schedules/page.tsx",
+    "app/(main)/function/schedules/_components/month-swimlane-view.tsx",
     "components/remark-editor.tsx",
     "app/(main)/function/tasks/page.tsx",
     "components/task-template-controls.tsx",
@@ -138,6 +139,7 @@ test("migrated pages reference existing keys and contain no hardcoded Chinese di
     "components/approval-execution-focus.tsx",
     "hooks/use-side-questions.ts",
     "app/(main)/dashboard/page.tsx",
+    "app/(main)/dashboard/_components/environment-lifecycle-row.tsx",
     "app/(main)/system/settings/_components/backup-card.tsx",
     "app/(main)/system/settings/_components/basic-auth-card.tsx",
     "app/(main)/system/settings/_components/update-card.tsx",
@@ -270,13 +272,13 @@ test("schedule windows, counts and stored system messages follow the selected la
   const zh = scheduleDisplay(i18n.getFixedT("zh-CN"), "zh-CN");
   assert.match(zh.periodLabel(weekly), /周一.*周六/);
   assert.equal(zh.endLabel(weekly), "06:00（次日）");
-  assert.equal(zh.statusText(weekly), "窗口运行中");
+  assert.equal(zh.statusText(weekly), "执行中");
   await i18n.changeLanguage("en");
   const en = scheduleDisplay(i18n.getFixedT("en"), "en");
   assert.match(en.periodLabel(weekly), /Weekly.*Mon.*Sat/);
   assert.equal(en.endLabel(weekly), "06:00 (next day)");
   assert.equal(en.windowLabel({ ...weekly, end_time: "" }), "Runs continuously from 18:00");
-  assert.equal(en.statusText(weekly), "Window active");
+  assert.equal(en.statusText(weekly), "Active");
   assert.equal(en.historyActionText("resume"), "Task resumed");
   assert.equal(en.historyActionText("future-action"), "Status changed");
   assert.equal(en.timezoneLabel(weekly), "Beijing time (UTC+8)");
@@ -297,6 +299,17 @@ test("schedule windows, counts and stored system messages follow the selected la
   const original = "用户的计划与备注，包含 start_time";
   assert.equal(en.scheduleErrorText(original), original);
   assert.equal(en.scheduleErrorText("任务 #42：unknown original detail"), "Task #42: unknown original detail");
+  assert.equal(
+    en.scheduleErrorText("代理池暂无可用节点，请先在代理设置中添加并启用节点"),
+    "No available nodes in the proxy pool. Add and enable a node in Proxy Settings first.",
+  );
+  const proxyErr = Object.assign(new Error("代理池暂无可用节点，请先在代理设置中添加并启用节点"), {
+    code: "proxy_pool_no_available_nodes",
+  });
+  assert.equal(
+    localizedError(proxyErr, i18n.t.bind(i18n)),
+    "No available nodes in the proxy pool. Add and enable a node in Proxy Settings first.",
+  );
   for (const [key, singular, plural] of [
     ["schedule.started", "Started 1 task immediately", "Started 2 tasks immediately"],
     ["schedule.deleted", "Deleted 1 schedule", "Deleted 2 schedules"],

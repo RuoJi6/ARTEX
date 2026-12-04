@@ -18,12 +18,18 @@ import { toast } from "sonner";
 
 import { DateSelect } from "@/components/date-select";
 import { RemarkEditor, ScheduleNameEditor } from "@/components/remark-editor";
+import {
+  formatProxyRouteSummary,
+  normalizeProxyMode,
+  ProxyRouteFields,
+} from "@/components/proxy-route-selector";
 import { TimeSelect } from "@/components/time-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -31,7 +37,9 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type ScheduleInput } from "@/lib/api";
 import { scheduleDisplay } from "@/lib/schedule-display";
-import type { Task, TaskSchedule } from "@/lib/types";
+import { formatMinutesAsClock, weekdayOfDateKey } from "@/lib/schedule-calendar";
+import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
+import { ScheduleCalendarWorkspace } from "./_components/schedule-calendar-workspace";
 
 const blank: ScheduleInput = {
   name: "",
@@ -42,6 +50,9 @@ const blank: ScheduleInput = {
   task_ids: [],
   timezone_mode: "beijing",
   start_immediately: false,
+  proxy_mode: "inherit",
+  proxy_pool_id: "",
+  proxy_url: "",
 };
 
 type ScheduleHistoryEntry = NonNullable<TaskSchedule["history"]>[number];
@@ -145,17 +156,19 @@ function statusClass(status: TaskSchedule["status"]) {
 function ScheduleForm({
   value,
   tasks,
+  proxyPool,
   onSave,
   onCancel,
   saving,
 }: {
   value: ScheduleInput;
   tasks: Task[];
+  proxyPool: ProxyPoolEntry[];
   onSave: (v: ScheduleInput) => void;
   onCancel?: () => void;
   saving: boolean;
 }) {
-  const { t: translate, i18n } = useLiveTranslation();
+  const { t: translate, i18n, isEn } = useLiveTranslation();
   const { weekdays } = scheduleDisplay(translate, i18n.resolvedLanguage ?? "zh-CN");
   const [draft, setDraft] = React.useState(value);
   const [taskQuery, setTaskQuery] = React.useState("");
@@ -197,7 +210,7 @@ function ScheduleForm({
     ));
   }
   return (
-    <div className="grid gap-4 rounded-lg border p-4">
+    <div className="grid gap-4">
       <div className="grid gap-2">
         <Label>{translate("schedule.name")}</Label>
         <Input
@@ -206,7 +219,7 @@ function ScheduleForm({
           placeholder={translate("schedule.nameExample")}
         />
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label>{translate("schedule.rule")}</Label>
           <Select
@@ -239,7 +252,7 @@ function ScheduleForm({
         </div>
       </div>
       {draft.schedule_type === "once" ? (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label>{translate("schedule.startDate")}</Label>
             <DateSelect
@@ -276,7 +289,7 @@ function ScheduleForm({
           </div>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label>{translate("schedule.startTime")}</Label>
           <TimeSelect
@@ -303,6 +316,27 @@ function ScheduleForm({
           onCheckedChange={(v) => set({ start_immediately: !!v })}
         />
         <Label htmlFor="schedule-start-immediately">{translate("schedule.startImmediately")}</Label>
+      </div>
+      <div className="grid gap-2">
+        <Label>{translate("schedule.proxy")}</Label>
+        <ProxyRouteFields
+          value={{
+            mode: normalizeProxyMode(draft.proxy_mode),
+            proxy_pool_id: draft.proxy_pool_id ?? "",
+            proxy_url: draft.proxy_url ?? "",
+          }}
+          onChange={(next) =>
+            set({
+              proxy_mode: next.mode,
+              proxy_pool_id: next.proxy_pool_id,
+              proxy_url: next.proxy_url,
+            })
+          }
+          proxyPool={proxyPool}
+          inheritLabel={translate("schedule.proxyInherit")}
+          idPrefix="schedule-proxy"
+        />
+        <p className="text-muted-foreground text-xs">{translate("schedule.proxyHelp")}</p>
       </div>
       <div className="grid gap-2">
         <div className="flex items-center justify-between gap-3">
@@ -336,7 +370,7 @@ function ScheduleForm({
 }
 
 export default function SchedulesPage() {
-  const { t: translate, liveT, i18n } = useLiveTranslation();
+  const { t: translate, liveT, i18n, isEn } = useLiveTranslation();
   const {
     periodLabel,
     startLabel,
@@ -349,6 +383,9 @@ export default function SchedulesPage() {
   } = scheduleDisplay(translate, i18n.resolvedLanguage ?? "zh-CN");
   const [items, setItems] = React.useState<TaskSchedule[]>([]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [proxyPool, setProxyPool] = React.useState<ProxyPoolEntry[]>([]);
+  const [serverTimeISO, setServerTimeISO] = React.useState<string | undefined>(undefined);
+  const [serverUtcOffsetMinutes, setServerUtcOffsetMinutes] = React.useState<number | undefined>(undefined);
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState<{ id?: number; value: ScheduleInput } | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -362,9 +399,16 @@ export default function SchedulesPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [s, t] = await Promise.all([api.schedules(), api.tasks()]);
-      setItems(s);
+      const [sRes, t, pool] = await Promise.all([
+        api.schedulesWithMeta(),
+        api.tasks(),
+        api.proxyPool().catch(() => ({ entries: [] as ProxyPoolEntry[], active_id: "", switch_log: [] })),
+      ]);
+      setItems(sRes.schedules);
+      setServerTimeISO(sRes.server_time);
+      setServerUtcOffsetMinutes(sRes.server_utc_offset_minutes);
       setTasks(t.tasks);
+      setProxyPool(pool.entries ?? []);
     } catch (e) {
       toast.error(localizedError(e, liveT));
     } finally {
@@ -429,6 +473,71 @@ export default function SchedulesPage() {
       toast.error(scheduleErrorText(localizedError(e, translate)));
     } finally {
       setTimelineLoadingId(null);
+    }
+  };
+  const openEdit = (item: TaskSchedule) => {
+    setEditing({
+      id: item.id,
+      value: {
+        name: item.name,
+        enabled: item.enabled,
+        timezone_mode: item.timezone_mode,
+        schedule_type: item.schedule_type,
+        run_date: item.run_date,
+        end_date: item.end_date,
+        weekdays: item.weekdays,
+        start_time: item.start_time.slice(0, 5),
+        end_time: item.end_time?.slice(0, 5),
+        start_immediately: item.start_immediately,
+        proxy_mode: item.proxy_mode ?? "inherit",
+        proxy_pool_id: item.proxy_pool_id ?? "",
+        proxy_url: item.proxy_url ?? "",
+        task_ids: item.task_ids,
+      },
+    });
+  };
+  const openDuplicate = (item: TaskSchedule) => {
+    setEditing({
+      value: {
+        name: `${item.name}${translate("schedule.calendar.duplicateSuffix")}`,
+        enabled: item.enabled,
+        timezone_mode: item.timezone_mode,
+        schedule_type: item.schedule_type,
+        run_date: item.run_date,
+        end_date: item.end_date,
+        weekdays: item.weekdays,
+        start_time: item.start_time.slice(0, 5),
+        end_time: item.end_time?.slice(0, 5),
+        start_immediately: false,
+        proxy_mode: item.proxy_mode ?? "inherit",
+        proxy_pool_id: item.proxy_pool_id ?? "",
+        proxy_url: item.proxy_url ?? "",
+        task_ids: item.task_ids,
+      },
+    });
+  };
+  const openCreateAtSlot = (dateKey: string, startMin: number, endMin: number) => {
+    setEditing({
+      value: {
+        ...blank,
+        schedule_type: "once",
+        run_date: dateKey,
+        end_date: "",
+        weekdays: [weekdayOfDateKey(dateKey)],
+        start_time: formatMinutesAsClock(startMin),
+        end_time: formatMinutesAsClock(endMin),
+        task_ids: [],
+      },
+    });
+  };
+  const quickUpdateSchedule = async (id: number, input: ScheduleInput) => {
+    try {
+      await api.updateSchedule(id, input);
+      await invalidateTimeline(id);
+      await load();
+      toast.success(translate("schedule.calendar.dragUpdated"));
+    } catch (e) {
+      toast.error(scheduleErrorText(localizedError(e, translate)));
     }
   };
   const invalidateTimeline = async (id: number) => {
@@ -741,6 +850,35 @@ export default function SchedulesPage() {
                         {item.task_ids.length
                           ? item.task_ids.map((id) => `#${id}`).join(", ")
                           : translate("schedule.none")}
+                        {item.proxy_mode && item.proxy_mode !== "inherit" ? (
+                          <div className="mt-1">
+                            <Badge
+                              variant="secondary"
+                              className="max-w-48 truncate font-mono text-[10px]"
+                              title={formatProxyRouteSummary(
+                                {
+                                  mode: item.proxy_mode,
+                                  proxy_pool_id: item.proxy_pool_id,
+                                  proxy_url: item.proxy_url,
+                                  effective_proxy: item.effective_proxy,
+                                },
+                                isEn,
+                                proxyPool,
+                              )}
+                            >
+                              {formatProxyRouteSummary(
+                                {
+                                  mode: item.proxy_mode,
+                                  proxy_pool_id: item.proxy_pool_id,
+                                  proxy_url: item.proxy_url,
+                                  effective_proxy: item.effective_proxy,
+                                },
+                                isEn,
+                                proxyPool,
+                              )}
+                            </Badge>
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className={statusClass(item.status)}>
@@ -778,6 +916,9 @@ export default function SchedulesPage() {
                                   start_time: item.start_time.slice(0, 5),
                                   end_time: item.end_time?.slice(0, 5),
                                   start_immediately: item.start_immediately,
+                                  proxy_mode: item.proxy_mode ?? "inherit",
+                                  proxy_pool_id: item.proxy_pool_id ?? "",
+                                  proxy_url: item.proxy_url ?? "",
                                   task_ids: item.task_ids,
                                 },
                               })
@@ -840,38 +981,61 @@ export default function SchedulesPage() {
     );
   }
   return (
-    <div className="flex flex-1 flex-col gap-5 p-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 font-semibold text-xl">
-            <CalendarClock />
+    <div
+      data-content-padding="false"
+      className="flex h-[calc(100dvh-var(--dashboard-header-height))] min-h-0 min-w-0 flex-col overflow-hidden"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-background px-4 py-2">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1 className="flex shrink-0 items-center gap-1.5 font-semibold text-base">
+            <CalendarClock className="size-4" />
             {translate("schedule.title")}
           </h1>
-          <p className="mt-1 text-muted-foreground text-sm">{translate("schedule.description")}</p>
+          <p className="hidden truncate text-muted-foreground text-xs md:block">{translate("schedule.description")}</p>
         </div>
-        <Button onClick={() => setEditing({ value: { ...blank, task_ids: [] } })}>
-          <Plus data-icon="inline-start" />
-          {translate("schedule.create")}
-        </Button>
       </div>
-      {editing && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{editing.id ? translate("schedule.editSchedule") : translate("schedule.create")}</CardTitle>
-            <CardDescription>{translate("schedule.pauseHelp")}</CardDescription>
-          </CardHeader>
-          <CardContent>
+
+      <ScheduleCalendarWorkspace
+        schedules={items}
+        tasks={tasks}
+        proxyPool={proxyPool}
+        serverTimeISO={serverTimeISO}
+        serverUtcOffsetMinutes={serverUtcOffsetMinutes}
+        query={query}
+        onQueryChange={updateQuery}
+        onCreateNew={() => setEditing({ value: { ...blank, task_ids: [] } })}
+        onCreateAtSlot={openCreateAtSlot}
+        onEdit={openEdit}
+        onDuplicate={openDuplicate}
+        onAction={action}
+        onDelete={remove}
+        onQuickUpdateSchedule={quickUpdateSchedule}
+        onLoadTimeline={async (id) => {
+          if (!timelineById[id]) await refreshTimeline(id);
+        }}
+        renderTimeline={(id) => <ScheduleTimeline schedule={timelineById[id]} loading={timelineLoadingId === id} />}
+        listViewContent={scheduleContent}
+      />
+
+      <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-6 sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{editing?.id ? translate("schedule.editSchedule") : translate("schedule.create")}</DialogTitle>
+            <DialogDescription>{translate("schedule.pauseHelp")}</DialogDescription>
+          </DialogHeader>
+          {editing ? (
             <ScheduleForm
+              key={editing.id ?? `new-${editing.value.run_date ?? ""}-${editing.value.start_time}`}
               value={editing.value}
               tasks={tasks}
+              proxyPool={proxyPool}
               saving={saving}
               onCancel={() => setEditing(null)}
               onSave={save}
             />
-          </CardContent>
-        </Card>
-      )}
-      {scheduleContent}
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -10,8 +10,9 @@ import (
 	"sort"
 	"strings"
 	"time"
-)
 
+	"github.com/Autumn-27/artex/internal/sandbox"
+)
 // Workspace file manager — browse / view / edit / download / upload / delete the
 // shared work dir (s.m.dir), where all agents write their artifacts. Every path is
 // confined to the work dir root (traversal via ".." is neutralised). All routes sit
@@ -33,7 +34,12 @@ func (s *Server) wsResolve(rel string) (string, bool) {
 	if abs != base && !strings.HasPrefix(abs, base+string(os.PathSeparator)) {
 		return "", false
 	}
-	return abs, true
+	// Block symlink escapes planted by a compromised sandbox container.
+	resolved, ok := sandbox.CheckPathWithinRoot(base, abs)
+	if !ok {
+		return "", false
+	}
+	return resolved, true
 }
 
 // wsRel renders an absolute path back as a workspace-relative path (forward slashes).
@@ -226,9 +232,11 @@ func (s *Server) wsPreview(w http.ResponseWriter, r *http.Request) {
 	if filepath.IsAbs(rawPath) {
 		base := filepath.Clean(s.m.dir)
 		candidate := filepath.Clean(rawPath)
-		ok = candidate == base || strings.HasPrefix(candidate, base+string(os.PathSeparator))
-		if ok {
-			abs = candidate
+		if resolved, within := sandbox.CheckPathWithinRoot(base, candidate); within {
+			abs = resolved
+			ok = true
+		} else {
+			ok = false
 		}
 	}
 	if !ok {

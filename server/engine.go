@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -190,6 +191,9 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: taskID})
+	}
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -205,9 +209,13 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = mgr.Stop(sctx, sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: taskID})
+		cancel()
+	}
 	return true
 }
-
 func (e *Engine) AbortDelete(taskID string, keepPaused bool) {
 	e.deleteMu.Lock()
 	if !e.IsDeleting(taskID) {
@@ -306,11 +314,15 @@ func (e *Engine) StopTask(taskID string) {
 		}
 		return true
 	})
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = mgr.Remove(rctx, sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: taskID})
+		cancel()
+	}
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
 }
-
 // cancelExec cancels a task's current per-task exec context (any in-flight
 // planner.Plan / worker.Execute), if present. Shared by Pause and the settle
 // sequence's hard-drain backstop.
@@ -336,10 +348,12 @@ func (e *Engine) Resume(t *Task) {
 	if e.IsDeleting(t.ID) {
 		return
 	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		mgr.ClearIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: t.ID})
+	}
 	e.paused.Delete(t.ID)
 	t.Notify()
 }
-
 // execContextFor returns a live per-task context derived from parent, recreating
 // it if a prior pause cancelled it.
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {

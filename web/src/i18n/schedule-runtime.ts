@@ -27,6 +27,7 @@ const messages: Record<string, string> = {
   立即运行: "schedule.runtime.runNow",
   "立即运行（显式恢复人工暂停）": "schedule.runtime.forceResume",
   计划窗口: "schedule.runtime.window",
+  "代理池暂无可用节点，请先在代理设置中添加并启用节点": "error.proxy_pool_no_available_nodes",
 };
 const taskMessages: [RegExp, string][] = [
   [/^任务 #(\d+) 未找到$/, "schedule.runtime.taskNotFound"],
