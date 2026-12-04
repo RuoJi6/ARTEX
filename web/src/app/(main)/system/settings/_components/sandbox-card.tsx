@@ -6,11 +6,14 @@ import Link from "next/link";
 
 import {
   BoxIcon,
+  CheckIcon,
+  CopyIcon,
   ExternalLinkIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SquareIcon,
+  TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -53,7 +56,8 @@ export function SandboxCard() {
   const [saving, setSaving] = React.useState(false);
   const [pruning, setPruning] = React.useState(false);
   const [busyKey, setBusyKey] = React.useState("");
-
+  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.34");
+  const [copiedUpgradeCmd, setCopiedUpgradeCmd] = React.useState(false);
   const [image, setImage] = React.useState("");
   const [memoryMB, setMemoryMB] = React.useState("2048");
   const [cpus, setCpus] = React.useState("2");
@@ -101,6 +105,33 @@ export function SandboxCard() {
   React.useEffect(() => {
     void load(true);
   }, [load]);
+
+  React.useEffect(() => {
+    api
+      .version()
+      .then((v) => {
+        const raw = (v.version ?? "").trim().replace(/^v(?=\d)/, "");
+        if (/^\d+\.\d+\.\d+$/.test(raw)) {
+          setUpgradeTag(`v${raw}`);
+        }
+      })
+      .catch(() => {
+        // keep default release tag fallback
+      });
+  }, []);
+
+  const upgradeCommand = `git pull && ./update.sh --upgrade --tag ${upgradeTag}`;
+
+  const handleCopyUpgradeCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(upgradeCommand);
+      setCopiedUpgradeCmd(true);
+      toast.success(L("升级命令已复制", "Upgrade command copied"));
+      window.setTimeout(() => setCopiedUpgradeCmd(false), 2000);
+    } catch {
+      toast.error(L("复制失败，请手动复制命令", "Copy failed, please copy manually"));
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -235,8 +266,8 @@ export function SandboxCard() {
                 `Docker sandbox isolation is active (network: ${status.network}, ICC disabled). Tasks and chat sessions execute tools in isolated non-root containers.`,
               )
             : L(
-                "当前为本地执行模式。部署时设置 ARTEX_SANDBOX_MODE=docker 即可启用任务级容器隔离。",
-                "Running in local mode. Set ARTEX_SANDBOX_MODE=docker on deployment to enable per-task container isolation.",
+                "当前为本地执行模式，请在宿主机执行升级脚本切换至沙箱隔离版。",
+                "Running in local mode. Run the host upgrade script to switch to the Docker sandbox edition.",
               )}
         </CardDescription>
       </CardHeader>
@@ -245,6 +276,36 @@ export function SandboxCard() {
         {status?.error ? (
           <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {status.error}
+          </div>
+        ) : null}
+
+        {status && !status.enabled ? (
+          <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+            <p className="text-muted-foreground text-xs">
+              {L(
+                "在宿主机原部署目录执行以下命令升级至沙箱隔离版（保留数据库、./data 与 ./skills）：",
+                "Run the following command on the host deployment directory to upgrade to the sandbox edition (preserves DB, ./data, and ./skills):",
+              )}
+            </p>
+            <div className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <code className="overflow-x-auto font-mono text-foreground text-xs">{upgradeCommand}</code>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 shrink-0 gap-1 px-2 text-xs"
+                onClick={() => void handleCopyUpgradeCommand()}
+              >
+                {copiedUpgradeCmd ? (
+                  <CheckIcon className="size-3.5 text-emerald-500" />
+                ) : (
+                  <CopyIcon className="size-3.5" />
+                )}
+                {copiedUpgradeCmd ? L("已复制", "Copied") : L("复制", "Copy")}
+              </Button>
+            </div>
           </div>
         ) : null}
 
