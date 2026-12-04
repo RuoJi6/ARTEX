@@ -6,21 +6,41 @@
 #
 # 本地构建：
 #   docker build -f Dockerfile.sandbox -t ruoji6/artex-sandbox:latest .
+FROM node:22-bookworm-slim AS node-stage
+
 FROM python:3.12-slim-bookworm
 
 ENV TZ=Asia/Shanghai \
     DEBIAN_FRONTEND=noninteractive
 
+# 基础渗透/脚本工具 + Chromium 最小运行库与中文字体：
+# 不使用 `playwright install --with-deps`，避免拉入无头容器不需要的
+# xvfb / libgl1-mesa-dri / libllvm15 / libz3 及 60MB+ 多语种字体包。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip \
-      tzdata procps libcap2-bin \
+      ca-certificates ripgrep curl wget vim-tiny git jq unzip \
+      tzdata procps libcap2-bin libatomic1 \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
+      libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
+      libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 \
+      libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
+      libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+      libfontconfig1 libfreetype6 fonts-liberation fonts-wqy-microhei \
+    && ([ -e /usr/bin/vim ] || ln -s /usr/bin/vim.tiny /usr/bin/vim) \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* \
+              /usr/share/doc/* /usr/share/man/* /usr/share/info/*
+
+# 从官方 node:22-bookworm-slim 仅复制运行时 node 与 npm/npx，
+# 避免 NodeSource apt 源带入 65MB /usr/include/node 头文件、gnupg 与重复 python3.11。
+COPY --from=node-stage /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-stage /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version
 
 # 预装 Playwright MCP 与 CLI 及 Chromium（直接装到全局路径供非 root 用户运行，
 # 浏览器访问目标站点完全隔离在沙箱容器内）。
+# 使用 --no-shell 跳过 playwright-mcp --browser chromium 不会使用的 chromium-headless-shell，
+# 同时裁剪非中英文语言包与 WidevineCdm DRM 组件。
 # 国内构建可传 --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright 加速。
 ARG PLAYWRIGHT_DOWNLOAD_HOST=""
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
@@ -31,13 +51,17 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     NODE_EXTRA_CA_CERTS=/etc/artex/ca.crt \
     NMAP_PRIVILEGED=1
 RUN mkdir -p /ms-playwright /workspace /etc/artex /usr/local/share/ca-certificates \
-    && npm install -g @playwright/mcp@latest @playwright/cli@latest \
+    && npm install -g --no-audit --no-fund @playwright/mcp@latest @playwright/cli@latest \
     && playwright-mcp --version \
     && playwright-cli --help \
-    && playwright-mcp install-browser --with-deps chromium \
-    && playwright-cli install-browser chromium \
+    && playwright-mcp install-browser --no-shell chromium \
+    && playwright-cli install-browser --no-shell chromium \
+    && rm -rf /ms-playwright/chromium-*/chrome-linux*/WidevineCdm \
+    && (find /ms-playwright/chromium-*/chrome-linux*/locales -type f \
+         ! -name 'en-US.pak' ! -name 'zh-CN.pak' ! -name 'zh-TW.pak' -delete 2>/dev/null || true) \
     && chmod -R a+rX /ms-playwright \
-    && rm -rf /var/lib/apt/lists/*
+    && npm cache clean --force \
+    && rm -rf /root/.npm /tmp/*
 # 常用渗透/脚本 Python 依赖
 RUN pip install --no-cache-dir requests httpx beautifulsoup4 pyyaml
 

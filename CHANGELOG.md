@@ -17,6 +17,7 @@
 - **宿主机沙箱升级命令完善与旧编排拦截**：沙箱容器页与系统设置沙箱卡片在本地模式下区分展示 **git clone 部署**（`git pull --ff-only && ./update.sh --upgrade --tag <version> --skip-git-pull`）与 **非 git 部署**（自动备份旧 `docker-compose.yml` 并同步对应版本编排与脚本）两套一键复制命令；`scripts/deploy-lib.sh` 新增 `validate_sandbox_compose` 校验，拦截缺少 `docker-socket-proxy` / `artex-gateway` / `ARTEX_SANDBOX_MODE` 的旧版 2 服务 `docker-compose.yml`，并在部署快照中同步备份与回滚 `docker-compose.yml`。
 - **Shell 脚本按系统时区自动切换中英文**：`install.sh`、`update.sh`、`scripts/deploy-lib.sh`、`start.sh`、`build.sh`、`dev.sh`、`reset-password.sh` 按宿主机时区自动选择中文或英文输出（大中华区时区输出中文，其余时区输出英文，并支持 `ARTEX_LANG=zh|en` 显式覆盖）。
 - **更新弹窗与发布说明优化**：系统设置「版本与更新」弹窗中的「单容器版 → 沙箱隔离版」不可回滚提示改为仅在 Docker 非沙箱模式下显示，避免已是沙箱隔离版的用户在后续常规升级时看到误导提示；GitHub Release 工作流自动提取 `CHANGELOG.md` 对应版本说明并附带 `artex` / `artex-gateway` / `artex-sandbox` 三套多架构镜像信息。
+- **沙箱镜像瘦身（`artex-sandbox`）**：改为从官方 `node:22-bookworm-slim` 复制 Node.js 运行时（不再引入 NodeSource 头文件与 gnupg），以 Chromium 最小运行库 + 中文字体替代 `playwright install --with-deps` 拉入的 Xvfb / Mesa / LLVM / 多语种字体，跳过未使用的 `chromium-headless-shell`，裁剪 WidevineCdm 与非中英文语言包并清理 npm 缓存；未压缩体积约 2.38 GB → 1.29 GB（-46%），压缩体积约 614 MB → 339 MB（-45%），Playwright MCP / CLI 截图（含中文页面）验证正常。
 
 ## [0.3.34] - 2026-12-04
 
