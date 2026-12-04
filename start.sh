@@ -20,9 +20,58 @@ set -u
 
 cd "$(dirname "$0")" || exit 1
 
-BIN=./artex
-[ -x "$BIN" ] || { echo "[artex] 找不到可执行文件 $BIN" >&2; exit 1; }
+detect_script_lang() {
+	override=$(printf '%s' "${ARTEX_LANG:-}" | tr '[:upper:]' '[:lower:]')
+	case "$override" in
+		zh|zh_*|zh-*) printf 'zh\n'; return 0 ;;
+		en|en_*|en-*) printf 'en\n'; return 0 ;;
+	esac
+	tz=""
+	if [ -n "${TZ:-}" ]; then
+		tz=${TZ#:}
+	elif [ -r /etc/timezone ]; then
+		tz=$(tr -d ' \t\r\n' < /etc/timezone 2>/dev/null || true)
+	fi
+	if [ -z "$tz" ] && [ -L /etc/localtime ]; then
+		tz=$(readlink /etc/localtime 2>/dev/null || true)
+	fi
+	if [ -z "$tz" ] && command -v timedatectl >/dev/null 2>&1; then
+		tz=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+	fi
+	case "$tz" in
+		*zoneinfo/*) tz=${tz#*zoneinfo/} ;;
+	esac
+	tz_lc=$(printf '%s' "$tz" | tr '[:upper:]' '[:lower:]')
+	case "$tz_lc" in
+		asia/shanghai|asia/chongqing|asia/chungking|asia/harbin|asia/kashgar|asia/urumqi|\
+		asia/hong_kong|asia/macau|asia/macao|asia/taipei|\
+		prc|roc|hongkong|etc/gmt-8|cst-8|cst-8:*|hkt|hkt-8*)
+			printf 'zh\n'
+			return 0
+			;;
+		"")
+			abbr=$(date +%Z 2>/dev/null || true)
+			offset=$(date +%z 2>/dev/null || true)
+			if { [ "$abbr" = "CST" ] && [ "$offset" = "+0800" ]; } || [ "$abbr" = "HKT" ]; then
+				printf 'zh\n'
+				return 0
+			fi
+			;;
+	esac
+	printf 'en\n'
+}
 
+ARTEX_SCRIPT_LANG=$(detect_script_lang)
+msg() {
+	if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+		printf '%s' "$1"
+	else
+		printf '%s' "$2"
+	fi
+}
+
+BIN=./artex
+[ -x "$BIN" ] || { printf '%s\n' "$(msg "[artex] 找不到可执行文件 $BIN" "[artex] Executable not found: $BIN")" >&2; exit 1; }
 RESTART_CODE=75
 MAX_DELAY=60
 
@@ -58,22 +107,22 @@ while :; do
 	child=0
 
 	if [ "$stopping" -eq 1 ]; then
-		echo "[artex] 已停止"
+		printf '%s\n' "$(msg "[artex] 已停止" "[artex] Stopped")"
 		exit 0
 	fi
 
 	case "$code" in
 		0)
-			echo "[artex] 正常退出"
+			printf '%s\n' "$(msg "[artex] 正常退出" "[artex] Exited cleanly")"
 			exit 0
 			;;
 		"$RESTART_CODE")
 			# 更新/回滚已就绪：重跑后 artex 会在启动时完成换装（见 selfupdate.Bootstrap）。
-			echo "[artex] 请求重启（应用新版本）…"
+			printf '%s\n' "$(msg "[artex] 请求重启（应用新版本）…" "[artex] Restart requested (applying update)...")"
 			delay=1
 			;;
 		*)
-			echo "[artex] 异常退出 (code=$code)，${delay}s 后重启" >&2
+			printf '%s\n' "$(msg "[artex] 异常退出 (code=$code)，${delay}s 后重启" "[artex] Exited unexpectedly (code=$code), restarting in ${delay}s")" >&2
 			sleep "$delay"
 			delay=$((delay * 2))
 			[ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY

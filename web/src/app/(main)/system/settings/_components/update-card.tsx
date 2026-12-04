@@ -56,6 +56,7 @@ export function UpdateCard() {
   const { t, liveT } = useLiveTranslation();
   const [info, setInfo] = React.useState<UpdateCheck | null>(null);
   const [checking, setChecking] = React.useState(true);
+  const [sandboxEnabled, setSandboxEnabled] = React.useState<boolean | null>(null);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [progress, setProgress] = React.useState<UpdateProgress | null>(null);
   // 与 progress 分开：暂存完成后进程就没了，SSE 会断，此时要切到轮询 /api/version。
@@ -80,6 +81,21 @@ export function UpdateCard() {
       })
       .catch((e) => {
         if (active) setNetworkError({ key: "settings.updateNetworkLoadFailed", cause: e });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    api
+      .sandboxStatus(false)
+      .then((st) => {
+        if (active) setSandboxEnabled(Boolean(st.enabled));
+      })
+      .catch(() => {
+        // keep null if sandbox status is unavailable
       });
     return () => {
       active = false;
@@ -458,13 +474,15 @@ export function UpdateCard() {
             <AlertDialogDescription asChild>
               <div className="space-y-2.5 text-left">
                 <p>{t("settings.updateInterruptWarning")}</p>
-                <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 text-xs dark:text-amber-300">
-                  <p className="flex items-center gap-1.5 font-medium">
-                    <ShieldCheckIcon className="size-4 shrink-0" />
-                    {t("settings.standaloneToSandboxTitle")}
-                  </p>
-                  <p className="leading-relaxed">{t("settings.standaloneToSandboxWarning")}</p>
-                </div>
+                {info?.mode === "docker" && sandboxEnabled === false && (
+                  <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 text-xs dark:text-amber-300">
+                    <p className="flex items-center gap-1.5 font-medium">
+                      <ShieldCheckIcon className="size-4 shrink-0" />
+                      {t("settings.standaloneToSandboxTitle")}
+                    </p>
+                    <p className="leading-relaxed">{t("settings.standaloneToSandboxWarning")}</p>
+                  </div>
+                )}
                 {info?.mode === "docker" && (
                   <p className="text-muted-foreground text-xs">{t("settings.dockerUpdateWarning")}</p>
                 )}

@@ -19,10 +19,14 @@ assert_contains() {
   grep -Fq -- "$needle" "$file" || fail "${msg}: '${needle}' not found in ${file}"
 }
 
-# 1. Syntax check all deployment scripts
+# 1. Syntax check all shell scripts
 bash -n "$REPO_ROOT/scripts/deploy-lib.sh"
 bash -n "$REPO_ROOT/install.sh"
 bash -n "$REPO_ROOT/update.sh"
+bash -n "$REPO_ROOT/build.sh"
+bash -n "$REPO_ROOT/dev.sh"
+bash -n "$REPO_ROOT/reset-password.sh"
+sh -n "$REPO_ROOT/start.sh"
 sh -n "$REPO_ROOT/scripts/artex-sandbox-firewall.sh"
 pass "shell syntax checks"
 
@@ -43,6 +47,56 @@ pass "shell syntax checks"
   assert_eq "$(grep -c '^FOO=' "$TMP_DIR/t.env")" "1" "env_set writes single key"
 )
 pass "tag normalization and env helpers"
+
+# 2b. Unit-test timezone-based language detection & script output switching
+(
+  # shellcheck source=scripts/deploy-lib.sh
+  . "$REPO_ROOT/scripts/deploy-lib.sh"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Shanghai detect_script_lang)" "zh" "Asia/Shanghai -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=:Asia/Hong_Kong detect_script_lang)" "zh" ":Asia/Hong_Kong -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Taipei detect_script_lang)" "zh" "Asia/Taipei -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Macau detect_script_lang)" "zh" "Asia/Macau -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Urumqi detect_script_lang)" "zh" "Asia/Urumqi -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=CST-8 detect_script_lang)" "zh" "CST-8 -> zh"
+  assert_eq "$(ARTEX_LANG= TZ=UTC detect_script_lang)" "en" "UTC -> en"
+  assert_eq "$(ARTEX_LANG= TZ=America/New_York detect_script_lang)" "en" "America/New_York -> en"
+  assert_eq "$(ARTEX_LANG= TZ=Europe/London detect_script_lang)" "en" "Europe/London -> en"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Tokyo detect_script_lang)" "en" "Asia/Tokyo -> en"
+  assert_eq "$(ARTEX_LANG= TZ=Asia/Singapore detect_script_lang)" "en" "Asia/Singapore -> en"
+  assert_eq "$(ARTEX_LANG= TZ=CST6CDT detect_script_lang)" "en" "US CST6CDT -> en"
+  assert_eq "$(ARTEX_LANG=en TZ=Asia/Shanghai detect_script_lang)" "en" "ARTEX_LANG=en overrides zh timezone"
+  assert_eq "$(ARTEX_LANG=zh TZ=UTC detect_script_lang)" "zh" "ARTEX_LANG=zh overrides en timezone"
+
+  # Verify script CLI help switches language by TZ
+  ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/update.sh" --help > "$TMP_DIR/update-zh.out"
+  ARTEX_LANG= TZ=America/New_York "$REPO_ROOT/update.sh" --help > "$TMP_DIR/update-en.out"
+  assert_contains "$TMP_DIR/update-zh.out" "用法: ./update.sh" "update.sh --help outputs zh for Asia/Shanghai"
+  assert_contains "$TMP_DIR/update-en.out" "Usage: ./update.sh" "update.sh --help outputs en for America/New_York"
+
+  ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/install.sh" --help > "$TMP_DIR/install-zh.out"
+  ARTEX_LANG= TZ=UTC "$REPO_ROOT/install.sh" --help > "$TMP_DIR/install-en.out"
+  assert_contains "$TMP_DIR/install-zh.out" "用法: ./install.sh" "install.sh --help outputs zh for Asia/Shanghai"
+  assert_contains "$TMP_DIR/install-en.out" "Usage: ./install.sh" "install.sh --help outputs en for UTC"
+
+  ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/build.sh" --help > "$TMP_DIR/build-zh.out"
+  ARTEX_LANG= TZ=UTC "$REPO_ROOT/build.sh" --help > "$TMP_DIR/build-en.out"
+  assert_contains "$TMP_DIR/build-zh.out" "用法：" "build.sh --help outputs zh for Asia/Shanghai"
+  assert_contains "$TMP_DIR/build-en.out" "Usage:" "build.sh --help outputs en for UTC"
+
+  ARTEX_LANG= TZ=Asia/Shanghai "$REPO_ROOT/reset-password.sh" --help > "$TMP_DIR/reset-zh.out"
+  ARTEX_LANG= TZ=UTC "$REPO_ROOT/reset-password.sh" --help > "$TMP_DIR/reset-en.out"
+  assert_contains "$TMP_DIR/reset-zh.out" "ARTEX 管理员密码重置脚本" "reset-password.sh --help outputs zh for Asia/Shanghai"
+  assert_contains "$TMP_DIR/reset-en.out" "ARTEX Admin Password Reset Script" "reset-password.sh --help outputs en for UTC"
+
+  mkdir -p "$TMP_DIR/start-check"
+  cp "$REPO_ROOT/start.sh" "$TMP_DIR/start-check/start.sh"
+  chmod +x "$TMP_DIR/start-check/start.sh"
+  ( ARTEX_LANG= TZ=Asia/Shanghai "$TMP_DIR/start-check/start.sh" 2>"$TMP_DIR/start-zh.err" || true )
+  ( ARTEX_LANG= TZ=UTC "$TMP_DIR/start-check/start.sh" 2>"$TMP_DIR/start-en.err" || true )
+  assert_contains "$TMP_DIR/start-zh.err" "找不到可执行文件" "start.sh outputs zh error for Asia/Shanghai"
+  assert_contains "$TMP_DIR/start-en.err" "Executable not found" "start.sh outputs en error for UTC"
+)
+pass "timezone-based zh/en language switching"
 
 # 3. End-to-end workflow test with stubbed docker & curl in isolated workspace
 WORK="$TMP_DIR/work"
@@ -257,5 +311,34 @@ assert_eq "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_SANDBOX_M
 assert_eq "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_DIR .env)" "$FRESH/data" "fresh install sets ARTEX_HOST_DATA_DIR"
 [ -n "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ] || fail "fresh install sets ARTEX_GATEWAY_TOKEN"
 pass "fresh install.sh"
+
+# 3f. Outdated 2-service docker-compose.yml must be rejected (and snapshot backs up compose file)
+[ -f "$WORK/.artex-deploy/snapshots/$snap_upg/docker-compose.yml" ] || fail "upgrade snapshot did not back up docker-compose.yml"
+LEGACY_COMPOSE="$TMP_DIR/legacy-compose"
+mkdir -p "$LEGACY_COMPOSE/scripts"
+cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$LEGACY_COMPOSE/"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$LEGACY_COMPOSE/scripts/"
+chmod +x "$LEGACY_COMPOSE/update.sh" "$LEGACY_COMPOSE/install.sh" "$LEGACY_COMPOSE/scripts/deploy-lib.sh"
+cat > "$LEGACY_COMPOSE/.env" <<'ENV'
+POSTGRES_PASSWORD=testpass
+ENV
+cat > "$LEGACY_COMPOSE/docker-compose.yml" <<'YML'
+services:
+  postgres:
+    image: postgres:16-alpine
+  artex:
+    image: ruoji6/artex:v0.3.32
+YML
+if ( cd "$LEGACY_COMPOSE" && ARTEX_LANG= TZ=Asia/Shanghai ./update.sh --upgrade --tag v0.3.35 --skip-git-pull --yes 2>"$TMP_DIR/legacy-zh.err" ); then
+  fail "legacy 2-service docker-compose.yml should be rejected (zh)"
+fi
+assert_contains "$TMP_DIR/legacy-zh.err" "旧版单容器编排" "zh error mentions legacy compose"
+assert_contains "$TMP_DIR/legacy-zh.err" "RuoJi6/ARTEX/v0.3.35/docker-compose.yml" "zh error includes exact sync URL"
+if ( cd "$LEGACY_COMPOSE" && ARTEX_LANG= TZ=UTC ./update.sh --upgrade --tag v0.3.35 --skip-git-pull --yes 2>"$TMP_DIR/legacy-en.err" ); then
+  fail "legacy 2-service docker-compose.yml should be rejected (en)"
+fi
+assert_contains "$TMP_DIR/legacy-en.err" "Detected legacy single-container" "en error mentions legacy compose"
+assert_contains "$TMP_DIR/legacy-en.err" "RuoJi6/ARTEX/v0.3.35/docker-compose.yml" "en error includes exact sync URL"
+pass "legacy docker-compose.yml rejection + compose snapshot backup"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

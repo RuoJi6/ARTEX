@@ -56,8 +56,8 @@ export function SandboxCard() {
   const [saving, setSaving] = React.useState(false);
   const [pruning, setPruning] = React.useState(false);
   const [busyKey, setBusyKey] = React.useState("");
-  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.34");
-  const [copiedUpgradeCmd, setCopiedUpgradeCmd] = React.useState(false);
+  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.35");
+  const [copiedCmd, setCopiedCmd] = React.useState<"" | "git" | "sync">("");
   const [image, setImage] = React.useState("");
   const [memoryMB, setMemoryMB] = React.useState("2048");
   const [cpus, setCpus] = React.useState("2");
@@ -120,14 +120,15 @@ export function SandboxCard() {
       });
   }, []);
 
-  const upgradeCommand = `git pull && ./update.sh --upgrade --tag ${upgradeTag}`;
+  const gitUpgradeCommand = `git pull --ff-only && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`;
+  const syncUpgradeCommand = `(set -e; mkdir -p scripts; if [ -f docker-compose.yml ]; then cp docker-compose.yml docker-compose.yml.bak; fi; for f in docker-compose.yml update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh; do curl -fsSL "https://raw.githubusercontent.com/RuoJi6/ARTEX/${upgradeTag}/$f" -o "$f"; done; chmod +x update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh) && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`;
 
-  const handleCopyUpgradeCommand = async () => {
+  const handleCopyUpgradeCommand = async (kind: "git" | "sync", cmd: string) => {
     try {
-      await navigator.clipboard.writeText(upgradeCommand);
-      setCopiedUpgradeCmd(true);
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(kind);
       toast.success(L("升级命令已复制", "Upgrade command copied"));
-      window.setTimeout(() => setCopiedUpgradeCmd(false), 2000);
+      window.setTimeout(() => setCopiedCmd((prev) => (prev === kind ? "" : prev)), 2000);
     } catch {
       toast.error(L("复制失败，请手动复制命令", "Copy failed, please copy manually"));
     }
@@ -280,31 +281,60 @@ export function SandboxCard() {
         ) : null}
 
         {status && !status.enabled ? (
-          <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
+          <div className="space-y-2.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
             <p className="text-muted-foreground text-xs">
               {L(
-                "在宿主机原部署目录执行以下命令升级至沙箱隔离版（保留数据库、./data 与 ./skills）：",
-                "Run the following command on the host deployment directory to upgrade to the sandbox edition (preserves DB, ./data, and ./skills):",
+                "在宿主机原部署目录执行以下命令升级至沙箱隔离版（保留数据库、./data 与 ./skills，需同步新版 docker-compose.yml）：",
+                "Run one of the commands below in your host deployment directory to upgrade to the sandbox edition (preserves DB, ./data, and ./skills; requires latest docker-compose.yml):",
               )}
             </p>
-            <div className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <code className="overflow-x-auto font-mono text-foreground text-xs">{upgradeCommand}</code>
+            <div className="space-y-1">
+              <p className="font-medium text-foreground text-[11px]">
+                {L("Git clone 部署目录", "Git clone deployment")}
+              </p>
+              <div className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <code className="overflow-x-auto font-mono text-foreground text-xs">{gitUpgradeCommand}</code>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1 px-2 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("git", gitUpgradeCommand)}
+                >
+                  {copiedCmd === "git" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "git" ? L("已复制", "Copied") : L("复制", "Copy")}
+                </Button>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 shrink-0 gap-1 px-2 text-xs"
-                onClick={() => void handleCopyUpgradeCommand()}
-              >
-                {copiedUpgradeCmd ? (
-                  <CheckIcon className="size-3.5 text-emerald-500" />
-                ) : (
-                  <CopyIcon className="size-3.5" />
-                )}
-                {copiedUpgradeCmd ? L("已复制", "Copied") : L("复制", "Copy")}
-              </Button>
+            </div>
+            <div className="space-y-1">
+              <p className="font-medium text-foreground text-[11px]">
+                {L("非 Git 部署目录（自动同步编排与脚本）", "Non-Git deployment (syncs compose & scripts)")}
+              </p>
+              <div className="flex items-center justify-between gap-2 rounded border bg-background px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <code className="overflow-x-auto font-mono text-foreground text-xs">{syncUpgradeCommand}</code>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1 px-2 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("sync", syncUpgradeCommand)}
+                >
+                  {copiedCmd === "sync" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "sync" ? L("已复制", "Copied") : L("复制", "Copy")}
+                </Button>
+              </div>
             </div>
           </div>
         ) : null}

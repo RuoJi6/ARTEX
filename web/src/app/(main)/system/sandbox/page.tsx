@@ -91,8 +91,8 @@ export default function SandboxPage() {
   const [saving, setSaving] = React.useState(false);
   const [pruning, setPruning] = React.useState(false);
   const [busyKey, setBusyKey] = React.useState<string>("");
-  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.34");
-  const [copiedUpgradeCmd, setCopiedUpgradeCmd] = React.useState(false);
+  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.35");
+  const [copiedCmd, setCopiedCmd] = React.useState<"" | "git" | "sync">("");
   // Filters
   const [scopeFilter, setScopeFilter] = React.useState<"all" | "task" | "session">("all");
   const [stateFilter, setStateFilter] = React.useState<"all" | "running" | "stopped">("all");
@@ -184,14 +184,25 @@ export default function SandboxPage() {
       });
   }, []);
 
-  const upgradeCommand = `git pull\n./update.sh --upgrade --tag ${upgradeTag}`;
+  const gitUpgradeCommand = `git pull --ff-only && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`;
+  const syncUpgradeCommand = [
+    "(",
+    "  set -e",
+    "  mkdir -p scripts",
+    "  if [ -f docker-compose.yml ]; then cp docker-compose.yml docker-compose.yml.bak; fi",
+    "  for f in docker-compose.yml update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh; do",
+    `    curl -fsSL "https://raw.githubusercontent.com/RuoJi6/ARTEX/${upgradeTag}/$f" -o "$f"`,
+    "  done",
+    "  chmod +x update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh",
+    `) && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`,
+  ].join("\n");
 
-  const handleCopyUpgradeCommand = async () => {
+  const handleCopyUpgradeCommand = async (kind: "git" | "sync", cmd: string) => {
     try {
-      await navigator.clipboard.writeText(upgradeCommand);
-      setCopiedUpgradeCmd(true);
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(kind);
       toast.success(L("升级命令已复制", "Upgrade command copied"));
-      window.setTimeout(() => setCopiedUpgradeCmd(false), 2000);
+      window.setTimeout(() => setCopiedCmd((prev) => (prev === kind ? "" : prev)), 2000);
     } catch {
       toast.error(L("复制失败，请手动复制命令", "Copy failed, please copy manually"));
     }
@@ -440,32 +451,68 @@ export default function SandboxPage() {
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="flex items-start justify-between gap-3 rounded-md border bg-background px-3.5 py-2.5">
-              <div className="flex min-w-0 items-start gap-2.5">
-                <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                <pre className="overflow-x-auto font-mono text-foreground text-xs leading-relaxed">
-                  <code>{upgradeCommand}</code>
-                </pre>
+          <CardContent className="space-y-3.5">
+            <div className="space-y-1.5">
+              <p className="font-medium text-foreground text-xs">
+                {L("方式一：git clone 部署目录", "Option 1: Git clone deployment")}
+              </p>
+              <div className="flex items-start justify-between gap-3 rounded-md border bg-background px-3.5 py-2.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <pre className="overflow-x-auto font-mono text-foreground text-xs leading-relaxed">
+                    <code>{gitUpgradeCommand}</code>
+                  </pre>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("git", gitUpgradeCommand)}
+                >
+                  {copiedCmd === "git" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "git" ? L("已复制", "Copied") : L("复制命令", "Copy")}
+                </Button>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                onClick={() => void handleCopyUpgradeCommand()}
-              >
-                {copiedUpgradeCmd ? (
-                  <CheckIcon className="size-3.5 text-emerald-500" />
-                ) : (
-                  <CopyIcon className="size-3.5" />
-                )}
-                {copiedUpgradeCmd ? L("已复制", "Copied") : L("复制命令", "Copy")}
-              </Button>
             </div>
+
+            <div className="space-y-1.5">
+              <p className="font-medium text-foreground text-xs">
+                {L(
+                  "方式二：非 git 部署目录（仅含 docker-compose.yml 与 .env，自动备份并同步新版编排与脚本）",
+                  "Option 2: Non-Git deployment (backs up docker-compose.yml and syncs latest compose & scripts)",
+                )}
+              </p>
+              <div className="flex items-start justify-between gap-3 rounded-md border bg-background px-3.5 py-2.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <pre className="overflow-x-auto font-mono text-foreground text-xs leading-relaxed">
+                    <code>{syncUpgradeCommand}</code>
+                  </pre>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("sync", syncUpgradeCommand)}
+                >
+                  {copiedCmd === "sync" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "sync" ? L("已复制", "Copied") : L("复制命令", "Copy")}
+                </Button>
+              </div>
+            </div>
+
             <p className="text-muted-foreground text-xs leading-relaxed">
               {L(
-                `升级会保留原有 PostgreSQL 数据、./data 与 ./skills，切换后无法回滚但会显著提高运行安全性。若非 git clone 部署，请先同步最新 docker-compose.yml、update.sh 与 scripts/ 后再执行 ./update.sh --upgrade --tag ${upgradeTag}；完成后刷新本页即可进入 Docker 沙箱模式。`,
-                `Preserves PostgreSQL data, ./data, and ./skills. This switch is irreversible but significantly improves isolation security. If not deployed via git clone, sync the latest docker-compose.yml, update.sh, and scripts/ first, then run ./update.sh --upgrade --tag ${upgradeTag} and refresh this page.`,
+                "升级会保留原有 PostgreSQL 数据、./data 与 ./skills，并启动 4 个服务容器（postgres、docker-socket-proxy、artex、artex-gateway）。切换后无法回滚但会显著提高运行安全性；完成后刷新本页即可进入 Docker 沙箱模式。",
+                "Preserves PostgreSQL data, ./data, and ./skills, and starts 4 services (postgres, docker-socket-proxy, artex, artex-gateway). This switch is irreversible but significantly improves isolation security; refresh this page after upgrading.",
               )}
             </p>
           </CardContent>

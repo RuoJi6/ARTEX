@@ -9,10 +9,75 @@ COMPOSE_FILE="${ARTEX_COMPOSE_FILE:-docker-compose.yml}"
 HEALTH_CHECK_URL="${ARTEX_HEALTH_URL:-http://127.0.0.1:8787/api/health}"
 HEALTH_CHECK_TIMEOUT="${ARTEX_HEALTH_TIMEOUT:-60}"
 
+# ── 按系统时区自动选择脚本语言（zh / en；支持 ARTEX_LANG 显式覆盖）─────
+detect_system_timezone(){
+  local tz=""
+  if [ -n "${TZ:-}" ]; then
+    tz="${TZ#:}"
+  elif [ -r /etc/timezone ]; then
+    tz="$(tr -d ' \t\r\n' < /etc/timezone 2>/dev/null || true)"
+  fi
+  if [ -z "$tz" ] && [ -L /etc/localtime ]; then
+    tz="$(readlink /etc/localtime 2>/dev/null || true)"
+  fi
+  if [ -z "$tz" ] && command -v timedatectl >/dev/null 2>&1; then
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+  fi
+  case "$tz" in
+    *zoneinfo/*) tz="${tz#*zoneinfo/}" ;;
+  esac
+  printf '%s\n' "$tz"
+}
+
+detect_script_lang(){
+  local override
+  override="$(printf '%s' "${ARTEX_LANG:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$override" in
+    zh|zh_*|zh-*) printf 'zh\n'; return 0 ;;
+    en|en_*|en-*) printf 'en\n'; return 0 ;;
+  esac
+
+  local tz tz_lc
+  tz="$(detect_system_timezone)"
+  tz_lc="$(printf '%s' "$tz" | tr '[:upper:]' '[:lower:]')"
+  case "$tz_lc" in
+    asia/shanghai|asia/chongqing|asia/chungking|asia/harbin|asia/kashgar|asia/urumqi|\
+    asia/hong_kong|asia/macau|asia/macao|asia/taipei|\
+    prc|roc|hongkong|etc/gmt-8|cst-8|cst-8:*|hkt|hkt-8*)
+      printf 'zh\n'
+      return 0
+      ;;
+    "")
+      local abbr offset
+      abbr="$(date +%Z 2>/dev/null || true)"
+      offset="$(date +%z 2>/dev/null || true)"
+      if { [ "$abbr" = "CST" ] && [ "$offset" = "+0800" ]; } || [ "$abbr" = "HKT" ]; then
+        printf 'zh\n'
+        return 0
+      fi
+      ;;
+  esac
+  printf 'en\n'
+}
+
+ARTEX_SCRIPT_LANG="$(detect_script_lang)"
+
+msg(){
+  if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$2"
+  fi
+}
+
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[33m[!]\033[0m %s\n' "$*" >&2; }
 die(){  printf '\033[31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+info_l(){ info "$(msg "$1" "$2")"; }
+ok_l(){   ok   "$(msg "$1" "$2")"; }
+warn_l(){ warn "$(msg "$1" "$2")"; }
+die_l(){  die  "$(msg "$1" "$2")"; }
 ask(){
   local p="$1" d="${2:-}" a=""
   if [ "${ARTEX_NONINTERACTIVE:-0}" = "1" ]; then
@@ -21,6 +86,15 @@ ask(){
   fi
   read -rp "$p${d:+ [$d]}: " a
   echo "${a:-$d}"
+}
+ask_l(){
+  ask "$(msg "$1" "$2")" "${3:-}"
+}
+is_yes(){
+  case "${1:-}" in
+    y|Y|yes|YES) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 rand(){
   local n="${1:-24}"
@@ -124,7 +198,7 @@ init_base_env(){
   cur_pw="$(env_get POSTGRES_PASSWORD "$file")"
   if [ -z "$cur_pw" ] || [ "$cur_pw" = "change-me-please" ]; then
     local pw
-    pw="$(ask 'Postgres 密码（回车随机生成）' "$(rand 24)")"
+    pw="$(ask_l 'Postgres 密码（回车随机生成）' 'Postgres password (Enter to auto-generate)' "$(rand 24)")"
     env_set POSTGRES_PASSWORD "$pw" "$file"
   fi
   mkdir -p ./data ./skills
@@ -186,21 +260,21 @@ prepare_env_for_docker(){
   abs_data="$(pwd)/data"
   if [ -z "$cur_data" ] || [ "$cur_data" = "/path/to/ARTEX/data" ]; then
     env_set ARTEX_HOST_DATA_DIR "$abs_data" "$file"
-    ok "已设置 ARTEX_HOST_DATA_DIR=${abs_data}"
+    ok_l "已设置 ARTEX_HOST_DATA_DIR=${abs_data}" "Set ARTEX_HOST_DATA_DIR=${abs_data}"
   fi
 
   local cur_tok
   cur_tok="$(env_get ARTEX_GATEWAY_TOKEN "$file")"
   if [ -z "$cur_tok" ]; then
     env_set ARTEX_GATEWAY_TOKEN "$(rand 32)" "$file"
-    ok "已自动生成 ARTEX_GATEWAY_TOKEN"
+    ok_l "已自动生成 ARTEX_GATEWAY_TOKEN" "Auto-generated ARTEX_GATEWAY_TOKEN"
   fi
 
   if [ -n "$tag" ]; then
     local norm
     norm="$(normalize_tag "$tag")"
     env_set ARTEX_TAG "$norm" "$file"
-    ok "已将 ARTEX_TAG 设为 ${norm}"
+    ok_l "已将 ARTEX_TAG 设为 ${norm}" "Set ARTEX_TAG=${norm}"
   else
     local cur_tag
     cur_tag="$(env_get ARTEX_TAG "$file")"
@@ -221,7 +295,7 @@ prepare_migrated_workspaces(){
   fi
   for d in "${data_dir}/tasks" "${data_dir}/sessions" "${data_dir}/ephemeral"; do
     [ -d "$d" ] || continue
-    info "校准迁移目录写权限（跳过符号链接）：${d}"
+    info_l "校准迁移目录写权限（跳过符号链接）：${d}" "Fixing migrated workspace permissions (skipping symlinks): ${d}"
     if [ "$use_sudo" -eq 1 ]; then
       sudo find "$d" ! -type l -type d -exec chmod 0777 {} + 2>/dev/null || true
       sudo find "$d" ! -type l -type f -exec chmod a+rw {} + 2>/dev/null || true
@@ -241,14 +315,37 @@ preflight_docker(){
   local os_name
   os_name="$(uname -s)"
   if [ "$os_name" != "Linux" ]; then
-    warn "检测到当前宿主机为 ${os_name}（非 Linux）。透明网关（artex-gateway）需要 Linux 宿主机网络栈与 /dev/net/tun。"
+    warn_l "检测到当前宿主机为 ${os_name}（非 Linux）。透明网关（artex-gateway）需要 Linux 宿主机网络栈与 /dev/net/tun。" \
+           "Detected host OS ${os_name} (non-Linux). The transparent gateway (artex-gateway) requires Linux host networking and /dev/net/tun."
     if [ "${ARTEX_NONINTERACTIVE:-0}" != "1" ]; then
-      [ "$(ask '仍继续部署? (y/n)' n)" = "y" ] || die "已取消部署"
+      is_yes "$(ask_l '仍继续部署? (y/n)' 'Continue deployment anyway? (y/n)' n)" || die_l "已取消部署" "Deployment cancelled"
     fi
     return 0
   fi
   if [ ! -e /dev/net/tun ]; then
-    warn "宿主机未发现 /dev/net/tun：artex-gateway 启动时可能无法开启 TUN 模式（请确认内核加载 tun 模块）。"
+    warn_l "宿主机未发现 /dev/net/tun：artex-gateway 启动时可能无法开启 TUN 模式（请确认内核加载 tun 模块）。" \
+           "/dev/net/tun not found on host: artex-gateway may not enable TUN mode (ensure the tun kernel module is loaded)."
+  fi
+}
+
+# 校验 docker-compose.yml 是否为新版沙箱隔离拓扑（防止误用旧版 2 服务编排导致静默回退本地模式）
+validate_sandbox_compose(){
+  local file="${1:-$COMPOSE_FILE}" tag_hint="${2:-main}"
+  [ -n "$tag_hint" ] && [ "$tag_hint" != "latest" ] || tag_hint="main"
+  if [ ! -f "$file" ]; then
+    die_l "未找到编排文件：${file}。请先同步最新 docker-compose.yml 后重试。" \
+          "Compose file not found: ${file}. Sync the latest docker-compose.yml first."
+  fi
+  if ! grep -Eq '^[[:space:]]*docker-socket-proxy:[[:space:]]*$' "$file" \
+    || ! grep -Eq '^[[:space:]]*artex-gateway:[[:space:]]*$' "$file" \
+    || ! grep -Eq 'ARTEX_SANDBOX_MODE' "$file"; then
+    warn_l "检测到当前 ${file} 为旧版单容器编排（缺少 docker-socket-proxy / artex-gateway / ARTEX_SANDBOX_MODE），继续执行会导致升级后仍停留在本地模式。" \
+           "Detected legacy single-container ${file} (missing docker-socket-proxy / artex-gateway / ARTEX_SANDBOX_MODE); continuing would leave ARTEX in local mode."
+    warn_l "请先更新 ${file} 再重试（git 部署请先执行 git pull --ff-only；非 git 部署可执行）：" \
+           "Update ${file} first and retry (run 'git pull --ff-only' for git clones, or for non-git deployments run):"
+    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/RuoJi6/ARTEX/%s/docker-compose.yml -o %s\n' \
+      "$file" "$file" "$tag_hint" "$file" >&2
+    die_l "已中止升级，避免误用旧版编排文件。" "Aborted to prevent running with an outdated compose file."
   fi
 }
 
@@ -258,7 +355,7 @@ stop_sandbox_runtime(){
   if command -v docker >/dev/null 2>&1; then
     sbx_cids="$(docker ps -q --filter "label=artex.sandbox.managed=true" 2>/dev/null || true)"
     if [ -n "$sbx_cids" ]; then
-      info "停止运行中的沙箱任务/会话容器…"
+      info_l "停止运行中的沙箱任务/会话容器…" "Stopping running sandbox task/session containers..."
       # shellcheck disable=SC2086
       docker stop -t 10 $sbx_cids >/dev/null 2>&1 || true
     fi
@@ -266,7 +363,8 @@ stop_sandbox_runtime(){
       local gw_cid
       gw_cid="$(find_service_cid artex-gateway "$COMPOSE_FILE")"
       if [ -n "$gw_cid" ]; then
-        info "优雅停止透明代理网关 artex-gateway（自动清理 TUN 与 iptables 规则）…"
+        info_l "优雅停止透明代理网关 artex-gateway（自动清理 TUN 与 iptables 规则）…" \
+               "Gracefully stopping transparent gateway artex-gateway (cleaning up TUN & iptables rules)..."
         docker compose -f "$COMPOSE_FILE" stop -t 15 artex-gateway >/dev/null 2>&1 || true
       fi
     fi
@@ -279,7 +377,8 @@ stop_sandbox_runtime(){
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
       sudo ./scripts/artex-sandbox-firewall.sh --cleanup >/dev/null 2>&1 || true
     elif command -v ip >/dev/null 2>&1 && ip link show artex-tun0 >/dev/null 2>&1; then
-      warn "检测到宿主机残留 artex-tun0 / 策略路由，如需清理请执行：sudo ./scripts/artex-sandbox-firewall.sh --cleanup"
+      warn_l "检测到宿主机残留 artex-tun0 / 策略路由，如需清理请执行：sudo ./scripts/artex-sandbox-firewall.sh --cleanup" \
+             "Residual artex-tun0 / policy routing detected on host; to clean up run: sudo ./scripts/artex-sandbox-firewall.sh --cleanup"
     fi
   fi
 }
@@ -291,24 +390,24 @@ wait_for_health(){
   if [ "${ARTEX_SKIP_HEALTH:-0}" = "1" ]; then
     return 0
   fi
-  info "等待服务就绪（${url}，超时 ${timeout_s}s）…"
+  info_l "等待服务就绪（${url}，超时 ${timeout_s}s）…" "Waiting for service readiness (${url}, timeout ${timeout_s}s)..."
   while [ "$elapsed" -lt "$timeout_s" ]; do
     if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
-      ok "健康检查通过：${url}"
+      ok_l "健康检查通过：${url}" "Health check passed: ${url}"
       return 0
     fi
     cid="$(find_service_cid artex "$compose_file")"
     if [ -n "$cid" ]; then
       state="$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || true)"
       if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
-        warn "artex 容器异常退出（state=${state}）"
+        warn_l "artex 容器异常退出（state=${state}）" "artex container exited unexpectedly (state=${state})"
         return 1
       fi
     fi
     sleep 2
     elapsed=$((elapsed + 2))
   done
-  warn "等待 ${url} 就绪超时（${timeout_s}s）"
+  warn_l "等待 ${url} 就绪超时（${timeout_s}s）" "Timed out waiting for ${url} (${timeout_s}s)"
   return 1
 }
 
@@ -354,6 +453,7 @@ create_deploy_snapshot(){
   mkdir -p "$snap_dir"
 
   [ -f .env ] && cp .env "${snap_dir}/dot.env"
+  [ -f "$COMPOSE_FILE" ] && cp "$COMPOSE_FILE" "${snap_dir}/docker-compose.yml"
 
   if command -v docker >/dev/null 2>&1; then
     artex_cid="$(find_service_cid artex)"
@@ -423,7 +523,7 @@ META
 
 list_deploy_snapshots(){
   if [ ! -d "$DEPLOY_SNAP_DIR" ]; then
-    info "暂无部署快照（升级前会自动生成）"
+    info_l "暂无部署快照（升级前会自动生成）" "No deployment snapshots found (created automatically before upgrades)"
     return 0
   fi
   local found=0 dir snap_id img pg reason
@@ -434,11 +534,16 @@ list_deploy_snapshots(){
     img="$(env_get ARTEX_IMAGE_REF "${dir}/meta.env")"
     pg="$(env_get HAS_PG_DUMP "${dir}/meta.env")"
     reason="$(env_get SNAP_REASON "${dir}/meta.env")"
-    printf '  - %s  [镜像: %s]  [DB备份: %s]  [来源: %s]\n' \
-      "$snap_id" "${img:-unknown}" "$([ "$pg" = "1" ] && echo "有" || echo "无")" "${reason:-?}"
+    if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+      printf '  - %s  [镜像: %s]  [DB备份: %s]  [来源: %s]\n' \
+        "$snap_id" "${img:-unknown}" "$([ "$pg" = "1" ] && echo "有" || echo "无")" "${reason:-?}"
+    else
+      printf '  - %s  [image: %s]  [DB backup: %s]  [reason: %s]\n' \
+        "$snap_id" "${img:-unknown}" "$([ "$pg" = "1" ] && echo "yes" || echo "no")" "${reason:-?}"
+    fi
   done
   if [ "$found" -eq 0 ]; then
-    info "暂无部署快照"
+    info_l "暂无部署快照" "No deployment snapshots found"
   fi
 }
 
@@ -478,7 +583,8 @@ restore_snapshot_images(){
     fi
     env_set ARTEX_IMAGE "${artex_rb%:*}" .env
     env_set ARTEX_TAG "${artex_rb##*:}" .env
-    ok "已绑定本地精确回滚镜像：${artex_rb}（原镜像：${artex_ref:-unknown}）"
+    ok_l "已绑定本地精确回滚镜像：${artex_rb}（原镜像：${artex_ref:-unknown}）" \
+         "Pinned local rollback image: ${artex_rb} (original: ${artex_ref:-unknown})"
   elif [ -n "$artex_ref" ]; then
     local repo="${artex_ref%:*}" tag="${artex_ref##*:}"
     if [ "$repo" != "$artex_ref" ] && [ -n "$tag" ]; then
@@ -516,34 +622,36 @@ restore_snapshot_images(){
 
 restore_postgres_dump(){
   local dump_gz="$1" compose_file="$2"
-  [ -f "$dump_gz" ] || die "快照中不存在数据库备份：${dump_gz}"
+  [ -f "$dump_gz" ] || die_l "快照中不存在数据库备份：${dump_gz}" "Database backup not found in snapshot: ${dump_gz}"
   local pg_cid pg_user pg_db
   pg_cid="$(find_service_cid postgres "$compose_file")"
-  [ -n "$pg_cid" ] || die "未找到运行中的 postgres 容器，无法恢复数据库备份"
+  [ -n "$pg_cid" ] || die_l "未找到运行中的 postgres 容器，无法恢复数据库备份" "No running postgres container found; cannot restore database backup"
   pg_user="$(env_get POSTGRES_USER .env)"; [ -n "$pg_user" ] || pg_user="artex"
   pg_db="$(env_get POSTGRES_DB .env)"; [ -n "$pg_db" ] || pg_db="artex"
 
-  info "停止 artex 并恢复 PostgreSQL 快照（${dump_gz}）…"
+  info_l "停止 artex 并恢复 PostgreSQL 快照（${dump_gz}）…" "Stopping artex and restoring PostgreSQL snapshot (${dump_gz})..."
   docker compose -f "$compose_file" stop artex >/dev/null 2>&1 || true
   docker exec "$pg_cid" psql -U "$pg_user" -d postgres -v ON_ERROR_STOP=1 \
     -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='${pg_db}' AND pid <> pg_backend_pid();" >/dev/null 2>&1 || true
   docker exec "$pg_cid" psql -U "$pg_user" -d "$pg_db" -v ON_ERROR_STOP=1 \
     -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" >/dev/null
   gzip -dc "$dump_gz" | docker exec -i "$pg_cid" psql -U "$pg_user" -d "$pg_db" -v ON_ERROR_STOP=1 >/dev/null
-  ok "PostgreSQL 快照恢复完成"
+  ok_l "PostgreSQL 快照恢复完成" "PostgreSQL snapshot restored"
 }
 
 rollback_to_snapshot(){
   local snap_id="${1:-}" restore_db="${2:-0}"
   if [ -z "$snap_id" ]; then
-    [ -f "${DEPLOY_STATE_DIR}/latest" ] || die "未找到可回滚的部署快照（${DEPLOY_STATE_DIR}/latest 不存在）"
+    [ -f "${DEPLOY_STATE_DIR}/latest" ] || die_l "未找到可回滚的部署快照（${DEPLOY_STATE_DIR}/latest 不存在）" \
+                                                 "No rollback snapshot found (${DEPLOY_STATE_DIR}/latest does not exist)"
     snap_id="$(cat "${DEPLOY_STATE_DIR}/latest")"
   fi
   local snap_dir="${DEPLOY_SNAP_DIR}/${snap_id}"
   local meta="${snap_dir}/meta.env"
-  [ -f "$meta" ] || die "快照不存在：${snap_id}（可用 ./update.sh --list-snapshots 查看）"
+  [ -f "$meta" ] || die_l "快照不存在：${snap_id}（可用 ./update.sh --list-snapshots 查看）" \
+                          "Snapshot not found: ${snap_id} (run ./update.sh --list-snapshots to list snapshots)"
 
-  info "开始回滚到快照 ${snap_id}…"
+  info_l "开始回滚到快照 ${snap_id}…" "Rolling back to snapshot ${snap_id}..."
 
   stop_sandbox_runtime
 
@@ -554,6 +662,9 @@ rollback_to_snapshot(){
     cp "${snap_dir}/dot.env" .env
     chmod 600 .env 2>/dev/null || true
   fi
+  if [ -f "${snap_dir}/docker-compose.yml" ]; then
+    cp "${snap_dir}/docker-compose.yml" "$COMPOSE_FILE"
+  fi
 
   env_set ARTEX_SANDBOX_MODE "docker" .env
   restore_snapshot_images "$meta"
@@ -563,13 +674,14 @@ rollback_to_snapshot(){
     restore_postgres_dump "${snap_dir}/postgres.sql.gz" "$COMPOSE_FILE"
   fi
 
-  info "启动服务（${COMPOSE_FILE} --remove-orphans）…"
+  info_l "启动服务（${COMPOSE_FILE} --remove-orphans）…" "Starting services (${COMPOSE_FILE} --remove-orphans)..."
   docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 
   if wait_for_health "$COMPOSE_FILE"; then
-    ok "回滚完成 → http://localhost:8787"
+    ok_l "回滚完成 → http://localhost:8787" "Rollback complete -> http://localhost:8787"
   else
-    die "回滚后健康检查未通过，请执行 docker compose -f ${COMPOSE_FILE} logs --tail=80 artex 排查"
+    die_l "回滚后健康检查未通过，请执行 docker compose -f ${COMPOSE_FILE} logs --tail=80 artex 排查" \
+          "Health check failed after rollback; check logs: docker compose -f ${COMPOSE_FILE} logs --tail=80 artex"
   fi
 }
 
@@ -577,14 +689,15 @@ rollback_to_snapshot(){
 pull_docker_images(){
   local sbx_img
   if [ "${ARTEX_SKIP_PULL:-0}" = "1" ]; then
-    info "已跳过镜像拉取（ARTEX_SKIP_PULL=1）"
+    info_l "已跳过镜像拉取（ARTEX_SKIP_PULL=1）" "Skipped image pull (ARTEX_SKIP_PULL=1)"
     return 0
   fi
-  info "拉取镜像（artex / artex-gateway / docker-socket-proxy / postgres）…"
+  info_l "拉取镜像（artex / artex-gateway / docker-socket-proxy / postgres）…" \
+         "Pulling images (artex / artex-gateway / docker-socket-proxy / postgres)..."
   docker compose -f "$COMPOSE_FILE" pull
   sbx_img="$(env_get ARTEX_SANDBOX_IMAGE .env)"
   [ -n "$sbx_img" ] || sbx_img="ruoji6/artex-sandbox:latest"
-  info "拉取沙箱执行镜像（${sbx_img}）…"
+  info_l "拉取沙箱执行镜像（${sbx_img}）…" "Pulling sandbox worker image (${sbx_img})..."
   docker pull "$sbx_img"
 }
 
@@ -592,14 +705,15 @@ deploy_with_rollback(){
   local snap_id="${1:-}"
 
   pull_docker_images
-  info "启动服务（${COMPOSE_FILE}）…"
+  info_l "启动服务（${COMPOSE_FILE}）…" "Starting services (${COMPOSE_FILE})..."
   if ! docker compose -f "$COMPOSE_FILE" up -d --remove-orphans || ! wait_for_health "$COMPOSE_FILE"; then
-    warn "新版本启动或健康检查失败！"
+    warn_l "新版本启动或健康检查失败！" "New version failed to start or pass health check!"
     if [ -n "$snap_id" ] && [ -f "${DEPLOY_SNAP_DIR}/${snap_id}/meta.env" ]; then
-      warn "正在自动回滚到操作前快照 ${snap_id}…"
+      warn_l "正在自动回滚到操作前快照 ${snap_id}…" "Automatically rolling back to pre-upgrade snapshot ${snap_id}..."
       rollback_to_snapshot "$snap_id" 0
-      die "已自动回滚到 ${snap_id}，请排查失败原因后重试"
+      die_l "已自动回滚到 ${snap_id}，请排查失败原因后重试" "Automatically rolled back to ${snap_id}; investigate the failure and retry"
     fi
-    die "启动失败，请查看日志：docker compose -f ${COMPOSE_FILE} logs --tail=80 artex"
+    die_l "启动失败，请查看日志：docker compose -f ${COMPOSE_FILE} logs --tail=80 artex" \
+          "Startup failed; check logs: docker compose -f ${COMPOSE_FILE} logs --tail=80 artex"
   fi
 }
