@@ -4,6 +4,8 @@
 
 AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
+**简体中文** | [English](README_EN.md)
+
 <p>
   <a href="https://www.chainreactors.ai" target="_blank" rel="noopener noreferrer">
     <img src="screenshots/chainreactors.png" alt="ChainReactors" height="45" />
@@ -13,6 +15,9 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 </div>
 
 ---
+
+> **链式反应「开源守护计划」**：免费为开源基础设施项目提供价值 3 万元/月的 CYBER AI 安全检测额度（赠送 3 个月），并由专业团队协助修复，零门槛服务开源社区。
+> 链接：[chainreactors.ai/guardian](https://www.chainreactors.ai/guardian/)
 
 ## 截图预览
 
@@ -113,10 +118,15 @@ cd ARTEX
 ./install.sh
 ```
 
-脚本会：检测 / 自动安装 Docker → 让你选 **① 全部 Docker** 或 **② 本地编译运行**：
+脚本提供 Docker 部署与本地编译两种方式：
 
-- **① 全部 Docker**：填一个 Postgres 密码（可回车随机）→ 自动写 `.env` → `docker compose up -d`。
+- **① Docker 部署（推荐）**：对应 `docker-compose.yml`，包含 `postgres` + `docker-socket-proxy` + `artex` + `artex-gateway`（TUN/netstack 透明网关）+ 动态拉起的 `artex-sandbox` 非 root 沙箱容器。脚本会自动填写 `ARTEX_HOST_DATA_DIR`、`ARTEX_GATEWAY_TOKEN` 与随机 `POSTGRES_PASSWORD`。
 - **② 本地运行**：选数据库（连已有 / 用 Docker 起一个）→ 生成 `config.json` → `go` 编译内嵌单二进制 → 启动。
+
+也支持非交互参数直接安装：
+```bash
+./install.sh --docker --yes
+```
 
 装好后打开 **http://localhost:8787**（首次进入 `/setup` 设置管理员密码）。
 
@@ -125,15 +135,12 @@ cd ARTEX
 ```bash
 git clone https://github.com/RuoJi6/ARTEX.git
 cd ARTEX
-cp .env.example .env          # 填 POSTGRES_PASSWORD、可选 ANTHROPIC_API_KEY
-docker compose up -d          # 拉取 ruoji6/artex 镜像 + postgres
+cp .env.example .env          # 填 POSTGRES_PASSWORD、ARTEX_HOST_DATA_DIR、ARTEX_GATEWAY_TOKEN
+docker compose up -d          # 启动 postgres + docker-socket-proxy + artex + artex-gateway
 # → http://localhost:8787
 ```
 
-镜像已含常用工具（ripgrep/curl/vim/npm/nmap…）；`./skills` 与 `./data` 以绑定挂载持久化。
-
-`.env` 中默认 `ARTEX_IMAGE=ruoji6/artex`，`ARTEX_TAG=latest` 使用最新镜像，也可固定为 `v0.3.17`（完整镜像地址 `ruoji6/artex:v0.3.17`）。镜像支持 `linux/amd64` 和 `linux/arm64`，Docker 会自动选择与宿主机匹配的架构，ARM64 Kali 无需自行编译。初次部署请修改 `POSTGRES_PASSWORD`；运行服务无需配置 Docker Hub 发布 Token。
-
+镜像均支持 `linux/amd64` 与 `linux/arm64`：`ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>`（默认 `latest`）。
 #### 内存与进程保护
 
 - **Compose 容器**：`artex` 默认最多使用 **4 GiB 内存、512 个进程/线程**，并禁用容器 swap；PostgreSQL 不受这两个上限限制。通过 `.env` 的 `ARTEX_MEMORY_LIMIT`、`ARTEX_PIDS_LIMIT` 调整。小内存 VPS 应调低内存上限，给宿主机、数据库和其他服务留出余量。更新 Compose 或 `.env` 后，运行 `docker compose up -d artex` 重建容器；只热更新程序不会改变容器限制。
@@ -273,29 +280,39 @@ curl --fail http://127.0.0.1:8787/api/health
 
 这会保留现有数据库、data 和 skills 挂载。登录系统配置页检查更新源与版本。容器内替换的程序仍属于容器可写层，删除或重建容器会丢失替换结果；需要重建时应使用包含本仓库程序的镜像。程序回滚不回退数据库迁移，升级前请备份数据库和 data。
 
-### 方式二：一键更新脚本
+### 方式二：一键升级与回滚脚本（推荐）
 
 ```bash
 cd ARTEX
 ./update.sh
 ```
 
-脚本先可选 `git pull` 拉取最新代码，再让你选 **① Docker 更新** 或 **② 本地编译更新**（与 `install.sh` 对应）：
+脚本会在**每次升级前自动生成回滚快照**（保存在 `.artex-deploy/snapshots/<id>/`，包含 `.env`、当前镜像精确 ID 的本地回滚标签 `artex-rollback/*` 及 PostgreSQL 逻辑备份 `postgres.sql.gz`）：
 
-- **① Docker**：可指定目标镜像 tag（回车沿用 `.env` 的 `ARTEX_TAG`，缺省 `latest`）→ `docker compose pull` → `docker compose up -d`（换新镜像重启即自动迁移）。
-- **② 本地**：重建前端静态产物 → 重新编译 `./artex`（完成后重启进程生效）。
+- **升级 Docker 部署**：
+  ```bash
+  ./update.sh --upgrade                  # 升级到最新镜像
+  ./update.sh --upgrade --tag v0.3.33    # 指定版本升级
+  ```
+  保留原 `pgdata` 数据卷、`./data`、`./skills`，自动补齐 `.env` 中的 `ARTEX_HOST_DATA_DIR` / `ARTEX_GATEWAY_TOKEN`，并安全校准既有 `./data/tasks`、`./data/sessions` 与 `./data/ephemeral` 的非 root 写权限（跳过符号链接）。若新版健康检查未通过，自动回滚回升级前快照。
+- **回滚到历史快照**：
+  ```bash
+  ./update.sh --list-snapshots            # 查看所有可用快照
+  ./update.sh --rollback                  # 回滚到最近一次快照
+  ./update.sh --rollback <SNAP_ID>        # 回滚到指定快照
+  ./update.sh --rollback <SNAP_ID> --restore-db  # 同时用快照中的 postgres.sql.gz 恢复数据库
+  ```
+  > 回滚优先使用本地固定的精确镜像 ID（`artex-rollback/*`），即便 `:latest` 已被覆盖或宿主机离线也能准确恢复。数据库结构前向与后向兼容，常规回滚无需覆盖数据库。
+  > 注意：Docker 下页面内「一键更新 / 回滚」仅作用于 `artex` 主控二进制，不会同步切换 `artex-gateway` 与 `artex-sandbox` 镜像，整套升级与回滚请使用 `./update.sh`。
 
 ### 方式三：Docker Compose（手动）
 
 ```bash
 cd ARTEX
 git pull                       # 更新 compose / 脚本（可选）
-# 指定版本：在 .env 设 ARTEX_TAG=v0.3.17；不设则用 latest
-docker compose pull artex
-docker compose up -d artex     # 换新镜像重启 → 自动迁移 schema
-docker image prune -f          # 清理旧镜像（可选）
+docker compose pull && docker pull "${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}"
+docker compose up -d --remove-orphans
 ```
-
 ### 方式四：预编译二进制（Releases）
 
 到 [Releases](https://github.com/RuoJi6/ARTEX/releases) 下载新版本 zip，停掉旧进程后覆盖 `artex` 与 `skills/`（保留你的 `config.json` 与 `data/`），重启即可：

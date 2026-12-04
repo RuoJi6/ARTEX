@@ -2880,6 +2880,43 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       incomplete_script_action: "model",
     };
   if (path === "/intercept/judge" && m === "PUT") return { ok: true };
+  if (path === "/sandbox/status" && m === "GET") {
+    const runningTasks = mockTasks.filter((t) => t.status === "running");
+    return {
+      mode: "docker",
+      enabled: true,
+      available: true,
+      image: "artex-sandbox:latest",
+      network: "artex-sandbox",
+      runtime: "runc",
+      memory_mb: 2048,
+      cpus: 2,
+      pids_limit: 256,
+      shm_size_mb: 512,
+      auto_stop_on_complete: true,
+      session_idle_minutes: 20,
+      containers: runningTasks.slice(0, 3).map((t, idx) => ({
+        scope: "task",
+        owner_id: String(t.id),
+        owner_title: t.name || t.description,
+        task_running: true,
+        name: `artex-sbx-task-${t.id}`,
+        short_id: `sbx${idx + 1}a9f2`,
+        image: "artex-sandbox:latest",
+        state: "running",
+        active_runs: idx === 0 ? 2 : 1,
+        cpu_percent: idx === 0 ? 18.4 : 6.2,
+        mem_usage_bytes: (idx === 0 ? 412 : 228) * 1024 * 1024,
+        mem_limit_bytes: 2048 * 1024 * 1024,
+        pids_current: idx === 0 ? 24 : 11,
+        work_dir_container: "/workspace",
+        network: "artex-sandbox",
+        runtime: "runc",
+        created_at: t.created_at,
+      })),
+    };
+  }
+
   if (path === "/intercept/judge/usage" && m === "GET")
     return {
       calls: 0,

@@ -49,6 +49,7 @@ func (s *Server) assetInterceptCreateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.syncEgressBlacklist()
 	writeJSON(w, 200, rule)
 }
 
@@ -76,6 +77,7 @@ func (s *Server) assetInterceptUpdateRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.syncEgressBlacklist()
 	writeJSON(w, 200, rule)
 }
 
@@ -93,6 +95,7 @@ func (s *Server) assetInterceptDeleteRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.syncEgressBlacklist()
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -117,6 +120,7 @@ func (s *Server) assetInterceptToggleRule(w http.ResponseWriter, r *http.Request
 		writeErr(w, 500, err.Error())
 		return
 	}
+	s.syncEgressBlacklist()
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 

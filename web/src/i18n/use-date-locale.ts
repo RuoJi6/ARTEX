@@ -2,13 +2,11 @@
 
 import { enUS } from "date-fns/locale/en-US";
 import { zhCN } from "date-fns/locale/zh-CN";
-import { useTranslation } from "react-i18next";
 
-import { resolveLocale } from "./config";
+import { useLiveTranslation } from "./use-live-translation";
 
 export function useDateLocale() {
-  const { i18n } = useTranslation();
-  const locale = resolveLocale(i18n.resolvedLanguage);
+  const { locale } = useLiveTranslation();
   return {
     locale,
     dateLocale: locale === "en" ? enUS : zhCN,

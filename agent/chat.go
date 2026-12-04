@@ -9,6 +9,8 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
@@ -111,9 +113,20 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		ws.Enabled = false
 	}
 
+	sbMgr := sandbox.Default()
+	sandboxActive := sbMgr != nil && sbMgr.Enabled()
+	sbTarget := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: sessionID}
+	if preset, ok := sandbox.TargetFrom(ctx); ok && preset.Valid() {
+		sbTarget = preset
+	}
+
 	// Per-session working directory: <workDir>/sessions/<sessionID>/
-	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
+	// When bound to a task sandbox (e.g. task-scoped reporter screenshots), use
+	// that task's workspace root so screenshots land directly in tasks/<id>/.
 	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
+	if sandboxActive && sbTarget.Scope == sandbox.ScopeTask {
+		sessionWorkDir = sbMgr.Config().LocalRootFor(sbTarget)
+	}
 	_ = os.MkdirAll(sessionWorkDir, 0o755)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
@@ -121,14 +134,42 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	// visible skills/MCP and lets the DB tools table filter/override. DefaultTools
 	// have no tools-table rows, so they always pass through.
 	base := guardedDefaultTools()
+	displayWorkDir := sessionWorkDir
+	displayDataDir := c.workDir
+	if sandboxActive {
+		sbMgr.Acquire(sbTarget)
+		defer sbMgr.Release(sbTarget)
+		ctx = sandbox.WithTarget(ctx, sbTarget)
+		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		base = wrapSandboxFileTools(base, hostRoot, "")
+		displayWorkDir = sandbox.ContainerWorkDir
+		displayDataDir = sandbox.ContainerWorkDir
+	}
 	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := deferredSystem(chatSystem(agentKey, c.workDir, sessionWorkDir), def)
+	system, boundary := deferredSystem(chatSystem(agentKey, displayDataDir, displayWorkDir), def)
 	proxyAddr := c.proxyAddr
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
+	}
+	srcID := traffic.SourceIdentity{
+		Scope:     string(sbTarget.Scope),
+		OwnerID:   sbTarget.OwnerID,
+		SessionID: sessionID,
+	}
+	webFetchProxy := proxyAddr
+	if c.proxyCACert != "" && proxyAddr != "" {
+		webFetchProxy = traffic.FormatProxyContextURL(proxyAddr, srcID)
+	}
+	bashEnv := proxyEnv(webFetchProxy, c.proxyCACert)
+	if sandboxActive {
+		if proxyAddr != "" && c.proxyCACert != "" && sbMgr.Config().ProxyURL != "" {
+			bashEnv = sbMgr.ProxyEnvWithURL(traffic.FormatProxyContextURL(sbMgr.Config().ProxyURL, srcID))
+		} else {
+			bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
+		}
 	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
@@ -139,18 +180,16 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
-		WebFetchProxy:   proxyAddr,
+		WebFetchProxy:   webFetchProxy,
 		WebFetchCACert:  c.proxyCACert,
-		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
 		EnableWebSearch:    ws.Enabled && ws.Backend != "deepseek",
 		WebSearchBackend:   ws.Backend,
 		BraveSearchAPIKey:  ws.BraveKey,
 		TavilySearchAPIKey: ws.TavilyKey,
 		WebSearchProxy:     ws.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, c.proxyCACert), // Bash 子命令默认走代理+信任 CA
+		BashEnv:            bashEnv, // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         sessionWorkDir,
-		MaxTurns:           maxTurns,
 		MaxDuration:        maxDuration,
 		Compaction:         compactionConfig(c.window),
 		Todos:              actool.NewTodoStore(),

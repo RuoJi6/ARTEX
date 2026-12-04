@@ -130,6 +130,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
       - uses: actions/download-artifact@v4
         with:
           pattern: pkg-*
@@ -163,6 +166,30 @@ jobs:
             cat /tmp/artex-release.err >&2
             exit 1
           fi
+      - name: Build release notes body
+        env:
+          DOCKER_IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          changelog_section="$(awk -v prefix="## [${version}]" '
+            index($0, prefix) == 1 { found=1; next }
+            found && index($0, "## [") == 1 { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d')"
+          {
+            if [ -n "$changelog_section" ]; then
+              printf '%s\n\n---\n\n' "$changelog_section"
+            fi
+            cat <<EOF
+          ### Docker Hub 镜像（Linux AMD64 / ARM64）
+
+          - 控制面：\`${DOCKER_IMAGE}:${RELEASE_TAG}\`（同时提供 \`latest\`）
+          - 透明代理网关：\`${DOCKER_IMAGE}-gateway:${RELEASE_TAG}\`（同时提供 \`latest\`）
+          - 沙箱执行环境：\`${DOCKER_IMAGE}-sandbox:${RELEASE_TAG}\`（同时提供 \`latest\`）
+
+          程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 \`SHA256SUMS\`。部署、容器沙箱升级与在线更新说明见本仓库 README。
+          EOF
+          } > /tmp/release-body.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
@@ -173,11 +200,7 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
           generate_release_notes: true
-          body: |
-            Docker Hub 镜像：`${{ vars.ARTEX_DOCKER_IMAGE }}:${{ needs.prepare.outputs.tag }}`，同时提供 `latest`。
-            支持 Linux AMD64 / ARM64，Docker 会自动选择宿主机架构。
-            程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 SHA256SUMS。
-            部署和在线更新说明见本仓库 README。
+          body_path: /tmp/release-body.md
       - name: Publish complete release
         run: gh release edit "$RELEASE_TAG" --draft=false --latest
 
@@ -257,10 +280,11 @@ jobs:
           jq -e --arg version "${RELEASE_TAG#v}" '.version == $version' /tmp/artex-version.json
           curl --fail http://127.0.0.1:8787/ > /tmp/artex-index.html
           grep -qi '<!doctype html' /tmp/artex-index.html
-      - name: Push tested architecture image
+      - name: Push tested control-plane architecture image
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: Dockerfile
           platforms: linux/${{ matrix.arch }}
           push: true
           tags: ${{ vars.ARTEX_DOCKER_IMAGE }}:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
@@ -270,8 +294,38 @@ jobs:
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
             org.opencontainers.image.licenses=AGPL-3.0
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
+      - name: Build and push transparent gateway architecture image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.gateway
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ vars.ARTEX_DOCKER_IMAGE }}-gateway:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.licenses=AGPL-3.0
+          cache-from: type=gha,scope=docker-gateway-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-gateway-${{ matrix.arch }}
+      - name: Build and push sandbox worker architecture image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.sandbox
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ vars.ARTEX_DOCKER_IMAGE }}-sandbox:${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.licenses=AGPL-3.0
+          cache-from: type=gha,scope=docker-sandbox-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-sandbox-${{ matrix.arch }}
 
-  # ⑤ 只有两种架构都通过启动验证，才发布正式版本和 latest 镜像。
+  # ⑤ 只有两种架构都通过启动验证，才发布多架构镜像（控制面 + 透明网关 + 沙箱执行环境）。
   docker-publish:
     needs: [prepare, docker]
     runs-on: ubuntu-24.04
@@ -281,13 +335,24 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Publish multi-platform image
+      - name: Publish multi-platform images (control-plane + gateway + sandbox-worker)
         env:
           IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          # 1. Control-plane slim image
           docker buildx imagetools create \
             --tag "$IMAGE:$RELEASE_TAG" --tag "$IMAGE:latest" \
             "$IMAGE:$RELEASE_TAG-amd64" "$IMAGE:$RELEASE_TAG-arm64"
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > /tmp/artex-manifest.json
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | index("amd64") != null and index("arm64") != null' /tmp/artex-manifest.json
+
+          # 2. Transparent gateway image
+          docker buildx imagetools create \
+            --tag "$IMAGE-gateway:$RELEASE_TAG" --tag "$IMAGE-gateway:latest" \
+            "$IMAGE-gateway:$RELEASE_TAG-amd64" "$IMAGE-gateway:$RELEASE_TAG-arm64"
+
+          # 3. Sandbox worker image
+          docker buildx imagetools create \
+            --tag "$IMAGE-sandbox:$RELEASE_TAG" --tag "$IMAGE-sandbox:latest" \
+            "$IMAGE-sandbox:$RELEASE_TAG-amd64" "$IMAGE-sandbox:$RELEASE_TAG-arm64"

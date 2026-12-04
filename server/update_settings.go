@@ -25,6 +25,9 @@ func (cfg *updateSettings) validate() error {
 
 func (s *Server) loadUpdateSettings() (updateSettings, error) {
 	cfg := updateSettings{}
+	if s.m == nil || s.m.pg == nil {
+		return cfg, nil
+	}
 	raw, ok, err := s.m.pg.GetSetting(updateSettingsKey)
 	if err != nil {
 		return cfg, fmt.Errorf("读取更新网络设置失败: %w", err)

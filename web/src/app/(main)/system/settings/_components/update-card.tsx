@@ -8,10 +8,21 @@ import {
   ExternalLinkIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,6 +56,8 @@ export function UpdateCard() {
   const { t, liveT } = useLiveTranslation();
   const [info, setInfo] = React.useState<UpdateCheck | null>(null);
   const [checking, setChecking] = React.useState(true);
+  const [sandboxEnabled, setSandboxEnabled] = React.useState<boolean | null>(null);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [progress, setProgress] = React.useState<UpdateProgress | null>(null);
   // 与 progress 分开：暂存完成后进程就没了，SSE 会断，此时要切到轮询 /api/version。
   const [restarting, setRestarting] = React.useState(false);
@@ -68,6 +81,21 @@ export function UpdateCard() {
       })
       .catch((e) => {
         if (active) setNetworkError({ key: "settings.updateNetworkLoadFailed", cause: e });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    api
+      .sandboxStatus(false)
+      .then((st) => {
+        if (active) setSandboxEnabled(Boolean(st.enabled));
+      })
+      .catch(() => {
+        // keep null if sandbox status is unavailable
       });
     return () => {
       active = false;
@@ -186,16 +214,10 @@ export function UpdateCard() {
     [waitForNewVersion, liveT],
   );
 
-  const doUpdate = () => {
+  const executeUpdate = () => {
     if (!info) return;
     const from = info.current;
-    const ok = window.confirm(
-      t("settings.confirmUpdateVersion", { version: info.latest }) +
-        t("settings.updateInterruptWarning") +
-        (info.mode === "docker" ? t("settings.dockerUpdateWarningStart") + t("settings.dockerUpdateWarningEnd") : ""),
-    );
-    if (!ok) return;
-
+    setConfirmOpen(false);
     setBusy(true);
     setProgress({ phase: "downloading", percent: 0, message: t("settings.preparing") });
     api
@@ -212,7 +234,11 @@ export function UpdateCard() {
 
   const doRollback = () => {
     if (!info) return;
-    if (!window.confirm(t("settings.confirmRollback"))) return;
+    const confirmMsg =
+      info.mode === "docker"
+        ? t("settings.confirmRollback") + t("settings.dockerRollbackWarning")
+        : t("settings.confirmRollback");
+    if (!window.confirm(confirmMsg)) return;
     const from = info.current;
     setBusy(true);
     api
@@ -235,8 +261,7 @@ export function UpdateCard() {
   const pct = downloading ? Math.max(progress?.percent ?? 0, 0) : 100;
 
   return (
-    // 设置页是多列瀑布流布局，卡片自己负责行间距并禁止跨列断开（见 page.tsx 的注释）。
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <DownloadIcon className="size-4" />
@@ -365,12 +390,13 @@ export function UpdateCard() {
           </p>
         )}
 
-        {info?.mode === "docker" && info.has_update && (
-          <p className="text-xs text-muted-foreground">
+        {info?.mode === "docker" && (info.has_update || info.has_backup) && (
+          <p className="text-muted-foreground text-xs">
             {t("settings.dockerUpdateHelpStart")}
-            <span className="font-mono"> docker compose up -d </span>
+            <span className="font-mono"> ./update.sh </span>
             {t("settings.dockerUpdateHelpMiddle")}
-            <span className="font-mono"> docker compose pull artex &amp;&amp; docker compose up -d artex</span>。
+            <span className="font-mono"> ./update.sh --rollback</span>
+            {t("settings.dockerUpdateHelpEnd")}
           </p>
         )}
 
@@ -409,7 +435,7 @@ export function UpdateCard() {
           </Button>
           <Button
             size="sm"
-            onClick={doUpdate}
+            onClick={() => setConfirmOpen(true)}
             disabled={
               checking ||
               networkDirty ||
@@ -441,6 +467,34 @@ export function UpdateCard() {
           {t("settings.restartScriptHelpEnd")}
         </p>
       </CardContent>
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.confirmUpdateVersion", { version: info?.latest ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2.5 text-left">
+                <p>{t("settings.updateInterruptWarning")}</p>
+                {info?.mode === "docker" && sandboxEnabled === false && (
+                  <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-amber-800 text-xs dark:text-amber-300">
+                    <p className="flex items-center gap-1.5 font-medium">
+                      <ShieldCheckIcon className="size-4 shrink-0" />
+                      {t("settings.standaloneToSandboxTitle")}
+                    </p>
+                    <p className="leading-relaxed">{t("settings.standaloneToSandboxWarning")}</p>
+                  </div>
+                )}
+                {info?.mode === "docker" && (
+                  <p className="text-muted-foreground text-xs">{t("settings.dockerUpdateWarning")}</p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={executeUpdate}>{t("settings.confirmUpgradeAction")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

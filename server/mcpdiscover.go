@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/mcphttp"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -51,6 +52,16 @@ func resolveStdioMCPCommand(command string, args []string) (string, []string) {
 	}
 	if pkgIdx < 0 {
 		return command, out
+	}
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		rest := make([]string, 0, len(out)-1)
+		for i, arg := range out {
+			if i == pkgIdx || (i < pkgIdx && (arg == "-y" || arg == "--yes")) {
+				continue
+			}
+			rest = append(rest, arg)
+		}
+		return "playwright-mcp", rest
 	}
 	if bin, err := lookPath("playwright-mcp"); err == nil && strings.TrimSpace(bin) != "" {
 		rest := make([]string, 0, len(out)-1)
@@ -97,7 +108,20 @@ func connectMCP(ctx context.Context, m *db.MCPServer, workDir string) (mcpClient
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
-	cl, err := connectMCP(ctx, m, s.m.dir)
+	workDir := s.m.dir
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && m.Transport == "stdio" {
+		if _, hasTarget := sandbox.TargetFrom(ctx); !hasTarget {
+			ephemeral := sandbox.Target{Scope: sandbox.ScopeEphemeral, OwnerID: fmt.Sprintf("mcp-discover-%d", time.Now().UnixNano())}
+			ctx = sandbox.WithTarget(ctx, ephemeral)
+			workDir = mgr.Config().LocalRootFor(ephemeral)
+			defer func() {
+				rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = mgr.Remove(rctx, ephemeral)
+			}()
+		}
+	}
+	cl, err := connectMCP(ctx, m, workDir)
 	if err != nil {
 		return err
 	}

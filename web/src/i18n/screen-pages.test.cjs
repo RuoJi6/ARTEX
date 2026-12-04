@@ -373,3 +373,41 @@ test("Repeater renders persisted drafts with translated default group and preser
   assert.equal(useRepeaterStore.getState().workspace.tabs[0].rawRequest, "GET / HTTP/1.1\nHost: example.test\n\n");
   useRepeaterStore.setState({ workspace: null });
 });
+
+test("ContainerRoutesTab localizes effective egress without mixed Chinese/English", async () => {
+  const { ContainerRoutesTab } = load(base + "/src/app/(main)/system/proxy/_components/container-routes-tab.tsx");
+  const routesState = {
+    global_proxy: "direct",
+    routes: [],
+    containers: [
+      {
+        scope: "session",
+        owner_id: "conv-6",
+        container_name: "artex-sbx-session-conv-6",
+        state: "running",
+        ip: "172.30.0.3",
+        mode: "inherit",
+        effective_proxy: "direct",
+      },
+      {
+        scope: "task",
+        owner_id: "42",
+        container_name: "artex-sbx-task-42",
+        state: "inactive",
+        mode: "inherit",
+        effective_proxy: "direct (全局)",
+      },
+    ],
+    gateway: { connected: true, embedded: false, udp_policy: "block_on_proxy", dns_upstream: "" },
+  };
+  await i18n.changeLanguage("en");
+  const enHtml = visible(render(ContainerRoutesTab, { proxyPool: [], routesState, onRefresh: async () => undefined }));
+  assert.doesNotMatch(enHtml, /[\p{Script=Han}]/u, enHtml);
+  assert.match(enHtml, /Effective Egress/);
+  assert.match(enHtml, /Direct \(Global\)/);
+
+  await i18n.changeLanguage("zh-CN");
+  const zhHtml = visible(render(ContainerRoutesTab, { proxyPool: [], routesState, onRefresh: async () => undefined }));
+  assert.match(zhHtml, /当前生效出口/);
+  assert.match(zhHtml, /直连 \(全局\)/);
+});

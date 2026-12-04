@@ -50,6 +50,12 @@ import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { DateSelect } from "@/components/date-select";
+import {
+  EMPTY_PROXY_ROUTE_DRAFT,
+  type ProxyRouteDraft,
+  ProxyRouteFields,
+  TaskProxyPopoverControl,
+} from "@/components/proxy-route-selector";
 import { RemarkEditor } from "@/components/remark-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
@@ -137,6 +143,7 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   LLMProfile,
+  ProxyPoolEntry,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -1205,6 +1212,7 @@ export default function TasksPage() {
                       onTogglePinned={toggleTaskPinned}
                       onToggleGlobalAssets={toggleTaskGlobalAssets}
                       onArchive={queueTaskArchive}
+                      onProxyUpdated={refreshCategoriesAndTasks}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
                       visibleColumns={visibleColumns}
@@ -1449,6 +1457,7 @@ const TaskRow = React.memo(function TaskRow({
   onTogglePinned,
   onToggleGlobalAssets,
   onArchive,
+  onProxyUpdated,
   selected,
   onSelectedChange,
   visibleColumns,
@@ -1462,6 +1471,7 @@ const TaskRow = React.memo(function TaskRow({
   onTogglePinned: (task: Task) => Promise<void>;
   onToggleGlobalAssets: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
+  onProxyUpdated: () => void;
   selected: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
   visibleColumns: Record<TaskColumnKey, boolean>;
@@ -1614,6 +1624,7 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
         <div className="flex items-center justify-end gap-0.5">
           <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
+          <TaskProxyPopoverControl taskId={task.id} proxyRoute={task.proxy_route} iconOnly onUpdated={onProxyUpdated} />
           <TaskActionTooltip label={translate("taskUI.viewTask")} description={translate("taskUI.viewTaskHelp")}>
             <Button size="icon" variant="ghost" asChild aria-label={translate("taskUI.viewTask")}>
               <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
@@ -3611,6 +3622,8 @@ function CreateTaskSheet({
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
+  const [proxyPool, setProxyPool] = React.useState<ProxyPoolEntry[]>([]);
+  const [proxyRoute, setProxyRoute] = React.useState<ProxyRouteDraft>(EMPTY_PROXY_ROUTE_DRAFT);
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
@@ -3654,6 +3667,10 @@ function CreateTaskSheet({
       .companies()
       .then(setCompanies)
       .catch(() => setCompanies([]));
+    api
+      .proxyPool()
+      .then((res) => setProxyPool(res.entries ?? []))
+      .catch(() => setProxyPool([]));
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3692,6 +3709,10 @@ function CreateTaskSheet({
       toast.error(translate("taskUI.invalidWorkers", { max: MAX_TASK_WORKER_COUNT }));
       return;
     }
+    if (proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id && !proxyRoute.proxy_url.trim()) {
+      toast.error(translate("taskUI.proxyRequired"));
+      return;
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3720,6 +3741,14 @@ function CreateTaskSheet({
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
+        proxyRoute:
+          proxyRoute.mode !== "inherit"
+            ? {
+                mode: proxyRoute.mode,
+                proxy_pool_id: proxyRoute.mode === "proxy" ? proxyRoute.proxy_pool_id || undefined : undefined,
+                proxy_url: proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
+              }
+            : undefined,
       });
       toast.success(translate("taskUI.taskCreated"));
       setName("");
@@ -3741,6 +3770,7 @@ function CreateTaskSheet({
       setShareGlobalAssets(false);
       setWorkerCount("");
       setInterceptRules([]);
+      setProxyRoute(EMPTY_PROXY_ROUTE_DRAFT);
       setScheduleEnabled(false);
       setSchedule({
         name: translate("taskUI.defaultSchedule"),
@@ -4058,6 +4088,16 @@ function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>{translate("taskUI.llmChainHelp")}</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="task-create-proxy-mode">{translate("taskUI.proxy")}</FieldLabel>
+              <ProxyRouteFields
+                value={proxyRoute}
+                onChange={setProxyRoute}
+                proxyPool={proxyPool}
+                idPrefix="task-create-proxy"
+              />
+              <FieldDescription>{translate("taskUI.proxyHelp")}</FieldDescription>
             </Field>
 
             {/* 高级参数默认折叠:超时/心跳/首个意图,展开才占空间,常用路径保持清爽。 */}

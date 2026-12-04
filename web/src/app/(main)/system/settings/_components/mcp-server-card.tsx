@@ -228,7 +228,7 @@ export function McpServerCard() {
   const limit = (n: number) => (n > 0 ? String(n) : t("settings.mcpServer.unlimited"));
 
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <PlugZapIcon className="size-4" />

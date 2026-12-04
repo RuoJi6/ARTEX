@@ -164,6 +164,15 @@ export const settingsMessages = {
     "MCP 服务端 访问令牌 token 智能体 编排 外部 bot 审计 白名单 来源 IP",
     "mcp server access token agent orchestration external bot audit allowlist whitelist source ip",
   ],
+  "settings.keywords.sandbox": [
+    "沙箱 容器 隔离 docker 镜像 内存 cpu 进程 生命周期 停机 清理",
+    "sandbox container isolation docker image memory cpu pids lifecycle stop prune",
+  ],
+  "settings.proxyMovedDesc": [
+    "全局出口代理、代理池轮换、出口黑名单与拦截审计已迁移至独立的「代理与出口」管理页。",
+    "Global egress proxy, proxy pool rotation, egress blacklist and block audit have moved to the dedicated Proxy & Egress page.",
+  ],
+  "settings.openProxyPage": ["前往代理与出口", "Open Proxy & Egress"],
   "settings.trafficCapture": ["流量捕获", "Traffic capture"],
   "settings.trafficCaptureHelp": [
     "开启后，所有 Agent 的 HTTP 流量经记录代理全量落库，并向 Agent 注入 traffic_search / traffic_get 工具与代理配置（提示词含代理说明）。",
@@ -668,18 +677,24 @@ export const settingsMessages = {
     "等待服务重启超时。请检查后端日志，或确认 artex 是通过 start.sh / start.bat 启动的。",
     "Timed out waiting for the service to restart. Check the backend logs and confirm ARTEX was started with start.sh / start.bat.",
   ],
-  "settings.confirmUpdateVersion": ["确定更新到 {{version}}？\n\n", "Update to {{version}}?\n\n"],
+  "settings.confirmUpdateVersion": ["确定更新到 {{version}}？", "Update to {{version}}?"],
   "settings.updateInterruptWarning": [
-    "更新会重启程序，正在运行的任务会被中断。\n",
-    "The application will restart and running tasks will be interrupted.\n",
+    "更新会重启程序，正在运行的任务会被中断。",
+    "The application will restart and running tasks will be interrupted.",
   ],
-  "settings.dockerUpdateWarningStart": [
-    "\n注意：容器内更新只替换程序本身，不会更新镜像里的 playwright / nmap 等工具链；",
-    "\nNote: Updating inside a container replaces only ARTEX, not tools such as playwright / nmap in the image. ",
+  "settings.standaloneToSandboxTitle": ["单容器版（standalone）→ 沙箱隔离版（sandbox）", "Standalone → Sandbox"],
+  "settings.standaloneToSandboxWarning": [
+    "此次升级将从单容器版（standalone）升级至沙箱隔离版（sandbox），升级后无法回滚，但会显著提高运行安全性。",
+    "This upgrade migrates from Standalone edition to Sandbox edition. It cannot be rolled back afterwards, but significantly improves security.",
   ],
-  "settings.dockerUpdateWarningEnd": [
-    "若新版本依赖新工具，请改用 docker compose pull。",
-    "Use docker compose pull if the new version requires new tools.",
+  "settings.confirmUpgradeAction": ["确认升级", "Confirm upgrade"],
+  "settings.dockerUpdateWarning": [
+    "注意：Docker 容器内更新仅替换 artex 主控程序，不会同步更新 artex-gateway 与 artex-sandbox 镜像。推荐使用 ./update.sh 完成整套升级。",
+    "Note: In-app Docker updates replace only the artex control-plane binary and do not update artex-gateway or artex-sandbox images. Use ./update.sh for a full upgrade.",
+  ],
+  "settings.dockerRollbackWarning": [
+    "\n\n注意：Docker 页面回滚仅回退 artex 主控程序，不会回滚 artex-gateway 与 artex-sandbox 镜像。如需整套回滚，请执行 ./update.sh --rollback。",
+    "\n\nNote: In-app Docker rollback reverts only the artex control-plane binary, not artex-gateway or artex-sandbox images. Run ./update.sh --rollback for a full rollback.",
   ],
   "settings.preparing": ["准备中…", "Preparing…"],
   "settings.updateStartFailedPrefix": ["启动更新失败：", "Could not start update: "],
@@ -722,13 +737,11 @@ export const settingsMessages = {
   ],
   "settings.upToDateDetail": ["当前已是最新版本。", "You are using the latest version."],
   "settings.dockerUpdateHelpStart": [
-    "Docker 下的更新只替换程序本身，不更新镜像里的 playwright / nmap 等工具链，且",
-    "Updates in Docker replace only ARTEX, not tools such as playwright / nmap in the image. Running ",
+    "Docker 下页面一键更新/回滚仅作用于 artex 主控程序，不会同步切换 artex-gateway 与 artex-sandbox 镜像；完整升级请执行",
+    "In Docker, in-app update/rollback affects only the artex control-plane binary, not artex-gateway or artex-sandbox images. For a full upgrade, run ",
   ],
-  "settings.dockerUpdateHelpMiddle": [
-    "重建容器后会退回镜像自带的版本。需要连镜像一起升级请执行",
-    " to recreate the container restores the version in the image. To upgrade the image as well, run ",
-  ],
+  "settings.dockerUpdateHelpMiddle": ["，整套回滚请执行", ", and for a full rollback run "],
+  "settings.dockerUpdateHelpEnd": ["。", "."],
   "settings.restarting": [
     "正在重启并应用新版本，请稍候（页面会自动刷新）…",
     "Restarting and applying the new version. Please wait; the page will reload automatically…",
@@ -819,4 +832,40 @@ export const settingsMessages = {
   "settings.egressCheck.direct": ["① 直连出口 IP", "① Direct outbound IP"],
   "settings.egressCheck.global": ["② 全局代理出口 IP", "② Global proxy outbound IP"],
   "settings.noGlobalProxy": ["未配置全局代理", "No global proxy configured"],
+  "settings.category.maintenance": ["系统与维护", "System & maintenance"],
+  "settings.category.maintenanceHint": ["版本更新与数据备份", "Updates and backups"],
+  "settings.category.security": ["安全与接入", "Security & access"],
+  "settings.category.securityHint": ["登录认证与外部 MCP", "Auth and external MCP"],
+  "settings.category.runtime": ["沙箱与运行", "Sandbox & runtime"],
+  "settings.category.runtimeHint": ["容器隔离、并发与脚本", "Containers, workers and Python"],
+  "settings.category.preferences": ["搜索与交互", "Search & interface"],
+  "settings.category.preferencesHint": ["网络搜索与快捷键", "Web search and shortcuts"],
+  "settings.searchCount": ["匹配 {{count}} 项", "{{count}} matched"],
+  "settings.searchNoResults": ["未找到匹配的设置项", "No matching settings found"],
+  "settings.searchNoResultsHint": [
+    "试试搜索「沙箱」「代理」「截图」「并发」「MCP」等关键词。",
+    "Try keywords such as sandbox, proxy, screenshot, workers, or MCP.",
+  ],
+  "settings.status.on": ["已开启", "On"],
+  "settings.status.off": ["已关闭", "Off"],
+  "settings.overview.capture": ["流量捕获", "Capture"],
+  "settings.overview.opsec": ["OPSEC", "OPSEC"],
+  "settings.overview.search": ["网络搜索", "Search"],
+  "settings.overview.workers": ["并发", "Workers"],
+  "settings.trafficRecordingTitle": ["流量捕获与自动绑定", "Traffic capture & auto-binding"],
+  "settings.trafficRecordingHelp": [
+    "控制 Agent HTTP 流量录制及漏洞报告自动关联流量证据。",
+    "Control Agent HTTP traffic recording and automatic traffic evidence binding for findings.",
+  ],
+  "settings.storeErrorTrafficHint": [
+    "连接失败与 DNS 错误流量默认不落库；如需排查，可在「代理与出口」或「流量」页随时开启。",
+    "Connection and DNS error traffic is dropped by default; enable it anytime in Proxy & Egress or Traffic.",
+  ],
+  "settings.automationTitle": ["自动化与实验功能", "Automation & experimental"],
+  "settings.automationHelp": [
+    "管理任务/对话自动命名与实验性上下文压缩策略。",
+    "Manage automatic naming for tasks/chats and experimental context compaction.",
+  ],
+  "settings.experimentalBadge": ["实验", "Experimental"],
+  "settings.localScopeBadge": ["仅当前浏览器", "Browser only"],
 } satisfies Record<string, readonly [string, string]>;
