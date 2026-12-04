@@ -244,6 +244,130 @@ unpin_rollback_env(){
   fi
 }
 
+# ── 沙箱网段自动选择 ─────────────────────────────────────────────────────
+# 默认 172.30.0.0/16；若与本机网卡、路由或已有 Docker 网络重叠，自动改用第一个空闲的备选网段。
+# 备选网段避开 Docker 默认地址池（172.17-172.31 / 192.168.0.0/16）与 100.64.0.0/10（CGNAT/Tailscale）。
+ARTEX_DEFAULT_SANDBOX_SUBNET="172.30.0.0/16"
+ARTEX_SANDBOX_SUBNET_CANDIDATES="${ARTEX_SANDBOX_SUBNET_CANDIDATES:-172.30.0.0/16 10.230.0.0/16 10.231.0.0/16 10.232.0.0/16 10.233.0.0/16 10.234.0.0/16 10.235.0.0/16 10.236.0.0/16 10.237.0.0/16 10.238.0.0/16 10.239.0.0/16}"
+
+ipv4_to_int(){
+  local o o1 o2 o3 o4 extra
+  IFS=. read -r o1 o2 o3 o4 extra <<EOF
+$1
+EOF
+  [ -z "$extra" ] || return 1
+  for o in "$o1" "$o2" "$o3" "$o4"; do
+    case "$o" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$o" -le 255 ] || return 1
+  done
+  echo $(( (o1 << 24) + (o2 << 16) + (o3 << 8) + o4 ))
+}
+
+int_to_ipv4(){
+  local n="$1"
+  echo "$(( (n >> 24) & 255 )).$(( (n >> 16) & 255 )).$(( (n >> 8) & 255 )).$(( n & 255 ))"
+}
+
+# 输出 "起始整数 结束整数"；无前缀长度视为 /32。非 IPv4 返回非零。
+cidr_range(){
+  local cidr="$1" ip bits start size
+  ip="${cidr%/*}"
+  bits="${cidr#*/}"
+  [ "$bits" != "$cidr" ] || bits=32
+  case "$bits" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$bits" -le 32 ] || return 1
+  start="$(ipv4_to_int "$ip")" || return 1
+  size=$(( 1 << (32 - bits) ))
+  start=$(( start / size * size ))
+  echo "$start $(( start + size - 1 ))"
+}
+
+cidr_overlaps(){
+  local ra rb a0 a1 b0 b1
+  ra="$(cidr_range "$1")" || return 1
+  rb="$(cidr_range "$2")" || return 1
+  a0="${ra% *}"; a1="${ra#* }"; b0="${rb% *}"; b1="${rb#* }"
+  [ "$a0" -le "$b1" ] && [ "$b0" -le "$a1" ]
+}
+
+cidr_first_host(){
+  local r
+  r="$(cidr_range "$1")" || return 1
+  int_to_ipv4 $(( ${r% *} + 1 ))
+}
+
+# 列出本机已占用的 IPv4 网段：网卡地址、路由表、已有 Docker 网络（排除沙箱网络自身）。
+list_host_used_cidrs(){
+  local exclude_net="${1:-}" id name subs s
+  if command -v ip >/dev/null 2>&1; then
+    ip -4 -o addr show 2>/dev/null | awk '{print $4}'
+    ip -4 route show table all 2>/dev/null | awk '
+      $1 ~ /^(local|broadcast|unreachable|blackhole|prohibit|throw|multicast|anycast|nat)$/ { print $2; next }
+      $1 != "default" { print $1 }'
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    for id in $(docker network ls -q 2>/dev/null || true); do
+      name="$(docker network inspect -f '{{.Name}}' "$id" 2>/dev/null || true)"
+      [ -n "$name" ] && [ "$name" = "$exclude_net" ] && continue
+      subs="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$id" 2>/dev/null || true)"
+      for s in $subs; do printf '%s\n' "$s"; done
+    done
+  fi
+}
+
+ensure_sandbox_subnet(){
+  local file="${1:-.env}" net cur_sub cur_gw existing e sub gw used cand u conflict picked=""
+  net="$(env_get ARTEX_SANDBOX_NETWORK "$file")"; [ -n "$net" ] || net="artex-sandbox"
+
+  # 1. 用户已手动指定：尊重用户配置，只补齐缺失的网关地址。
+  cur_sub="$(env_get ARTEX_SANDBOX_SUBNET "$file")"
+  if [ -n "$cur_sub" ]; then
+    cur_gw="$(env_get ARTEX_SANDBOX_GATEWAY "$file")"
+    if [ -z "$cur_gw" ] && gw="$(cidr_first_host "$cur_sub")"; then
+      env_set ARTEX_SANDBOX_GATEWAY "$gw" "$file"
+    fi
+    return 0
+  fi
+  command -v docker >/dev/null 2>&1 || return 0
+
+  # 2. 沙箱网络已存在：沿用现有网段，避免升级时改网段导致网络需要重建。
+  existing="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}} {{end}}' "$net" 2>/dev/null || true)"
+  for e in $existing; do
+    sub="${e%%|*}"; gw="${e#*|}"
+    case "$sub" in *:*|"") continue ;; esac
+    cidr_range "$sub" >/dev/null 2>&1 || continue
+    [ -n "$gw" ] || gw="$(cidr_first_host "$sub")"
+    if [ "$sub" != "$ARTEX_DEFAULT_SANDBOX_SUBNET" ] || [ "$gw" != "$(cidr_first_host "$ARTEX_DEFAULT_SANDBOX_SUBNET")" ]; then
+      env_set ARTEX_SANDBOX_SUBNET "$sub" "$file"
+      env_set ARTEX_SANDBOX_GATEWAY "$gw" "$file"
+      ok_l "沿用已有沙箱网络 ${net} 的网段 ${sub}（网关 ${gw}）" "Reusing existing sandbox network ${net} subnet ${sub} (gateway ${gw})"
+    fi
+    return 0
+  done
+
+  # 3. 全新创建：从备选网段中挑第一个与本机网络不冲突的。
+  used="$(list_host_used_cidrs "$net")"
+  for cand in $ARTEX_SANDBOX_SUBNET_CANDIDATES; do
+    conflict=0
+    for u in $used; do
+      if cidr_overlaps "$cand" "$u"; then conflict=1; break; fi
+    done
+    if [ "$conflict" -eq 0 ]; then picked="$cand"; break; fi
+  done
+  if [ -z "$picked" ]; then
+    warn_l "所有备选沙箱网段都与本机网络冲突，将使用默认 ${ARTEX_DEFAULT_SANDBOX_SUBNET}；如启动失败，请在 .env 设置 ARTEX_SANDBOX_SUBNET / ARTEX_SANDBOX_GATEWAY" \
+           "All candidate sandbox subnets overlap host networks; falling back to ${ARTEX_DEFAULT_SANDBOX_SUBNET}. If startup fails, set ARTEX_SANDBOX_SUBNET / ARTEX_SANDBOX_GATEWAY in .env"
+    return 0
+  fi
+  if [ "$picked" != "$ARTEX_DEFAULT_SANDBOX_SUBNET" ]; then
+    gw="$(cidr_first_host "$picked")"
+    env_set ARTEX_SANDBOX_SUBNET "$picked" "$file"
+    env_set ARTEX_SANDBOX_GATEWAY "$gw" "$file"
+    warn_l "默认沙箱网段 ${ARTEX_DEFAULT_SANDBOX_SUBNET} 与本机已有网络冲突，已自动改用 ${picked}（网关 ${gw}）" \
+           "Default sandbox subnet ${ARTEX_DEFAULT_SANDBOX_SUBNET} overlaps an existing host network; switched to ${picked} (gateway ${gw})"
+  fi
+}
+
 prepare_env_for_docker(){
   local tag="${1:-}" file="${2:-.env}"
   init_base_env "$file"
@@ -254,6 +378,7 @@ prepare_env_for_docker(){
   env_set ARTEX_SANDBOX_MODE "docker" "$file"
   env_ensure ARTEX_SANDBOX_TRANSPARENT "true" "$file"
   env_ensure ARTEX_SANDBOX_ALLOW_NET_RAW "true" "$file"
+  ensure_sandbox_subnet "$file"
 
   local cur_data abs_data
   cur_data="$(env_get ARTEX_HOST_DATA_DIR "$file")"
@@ -605,10 +730,25 @@ restore_snapshot_images(){
       docker tag "$gw_rb" "${gw_rb%:*}:${cur_tag}" >/dev/null 2>&1 || true
     fi
   elif is_snapshot_tag "$cur_tag"; then
-    local fallback_gw="${orig_gw:-ruoji6/artex-gateway}:latest"
-    if docker image inspect "$fallback_gw" >/dev/null 2>&1; then
+    # 快照里没有网关镜像（例如从无网关的旧版本升级失败）：依次尝试本机已有的
+    # 当前目标版本、latest、以及任意一个本地网关镜像，避免 compose 去拉取/构建不存在的快照标签。
+    local gw_repo="${orig_gw:-ruoji6/artex-gateway}" fallback_gw="" cand
+    is_rollback_image_ref "$gw_repo" && gw_repo="ruoji6/artex-gateway"
+    for cand in \
+      "$( [ -n "$orig_tag" ] && ! is_snapshot_tag "$orig_tag" && printf '%s:%s' "$gw_repo" "$orig_tag" )" \
+      "${gw_repo}:latest" \
+      "$(docker images --format '{{.Repository}}:{{.Tag}}' "$gw_repo" 2>/dev/null | grep -v ':<none>$' | head -n 1 || true)"; do
+      [ -n "$cand" ] || continue
+      if docker image inspect "$cand" >/dev/null 2>&1; then fallback_gw="$cand"; break; fi
+    done
+    if [ -n "$fallback_gw" ]; then
       docker tag "$fallback_gw" "artex-rollback/gateway:${cur_tag}" >/dev/null 2>&1 || true
       env_set ARTEX_GATEWAY_IMAGE "artex-rollback/gateway" .env
+      ok_l "快照中无网关镜像，回滚时改用本机已有的 ${fallback_gw}" \
+           "Snapshot has no gateway image; using local ${fallback_gw} for rollback"
+    else
+      warn_l "快照中无网关镜像，且本机找不到可用的 artex-gateway 镜像，网关可能无法启动" \
+             "Snapshot has no gateway image and no local artex-gateway image was found; the gateway may fail to start"
     fi
   fi
 
@@ -675,7 +815,8 @@ rollback_to_snapshot(){
   fi
 
   info_l "启动服务（${COMPOSE_FILE} --remove-orphans）…" "Starting services (${COMPOSE_FILE} --remove-orphans)..."
-  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+  # 回滚只使用本机已有镜像，不在部署目录里尝试构建（非 git 部署没有 Dockerfile）。
+  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans --no-build
 
   if wait_for_health "$COMPOSE_FILE"; then
     ok_l "回滚完成 → http://localhost:8787" "Rollback complete -> http://localhost:8787"

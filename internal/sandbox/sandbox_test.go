@@ -252,3 +252,77 @@ func TestWrapPGIDCommandDoesNotDetachAndPropagatesExitCode(t *testing.T) {
 		t.Fatalf("expected pgid file to contain PID, got %q err=%v", string(pidBytes), rerr)
 	}
 }
+
+func TestIsSandboxSourceIPExemptsBridgeGateway(t *testing.T) {
+	type ipam = struct {
+		Subnet  string `json:"Subnet"`
+		Gateway string `json:"Gateway"`
+	}
+	cases := []struct {
+		name    string
+		configs []ipam
+		gwIP    string
+		want    map[string]bool
+	}{
+		{
+			name:    "default 172.30 subnet",
+			configs: []ipam{{"172.30.0.0/16", "172.30.0.1"}},
+			gwIP:    "172.30.0.1",
+			want: map[string]bool{
+				"172.30.0.1:51234": false, // host reaching artex via sandbox bridge (Docker 28 port publish)
+				"172.30.0.2:40000": true,
+				"172.30.5.9:40000": true,
+				"127.0.0.1:40000":  false,
+				"10.211.55.18:80":  false,
+				"172.19.0.1:40000": false,
+			},
+		},
+		{
+			name:    "custom 192.168 subnet",
+			configs: []ipam{{"192.168.50.0/24", "192.168.50.1"}},
+			gwIP:    "192.168.50.1",
+			want: map[string]bool{
+				"192.168.50.1:1234":  false,
+				"192.168.50.7:1234":  true,
+				"172.30.0.1:1234":    false,
+				"192.168.51.10:1234": false,
+			},
+		},
+		{
+			name:    "dual stack IPv4 + IPv6",
+			configs: []ipam{{"fd00:a7e::/64", "fd00:a7e::1"}, {"10.233.0.0/16", "10.233.0.1"}},
+			gwIP:    "10.233.0.1",
+			want: map[string]bool{
+				"10.233.0.1:1":     false,
+				"[fd00:a7e::1]:1":  false,
+				"10.233.1.2:1":     true,
+				"[fd00:a7e::22]:1": true,
+			},
+		},
+		{
+			name:    "gateway omitted by Docker",
+			configs: []ipam{{"10.88.0.0/16", ""}},
+			gwIP:    "10.88.0.1",
+			want: map[string]bool{
+				"10.88.0.1:1": false,
+				"10.88.0.2:1": true,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Manager{cfg: Config{Mode: ModeDocker}, docker: &dockerClient{}}
+			info := &dockerNetworkInspect{}
+			info.IPAM.Config = append(info.IPAM.Config, tc.configs...)
+			m.recordNetworkCIDRs(info)
+			if got := m.GatewayIP(); got != tc.gwIP {
+				t.Errorf("GatewayIP() = %q, want %q", got, tc.gwIP)
+			}
+			for addr, want := range tc.want {
+				if got := m.IsSandboxSourceIP(addr); got != want {
+					t.Errorf("IsSandboxSourceIP(%q) = %v, want %v", addr, got, want)
+				}
+			}
+		})
+	}
+}

@@ -54,6 +54,9 @@ type Manager struct {
 	netCIDRMu sync.RWMutex
 	netCIDRs  []*net.IPNet
 	gatewayIP string
+	// All bridge gateway addresses (IPv4 + IPv6). These belong to the host, not to
+	// sandbox containers, and are exempt from IsSandboxSourceIP.
+	gatewayIPs []net.IP
 
 	// Real-time container IP -> sandbox owner identity map for SNAT-free traffic attribution (#218).
 	ipMu  sync.RWMutex
@@ -273,6 +276,15 @@ func (m *Manager) IsSandboxSourceIP(remoteAddr string) bool {
 	}
 	m.netCIDRMu.RLock()
 	defer m.netCIDRMu.RUnlock()
+	// The bridge gateway address belongs to the host, never to a sandbox container.
+	// Some Docker versions (e.g. 28.x) route a published port to the artex endpoint on
+	// the sandbox bridge, so host-local requests to 127.0.0.1:8787 (update.sh health
+	// check, artex-gateway policy sync) arrive with this source address.
+	for _, gw := range m.gatewayIPs {
+		if gw.Equal(ip) {
+			return false
+		}
+	}
 	for _, n := range m.netCIDRs {
 		if n.Contains(ip) {
 			return true
@@ -536,17 +548,32 @@ func (m *Manager) recordNetworkCIDRs(netInfo *dockerNetworkInspect) {
 		return
 	}
 	var cidrs []*net.IPNet
+	var gateways []net.IP
 	var gateway string
 	for _, c := range netInfo.IPAM.Config {
-		if _, ipnet, err := net.ParseCIDR(strings.TrimSpace(c.Subnet)); err == nil {
+		_, ipnet, err := net.ParseCIDR(strings.TrimSpace(c.Subnet))
+		if err == nil {
 			cidrs = append(cidrs, ipnet)
 		}
-		if gateway == "" && strings.TrimSpace(c.Gateway) != "" {
-			gateway = strings.TrimSpace(c.Gateway)
+		gw := strings.TrimSpace(c.Gateway)
+		if gw == "" && ipnet != nil {
+			// Docker defaults the bridge gateway to the first host address of the subnet.
+			first := make(net.IP, len(ipnet.IP))
+			copy(first, ipnet.IP)
+			first[len(first)-1]++
+			gw = first.String()
+		}
+		if ip := net.ParseIP(gw); ip != nil {
+			gateways = append(gateways, ip)
+			// Prefer an IPv4 gateway for GatewayIP() (proxy URL / iptables helpers).
+			if gateway == "" || (ip.To4() != nil && net.ParseIP(gateway).To4() == nil) {
+				gateway = gw
+			}
 		}
 	}
 	m.netCIDRMu.Lock()
 	m.netCIDRs = cidrs
+	m.gatewayIPs = gateways
 	if gateway != "" {
 		m.gatewayIP = gateway
 	}
