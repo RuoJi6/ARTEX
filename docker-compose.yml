@@ -119,10 +119,12 @@ services:
       - NET_RAW
     devices:
       - /dev/net/tun:/dev/net/tun
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       TZ: Asia/Shanghai
-      ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
-      ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      ARTEX_GATEWAY_CONTROL_URL: ${ARTEX_GATEWAY_CONTROL_URL:-http://127.0.0.1:8787}
+      ARTEX_GATEWAY_MITM_ADDR: ${ARTEX_GATEWAY_MITM_ADDR:-127.0.0.1:8788}
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
       ARTEX_GATEWAY_MODE: ${ARTEX_GATEWAY_MODE:-tun}
       ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}

@@ -12,6 +12,15 @@
 # (used on teardown or rollback).
 set -eu
 
+if [ "$(uname -s)" != "Linux" ]; then
+  if [ "${1:-}" = "--cleanup" ]; then
+    echo "sandbox firewall cleanup skipped on non-Linux host ($(uname -s))"
+    exit 0
+  fi
+  echo "artex-sandbox-firewall.sh applies host iptables rules on Linux Docker hosts; on $(uname -s) Docker VMs, artex-gateway manages bridge rules inside the Linux VM automatically." >&2
+  exit 0
+fi
+
 sandbox_net="${ARTEX_SANDBOX_NETWORK:-artex-sandbox}"
 tun_dev="${ARTEX_GATEWAY_TUN:-artex-tun0}"
 tun_table="${ARTEX_GATEWAY_ROUTE_TABLE:-218}"

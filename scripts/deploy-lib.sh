@@ -296,14 +296,70 @@ cidr_first_host(){
   int_to_ipv4 $(( ${r% *} + 1 ))
 }
 
+# 解析 BSD / macOS 的 ifconfig 与 netstat -rn -f inet 输出为 IPv4 CIDR / 主机地址。
+list_bsd_used_cidrs(){
+  if command -v ifconfig >/dev/null 2>&1; then
+    ifconfig -a 2>/dev/null | awk '
+      function hex_bits(h,    i, c, b) {
+        h = tolower(h); sub(/^0x/, "", h); b = 0
+        for (i = 1; i <= length(h); i++) {
+          c = substr(h, i, 1)
+          if (c == "f") b += 4; else if (c == "e") b += 3; else if (c == "c") b += 2; else if (c == "8") b += 1
+        }
+        return b
+      }
+      function dec_bits(m,    n, a, i, o, b) {
+        n = split(m, a, "."); if (n != 4) return -1; b = 0
+        for (i = 1; i <= 4; i++) {
+          o = a[i] + 0
+          if (o == 255) b += 8; else if (o == 254) b += 7; else if (o == 252) b += 6; else if (o == 248) b += 5
+          else if (o == 240) b += 4; else if (o == 224) b += 3; else if (o == 192) b += 2; else if (o == 128) b += 1
+        }
+        return b
+      }
+      $1 == "inet" {
+        ip = $2; bits = -1
+        for (i = 3; i < NF; i++) {
+          if ($i == "netmask") {
+            nm = $(i + 1)
+            if (nm ~ /^0[xX][0-9a-fA-F]+$/) bits = hex_bits(nm); else bits = dec_bits(nm)
+            break
+          }
+        }
+        if (bits >= 0 && bits <= 32) print ip "/" bits
+      }
+    '
+  fi
+  if command -v netstat >/dev/null 2>&1; then
+    netstat -rn -f inet 2>/dev/null | awk '
+      $1 ~ /^[0-9]+(\.[0-9]+){0,3}(\/[0-9]+)?$/ {
+        dst = $1; bits = ""
+        if (index(dst, "/") > 0) {
+          bits = substr(dst, index(dst, "/") + 1)
+          dst = substr(dst, 1, index(dst, "/") - 1)
+        }
+        n = split(dst, a, ".")
+        if (bits == "") {
+          if (n == 4) { print dst; next }
+          bits = n * 8
+        }
+        while (n < 4) { dst = dst ".0"; n++ }
+        print dst "/" bits
+      }
+    '
+  fi
+}
+
 # 列出本机已占用的 IPv4 网段：网卡地址、路由表、已有 Docker 网络（排除沙箱网络自身）。
 list_host_used_cidrs(){
   local exclude_net="${1:-}" id name subs s
-  if command -v ip >/dev/null 2>&1; then
+  if command -v ip >/dev/null 2>&1 && ip -4 -o addr show >/dev/null 2>&1; then
     ip -4 -o addr show 2>/dev/null | awk '{print $4}'
     ip -4 route show table all 2>/dev/null | awk '
       $1 ~ /^(local|broadcast|unreachable|blackhole|prohibit|throw|multicast|anycast|nat)$/ { print $2; next }
       $1 != "default" { print $1 }'
+  else
+    list_bsd_used_cidrs
   fi
   if command -v docker >/dev/null 2>&1; then
     for id in $(docker network ls -q 2>/dev/null || true); do
@@ -313,6 +369,33 @@ list_host_used_cidrs(){
       for s in $subs; do printf '%s\n' "$s"; done
     done
   fi
+}
+
+# ── Docker 守护进程环境与透明网关可用性检测 ──────────────────────────────
+is_local_docker_host(){
+  case "${DOCKER_HOST:-}" in
+    ""|unix://*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+docker_daemon_ostype(){
+  command -v docker >/dev/null 2>&1 || return 0
+  docker info --format '{{.OSType}}' 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -d ' \t\r\n' || true
+}
+
+docker_daemon_os(){
+  command -v docker >/dev/null 2>&1 || return 0
+  docker info --format '{{.OperatingSystem}}' 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
+}
+
+is_transparent_enabled(){
+  local file="${1:-.env}" raw
+  raw="$(printf '%s' "$(env_get ARTEX_SANDBOX_TRANSPARENT "$file")" | tr '[:upper:]' '[:lower:]')"
+  case "$raw" in
+    0|false|no|off) return 1 ;;
+    *) return 0 ;;
+  esac
 }
 
 ensure_sandbox_subnet(){
@@ -369,14 +452,32 @@ ensure_sandbox_subnet(){
 }
 
 prepare_env_for_docker(){
-  local tag="${1:-}" file="${2:-.env}"
+  local tag="${1:-}" file="${2:-.env}" daemon_os
   init_base_env "$file"
   unpin_rollback_env "$file"
   env_ensure ARTEX_IMAGE "ruoji6/artex" "$file"
   env_ensure ARTEX_GATEWAY_IMAGE "ruoji6/artex-gateway" "$file"
   env_ensure ARTEX_SANDBOX_IMAGE "ruoji6/artex-sandbox:latest" "$file"
   env_set ARTEX_SANDBOX_MODE "docker" "$file"
-  env_ensure ARTEX_SANDBOX_TRANSPARENT "true" "$file"
+  # 若上次因缺少 /dev/net/tun 或宿主机网桥被脚本自动降级，重新评估当前运行环境。
+  if [ "$(env_get ARTEX_GATEWAY_AUTO_DISABLED "$file")" = "1" ]; then
+    env_set ARTEX_SANDBOX_TRANSPARENT "true" "$file"
+    env_set ARTEX_GATEWAY_AUTO_DISABLED "0" "$file"
+  else
+    env_ensure ARTEX_SANDBOX_TRANSPARENT "true" "$file"
+  fi
+  if [ "$(uname -s)" = "Linux" ] && is_local_docker_host && [ ! -e /dev/net/tun ] && is_transparent_enabled "$file"; then
+    env_set ARTEX_SANDBOX_TRANSPARENT "false" "$file"
+    env_set ARTEX_GATEWAY_AUTO_DISABLED "1" "$file"
+  fi
+  daemon_os="$(docker_daemon_os)"
+  case "$daemon_os" in
+    *"Docker Desktop"*)
+      # Docker Desktop 的 Linux VM 默认不在 VM 127.0.0.1 上暴露已发布端口，改经 host.docker.internal 访问主控与抓包代理。
+      env_ensure ARTEX_GATEWAY_CONTROL_URL "http://host.docker.internal:8787" "$file"
+      env_ensure ARTEX_GATEWAY_MITM_ADDR "host.docker.internal:8788" "$file"
+      ;;
+  esac
   env_ensure ARTEX_SANDBOX_ALLOW_NET_RAW "true" "$file"
   ensure_sandbox_subnet "$file"
 
@@ -443,21 +544,97 @@ prepare_migrated_workspaces(){
   done
 }
 
-# Docker 部署环境预检（Linux /dev/net/tun 等）
+# Docker 部署环境预检（容器内核类型、Linux VM 兼容模式与 /dev/net/tun 检测）
 preflight_docker(){
-  local os_name
+  local os_name daemon_ostype daemon_os
   os_name="$(uname -s)"
+  daemon_ostype="$(docker_daemon_ostype)"
+  daemon_os="$(docker_daemon_os)"
+
+  if [ -n "$daemon_ostype" ] && [ "$daemon_ostype" != "linux" ]; then
+    die_l "检测到当前 Docker 容器模式为 ${daemon_ostype}（非 Linux 容器）。请先将 Docker 切换为 Linux 容器模式后重试。" \
+          "Detected Docker container OS '${daemon_ostype}' (non-Linux). Switch Docker to Linux containers and retry."
+  fi
+
   if [ "$os_name" != "Linux" ]; then
-    warn_l "检测到当前宿主机为 ${os_name}（非 Linux）。透明网关（artex-gateway）需要 Linux 宿主机网络栈与 /dev/net/tun。" \
-           "Detected host OS ${os_name} (non-Linux). The transparent gateway (artex-gateway) requires Linux host networking and /dev/net/tun."
-    if [ "${ARTEX_NONINTERACTIVE:-0}" != "1" ]; then
-      is_yes "$(ask_l '仍继续部署? (y/n)' 'Continue deployment anyway? (y/n)' n)" || die_l "已取消部署" "Deployment cancelled"
-    fi
+    case "$daemon_os" in
+      *"Docker Desktop"*)
+        info_l "检测到宿主机为 ${os_name}（${daemon_os} Linux VM）：已启用跨平台兼容模式（自动适配 host.docker.internal 网关通信与 VM 网络栈检测）" \
+               "Detected ${os_name} host (${daemon_os} Linux VM): cross-platform mode enabled (auto-configuring host.docker.internal gateway endpoint and VM network stack check)"
+        ;;
+      *)
+        ok_l "检测到宿主机为 ${os_name}，Docker 运行于 Linux 容器环境（${daemon_os:-Linux VM}），透明网关将在 Linux VM 网络栈内运行" \
+             "Detected ${os_name} host with Linux Docker runtime (${daemon_os:-Linux VM}); transparent gateway will run inside the Linux VM network stack"
+        ;;
+    esac
     return 0
   fi
-  if [ ! -e /dev/net/tun ]; then
-    warn_l "宿主机未发现 /dev/net/tun：artex-gateway 启动时可能无法开启 TUN 模式（请确认内核加载 tun 模块）。" \
-           "/dev/net/tun not found on host: artex-gateway may not enable TUN mode (ensure the tun kernel module is loaded)."
+
+  if is_local_docker_host && [ ! -e /dev/net/tun ]; then
+    warn_l "宿主机未发现 /dev/net/tun：将自动回退为显式代理沙箱模式（跳过 artex-gateway，保留容器隔离与 HTTP/HTTPS 抓包代理）。如需全流量透明网关，请加载内核 tun 模块。" \
+           "/dev/net/tun not found on host: falling back to explicit-proxy sandbox mode (skipping artex-gateway while keeping container isolation and HTTP/HTTPS MITM proxy). Load the tun kernel module for full transparent gateway."
+  fi
+}
+
+# 在目标 Docker 守护进程的 host 网络命名空间内探测透明网关所需能力（/dev/net/tun 与宿主机网桥可见性）。
+probe_gateway_support(){
+  local file="${1:-.env}" gw_repo gw_tag gw_img daemon_os require_bridge=0
+  if [ "$(uname -s)" = "Linux" ] && is_local_docker_host && [ ! -e /dev/net/tun ]; then
+    return 1
+  fi
+  gw_repo="$(env_get ARTEX_GATEWAY_IMAGE "$file")"; [ -n "$gw_repo" ] || gw_repo="ruoji6/artex-gateway"
+  gw_tag="$(env_get ARTEX_TAG "$file")"; [ -n "$gw_tag" ] || gw_tag="latest"
+  gw_img="${gw_repo}:${gw_tag}"
+  if ! docker image inspect "$gw_img" >/dev/null 2>&1; then
+    return 0
+  fi
+  daemon_os="$(docker_daemon_os)"
+  case "$daemon_os" in
+    *"Docker Desktop"*) require_bridge=1 ;;
+  esac
+  # Docker Desktop 开启 L4 "Enable host networking" 或 ECI 时，--network host 无法看到宿主机 docker0/br-* 网桥或无法挂载 /dev/net/tun。
+  if ! docker run --rm --network host --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
+    --entrypoint sh "$gw_img" -c '
+      [ -c /dev/net/tun ] || exit 1
+      if [ "'"$require_bridge"'" = "1" ]; then
+        for d in /sys/class/net/*/bridge; do
+          [ -d "$d" ] && exit 0
+        done
+        exit 2
+      fi
+      exit 0
+    ' >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+configure_gateway_runtime(){
+  local file="${1:-.env}"
+  is_transparent_enabled "$file" || return 0
+  if ! probe_gateway_support "$file"; then
+    warn_l "当前 Docker 运行时无法在 host 网络命名空间访问 /dev/net/tun 或宿主机网桥（如 Docker Desktop 开启了 Enable host networking / ECI，或内核未启用 tun），已自动回退为显式代理沙箱模式（跳过 artex-gateway，保留独立沙箱隔离与 HTTP/HTTPS 抓包代理）" \
+           "Current Docker runtime cannot access /dev/net/tun or host bridges in host network mode (e.g. Docker Desktop 'Enable host networking' / ECI enabled, or missing tun module); falling back to explicit-proxy sandbox mode (skipping artex-gateway while keeping sandbox isolation and HTTP/HTTPS MITM proxy)"
+    env_set ARTEX_SANDBOX_TRANSPARENT "false" "$file"
+    env_set ARTEX_GATEWAY_AUTO_DISABLED "1" "$file"
+  fi
+}
+
+compose_up_services(){
+  local file="${1:-$COMPOSE_FILE}" no_build="${2:-}"
+  if is_transparent_enabled .env; then
+    if [ "$no_build" = "--no-build" ]; then
+      docker compose -f "$file" up -d --remove-orphans --no-build
+    else
+      docker compose -f "$file" up -d --remove-orphans
+    fi
+  else
+    docker compose -f "$file" rm -sf artex-gateway >/dev/null 2>&1 || true
+    if [ "$no_build" = "--no-build" ]; then
+      docker compose -f "$file" up -d --remove-orphans --no-build postgres docker-socket-proxy artex
+    else
+      docker compose -f "$file" up -d --remove-orphans postgres docker-socket-proxy artex
+    fi
   fi
 }
 
@@ -503,8 +680,8 @@ stop_sandbox_runtime(){
     fi
   fi
 
-  # 兜底清理可能残留的宿主机路由/iptables 规则（如网关曾被强制 kill）。
-  if [ -x scripts/artex-sandbox-firewall.sh ]; then
+  # 兜底清理可能残留的 Linux 宿主机路由/iptables 规则（如网关曾被强制 kill）。
+  if [ "$(uname -s)" = "Linux" ] && [ -x scripts/artex-sandbox-firewall.sh ]; then
     if [ "$(id -u)" -eq 0 ]; then
       ./scripts/artex-sandbox-firewall.sh --cleanup >/dev/null 2>&1 || true
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
@@ -737,7 +914,7 @@ restore_snapshot_images(){
     if [ -n "$cur_tag" ] && [ "$cur_tag" != "${gw_rb##*:}" ]; then
       docker tag "$gw_rb" "${gw_rb%:*}:${cur_tag}" >/dev/null 2>&1 || true
     fi
-  elif is_snapshot_tag "$cur_tag"; then
+  elif is_snapshot_tag "$cur_tag" && is_transparent_enabled .env; then
     # 快照里没有网关镜像（例如从无网关的旧版本升级失败）：依次尝试本机已有的
     # 当前目标版本、latest、以及任意一个本地网关镜像，避免 compose 去拉取/构建不存在的快照标签。
     local gw_repo="${orig_gw:-ruoji6/artex-gateway}" fallback_gw="" cand
@@ -824,7 +1001,7 @@ rollback_to_snapshot(){
 
   info_l "启动服务（${COMPOSE_FILE} --remove-orphans）…" "Starting services (${COMPOSE_FILE} --remove-orphans)..."
   # 回滚只使用本机已有镜像，不在部署目录里尝试构建（非 git 部署没有 Dockerfile）。
-  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans --no-build
+  compose_up_services "$COMPOSE_FILE" --no-build
 
   if wait_for_health "$COMPOSE_FILE"; then
     ok_l "回滚完成 → http://localhost:8787" "Rollback complete -> http://localhost:8787"
@@ -841,9 +1018,15 @@ pull_docker_images(){
     info_l "已跳过镜像拉取（ARTEX_SKIP_PULL=1）" "Skipped image pull (ARTEX_SKIP_PULL=1)"
     return 0
   fi
-  info_l "拉取镜像（artex / artex-gateway / docker-socket-proxy / postgres）…" \
-         "Pulling images (artex / artex-gateway / docker-socket-proxy / postgres)..."
-  docker compose -f "$COMPOSE_FILE" pull
+  if is_transparent_enabled .env; then
+    info_l "拉取镜像（artex / artex-gateway / docker-socket-proxy / postgres）…" \
+           "Pulling images (artex / artex-gateway / docker-socket-proxy / postgres)..."
+    docker compose -f "$COMPOSE_FILE" pull
+  else
+    info_l "拉取镜像（artex / docker-socket-proxy / postgres）…" \
+           "Pulling images (artex / docker-socket-proxy / postgres)..."
+    docker compose -f "$COMPOSE_FILE" pull postgres docker-socket-proxy artex
+  fi
   sbx_img="$(env_get ARTEX_SANDBOX_IMAGE .env)"
   [ -n "$sbx_img" ] || sbx_img="ruoji6/artex-sandbox:latest"
   info_l "拉取沙箱执行镜像（${sbx_img}）…" "Pulling sandbox worker image (${sbx_img})..."
@@ -854,8 +1037,9 @@ deploy_with_rollback(){
   local snap_id="${1:-}"
 
   pull_docker_images
+  configure_gateway_runtime .env
   info_l "启动服务（${COMPOSE_FILE}）…" "Starting services (${COMPOSE_FILE})..."
-  if ! docker compose -f "$COMPOSE_FILE" up -d --remove-orphans || ! wait_for_health "$COMPOSE_FILE"; then
+  if ! compose_up_services "$COMPOSE_FILE" || ! wait_for_health "$COMPOSE_FILE"; then
     warn_l "新版本启动或健康检查失败！" "New version failed to start or pass health check!"
     if [ -n "$snap_id" ] && [ -f "${DEPLOY_SNAP_DIR}/${snap_id}/meta.env" ]; then
       warn_l "正在自动回滚到操作前快照 ${snap_id}…" "Automatically rolling back to pre-upgrade snapshot ${snap_id}..."
