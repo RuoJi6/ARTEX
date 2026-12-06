@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -125,7 +126,14 @@ func main() {
 	buf := &eventBuffer{}
 	state := traffic.NewRemotePolicyState(token, buf.addFlow, buf.addDNS, buf.addBlock)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	httpClient := &http.Client{Timeout: 5 * time.Second}
+	controlURL, mitmAddr = resolveGatewayEndpoints(
+		ctx, httpClient, net.DefaultResolver.LookupHost,
+		controlURL, mitmAddr, gatewayID, token, "host.docker.internal", 6*time.Second,
+	)
 	syncPolicy := func() {
 		req, err := http.NewRequest(http.MethodGet, controlURL+"/api/internal/gateway/policy?gateway_id="+gatewayID, nil)
 		if err != nil {
@@ -270,9 +278,6 @@ func main() {
 	if netstackGW != nil {
 		netstackGW.Start()
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	policyTicker := time.NewTicker(2 * time.Second)
 	flushTicker := time.NewTicker(500 * time.Millisecond)

@@ -29,8 +29,8 @@ ensure_docker(){
       else
         die_l "请自行安装 docker 后重试" "Please install Docker manually and retry"
       fi ;;
-    Darwin) die_l "macOS 请安装 Docker Desktop：https://www.docker.com/products/docker-desktop/" \
-                  "On macOS, please install Docker Desktop: https://www.docker.com/products/docker-desktop/" ;;
+    Darwin) die_l "macOS 请安装 Docker Desktop 或 OrbStack：https://www.docker.com/products/docker-desktop/ 或 https://orbstack.dev/" \
+                  "On macOS, please install Docker Desktop or OrbStack: https://www.docker.com/products/docker-desktop/ or https://orbstack.dev/" ;;
     *)      die_l "请自行安装 docker 后重试" "Please install Docker manually and retry" ;;
   esac
 }
@@ -54,8 +54,9 @@ install_docker(){
   fi
 
   pull_docker_images
+  configure_gateway_runtime .env
   info_l "启动服务（${COMPOSE_FILE}）…" "Starting services (${COMPOSE_FILE})..."
-  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+  compose_up_services "$COMPOSE_FILE"
   wait_for_health "$COMPOSE_FILE" || warn_l "服务仍在启动中，请执行 docker compose -f ${COMPOSE_FILE} logs -f artex 观察" \
                                             "Service is still starting; watch logs with: docker compose -f ${COMPOSE_FILE} logs -f artex"
 
