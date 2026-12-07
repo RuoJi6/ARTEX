@@ -23,21 +23,56 @@ import (
 	"golang.org/x/net/html"
 )
 
+// TargetGuard reports a non-empty reason when rawURL must not be fetched. The
+// host installs one so the operator's egress policy reaches WebFetch, which
+// otherwise connects directly (no proxy, or the direct fallback below).
+type TargetGuard func(ctx context.Context, rawURL string) string
+
 // New keeps the SDK's schema, permission checks and tool metadata.
 func New(cfg actool.WebFetchConfig) actool.CoreTool {
+	return NewGuarded(cfg, nil)
+}
+
+// NewGuarded is New with an optional destination guard. When guard is non-nil it
+// runs before the request is sent and again on every redirect hop; a non-empty
+// reason refuses the fetch and is reported to the model as a tool error.
+func NewGuarded(cfg actool.WebFetchConfig, guard TargetGuard) actool.CoreTool {
 	base := actool.NewWebFetch(cfg)
 	return actool.Build(actool.Spec{
 		Name: base.Name(), Description: base.Description(), Prompt: base.Prompt(),
 		Schema: base.InputSchema(), Permissions: base.CheckPermissions,
 		ReadOnly: base.IsReadOnly, Concurrent: base.IsConcurrencySafe,
-		Run: webFetchRunner(cfg),
+		Run: webFetchRunner(cfg, guard),
 	})
+}
+
+// maxFetchRedirects bounds how many redirects a fetch may follow. It matches
+// net/http's default so destinations the guard allows behave as before.
+const maxFetchRedirects = 10
+
+// guardRedirects re-runs guard on each redirect hop.
+func guardRedirects(guard TargetGuard) func(*http.Request, []*http.Request) error {
+	if guard == nil {
+		return nil
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxFetchRedirects {
+			return fmt.Errorf("重定向次数过多（上限 %d）", maxFetchRedirects)
+		}
+		if req != nil && req.URL != nil {
+			if reason := guard(req.Context(), req.URL.String()); reason != "" {
+				return fmt.Errorf("重定向目标被拦截: %s", reason)
+			}
+		}
+		return nil
+	}
 }
 
 const maxFetchBytes = 2 << 20 // 2 MiB
 
-// newFetchClient returns an HTTP client honoring the proxy / TLS config.
-func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
+// newFetchClient returns an HTTP client honoring the proxy / TLS config and
+// the destination guard.
+func newFetchClient(cfg actool.WebFetchConfig, guard TargetGuard) *http.Client {
 	tr := &http.Transport{}
 	if cfg.Proxy != "" {
 		if pu, err := url.Parse(cfg.Proxy); err == nil {
@@ -60,7 +95,7 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: guardRedirects(guard)}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -121,15 +156,17 @@ func staticAssetExt(rawURL string) string {
 	return ""
 }
 
-func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-	client := newFetchClient(cfg)
+func webFetchRunner(cfg actool.WebFetchConfig, guard TargetGuard) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+	client := newFetchClient(cfg, guard)
 	// direct is the no-proxy fallback used when a proxied fetch fails for a
 	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2 mismatch):
 	// it bypasses the configured proxy so a recording/MITM hiccup doesn't fail an
 	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
 	var direct *http.Client
 	if cfg.Proxy != "" {
-		direct = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
+		// Same guard: the fallback deliberately bypasses the proxy, so it must
+		// not also bypass the destination policy.
+		direct = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS}, guard)
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {
@@ -141,6 +178,11 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		}
 		if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
 			return actool.Errorf("Error: url must start with http:// or https://"), nil
+		}
+		if guard != nil {
+			if reason := guard(ctx, in.URL); reason != "" {
+				return actool.Errorf("Error: " + reason), nil
+			}
 		}
 		if ext := staticAssetExt(in.URL); ext != "" {
 			return actool.Errorf("Error: WebFetch does not fetch static assets (" + ext + " file). It reads HTML pages, documentation, and API responses — not linked resources like scripts, styles, images, or fonts. Fetch the page that references this asset instead."), nil
