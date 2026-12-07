@@ -215,6 +215,7 @@ case "${1:-}" in
       cid-gw:*Config.Image*)    echo "ruoji6/artex-gateway:latest" ;;
       cid-gw:*.Image*)          echo "sha256:old0332gw" ;;
       cid-pg:*State.Running*)   echo "true" ;;
+      cid-dsp:*Config.Image*)   [ -f "$STATE/dsp_image_ref" ] && cat "$STATE/dsp_image_ref" || echo "ruoji6/artex:latest" ;;
     esac
     exit 0 ;;
   exec)
@@ -248,6 +249,19 @@ chmod +x "$BIN_STUB/ip"
 cat > "$BIN_STUB/curl" <<'STUB'
 #!/usr/bin/env bash
 STATE="$ARTEX_TEST_STUB_STATE"
+printf '%s\n' "$*" >> "$STATE/curl.log"
+# Simulate real curl behavior: if proxy env is set and caller forgot --noproxy '*', fail!
+has_noproxy=0
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--noproxy" ] && [ "$arg" = "*" ]; then
+    has_noproxy=1
+  fi
+  prev="$arg"
+done
+if [ -n "${http_proxy:-}${HTTP_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ] && [ "$has_noproxy" -ne 1 ]; then
+  exit 28
+fi
 mode="$(cat "$STATE/health_mode")"
 if [ "$mode" = "fail-once" ]; then
   printf 'ok\n' > "$STATE/health_mode"
@@ -579,5 +593,33 @@ if ( cd "$BAD_COMPOSE_DIR" && . "$REPO_ROOT/scripts/deploy-lib.sh" && validate_s
   fail "validate_sandbox_compose must reject docker-socket-proxy attached to artex-sandbox"
 fi
 pass "hardened docker-socket-proxy compose invariants and upgrade guards"
+
+# 6. wait_for_health must bypass http_proxy/all_proxy via --noproxy '*'
+(
+  cd "$WORK"
+  printf 'ok\n' > "$STATE_STUB/health_mode"
+  http_proxy="http://192.0.2.1:5330" https_proxy="http://192.0.2.1:5330" all_proxy="socks5://192.0.2.1:5330" \
+    PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && wait_for_health docker-compose.yml 6 http://127.0.0.1:8787/api/health'
+) >/dev/null
+assert_contains "$STATE_STUB/curl.log" "--noproxy *" "wait_for_health must pass --noproxy '*' to curl"
+pass "wait_for_health bypasses shell proxy env vars with --noproxy '*'"
+
+# 7. create_deploy_snapshot preserves docker-compose.yml.bak when upgrading from legacy tecnativa proxy
+(
+  cd "$WORK"
+  printf 'tecnativa/docker-socket-proxy:latest\n' > "$STATE_STUB/dsp_image_ref"
+  cat > docker-compose.yml.bak <<'YAML'
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+YAML
+  snap_legacy="$(PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && create_deploy_snapshot upgrade 1')"
+  assert_contains ".artex-deploy/snapshots/${snap_legacy}/docker-compose.yml" "tecnativa/docker-socket-proxy" \
+    "snapshot must keep legacy compose from .bak while legacy tecnativa container is still running"
+  rm -f docker-compose.yml.bak "$STATE_STUB/dsp_image_ref"
+)
+pass "create_deploy_snapshot preserves matching legacy compose for safe rollback"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

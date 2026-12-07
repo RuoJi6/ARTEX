@@ -589,13 +589,16 @@ apply_sandbox_firewall(){
 # ── 服务健康检查 ─────────────────────────────────────────────────────────
 wait_for_health(){
   local compose_file="$1" timeout_s="${2:-$HEALTH_CHECK_TIMEOUT}" url="${3:-$HEALTH_CHECK_URL}"
-  local elapsed=0 cid="" state=""
+  local start_ts now_ts elapsed=0 cid="" state=""
   if [ "${ARTEX_SKIP_HEALTH:-0}" = "1" ]; then
     return 0
   fi
+  start_ts="$(date +%s)"
   info_l "等待服务就绪（${url}，超时 ${timeout_s}s）…" "Waiting for service readiness (${url}, timeout ${timeout_s}s)..."
   while [ "$elapsed" -lt "$timeout_s" ]; do
-    if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
+    # 强制 --noproxy '*'：宿主机常配 http_proxy/all_proxy，若不绕过代理，
+    # 探测 127.0.0.1:8787 会被发到远端代理超时并误触发自动回滚。
+    if command -v curl >/dev/null 2>&1 && curl --noproxy '*' -fsS --max-time 3 "$url" >/dev/null 2>&1; then
       ok_l "健康检查通过：${url}" "Health check passed: ${url}"
       return 0
     fi
@@ -607,8 +610,12 @@ wait_for_health(){
         return 1
       fi
     fi
+    now_ts="$(date +%s)"
+    elapsed=$((now_ts - start_ts))
+    [ "$elapsed" -lt "$timeout_s" ] || break
     sleep 2
-    elapsed=$((elapsed + 2))
+    now_ts="$(date +%s)"
+    elapsed=$((now_ts - start_ts))
   done
   warn_l "等待 ${url} 就绪超时（${timeout_s}s）" "Timed out waiting for ${url} (${timeout_s}s)"
   return 1
@@ -656,8 +663,24 @@ create_deploy_snapshot(){
   mkdir -p "$snap_dir"
 
   [ -f .env ] && cp .env "${snap_dir}/dot.env"
-  [ -f "$COMPOSE_FILE" ] && cp "$COMPOSE_FILE" "${snap_dir}/docker-compose.yml"
-
+  local snap_compose_src="$COMPOSE_FILE"
+  # 非 git 升级命令会先备份旧 compose 到 docker-compose.yml.bak 再下载新版 compose；
+  # 若当前运行的 docker-socket-proxy 仍是旧版 tecnativa 镜像，但工作区 compose 已切到
+  # 内置 docker-proxy，快照必须保留 .bak 中的旧 compose，否则回滚到旧版 artex 镜像会因无
+  # docker-proxy 子命令而启动崩溃。
+  if [ -f "${COMPOSE_FILE}.bak" ] && [ -f "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
+    local dsp_cid="" dsp_img=""
+    dsp_cid="$(find_service_cid docker-socket-proxy "$COMPOSE_FILE")"
+    if [ -n "$dsp_cid" ]; then
+      dsp_img="$(docker inspect --format '{{.Config.Image}}' "$dsp_cid" 2>/dev/null || true)"
+    fi
+    if printf '%s' "$dsp_img" | grep -qi 'tecnativa/docker-socket-proxy' \
+       && grep -q 'docker-proxy' "$COMPOSE_FILE" \
+       && grep -qi 'tecnativa/docker-socket-proxy' "${COMPOSE_FILE}.bak"; then
+      snap_compose_src="${COMPOSE_FILE}.bak"
+    fi
+  fi
+  [ -f "$snap_compose_src" ] && cp "$snap_compose_src" "${snap_dir}/docker-compose.yml"
   if command -v docker >/dev/null 2>&1; then
     artex_cid="$(find_service_cid artex)"
     if [ -n "$artex_cid" ]; then
