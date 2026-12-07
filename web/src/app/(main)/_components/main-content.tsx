@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
+import { SparklesIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { LanguageSwitcher } from "@/components/language-switcher";
@@ -13,6 +14,7 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+import { openAnnualReportDialog } from "./annual-report-dialog";
 import { EgressIpNavbar, EgressIpProvider } from "./egress-ip-banner";
 import { LiveClock } from "./live-clock";
 import { AccountSwitcher } from "./sidebar/account-switcher";
@@ -88,6 +90,15 @@ function MainContentInner({ children }: { children: ReactNode }) {
                 {t("common.version")} · {version}
               </span>
             )}
+            <button
+              type="button"
+              onClick={openAnnualReportDialog}
+              title={t("annual.topbarTitle")}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/70 px-2.5 py-1 font-medium text-foreground text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+            >
+              <SparklesIcon className="size-3 text-amber-500" />
+              <span className="hidden md:inline">{t("annual.topbarButton")}</span>
+            </button>
             <UpdateBadge />
             <LanguageSwitcher />
             <LayoutControls />

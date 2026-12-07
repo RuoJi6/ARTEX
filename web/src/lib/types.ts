@@ -2224,3 +2224,138 @@ export interface ProxyRoutesState {
   containers: ContainerRouteStatusItem[];
   gateway: TransparentGatewayStatus;
 }
+
+// ---- Annual Wrapped Report (#229, count-only, zero sensitive details) ----
+export interface AnnualNamedCount {
+  name: string;
+  count: number;
+}
+
+export interface AnnualModelUsage {
+  model: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read: number;
+  cache_write: number;
+  total_tokens: number;
+}
+
+export interface AnnualMonthStat {
+  month: number;
+  findings: number;
+  tasks: number;
+  conversations: number;
+  total: number;
+}
+
+export interface AnnualHourStat {
+  hour: number;
+  count: number;
+}
+
+export interface AnnualDailyStat {
+  date: string;
+  count: number;
+}
+
+export interface AnnualFindingsStats {
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  confirmed: number;
+  fixed: number;
+  retests_total: number;
+  retests_fixed: number;
+  retests_reproduced: number;
+  top_vuln_classes: AnnualNamedCount[];
+  first_finding_at?: string;
+  peak_day?: string;
+  peak_day_count: number;
+  peak_month: number;
+  peak_month_count: number;
+}
+
+export interface AnnualTasksStats {
+  total: number;
+  completed: number;
+  active_run_seconds: number;
+  exploration_nodes: number;
+  schedules_total: number;
+  scheduled_tasks: number;
+  companies_total: number;
+}
+
+export interface AnnualAssetsStats {
+  total: number;
+  by_type: AnnualNamedCount[];
+}
+
+export interface AnnualConversationsStats {
+  total: number;
+  turns: number;
+  main_sessions: number;
+  side_questions: number;
+  top_agents: AnnualNamedCount[];
+}
+
+export interface AnnualArsenalStats {
+  tool_calls_total: number;
+  top_tools: AnnualNamedCount[];
+  skill_calls_total: number;
+  top_skills: AnnualNamedCount[];
+  llm_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read: number;
+  cache_write: number;
+  total_tokens: number;
+  cache_hit_rate: number;
+  top_models: AnnualModelUsage[];
+}
+
+export interface AnnualTrafficStats {
+  available: boolean;
+  http_exchanges: number;
+  net_flows: number;
+  dns_queries: number;
+  total_records: number;
+}
+
+export interface AnnualRhythmStats {
+  active_days: number;
+  longest_streak: number;
+  streak_start?: string;
+  streak_end?: string;
+  best_month: number;
+  best_month_activity: number;
+  best_weekday: number;
+  best_weekday_count: number;
+  peak_hour: number;
+  first_activity_date?: string;
+  monthly: AnnualMonthStat[];
+  hourly: AnnualHourStat[];
+  daily_heatmap: AnnualDailyStat[];
+}
+
+export interface AnnualReport {
+  year: number;
+  generated_at: string;
+  window_start: string;
+  window_end: string;
+  timezone: string;
+  has_data: boolean;
+  seen: boolean;
+  persona_code: string;
+  rank_tier: string;
+  findings: AnnualFindingsStats;
+  tasks: AnnualTasksStats;
+  assets: AnnualAssetsStats;
+  conversations: AnnualConversationsStats;
+  arsenal: AnnualArsenalStats;
+  traffic: AnnualTrafficStats;
+  rhythm: AnnualRhythmStats;
+}
