@@ -59,8 +59,8 @@ type Manager struct {
 	gatewayIPs []net.IP
 
 	// Real-time container IP -> sandbox owner identity map for SNAT-free traffic attribution (#218).
-	ipMu  sync.RWMutex
-	ipMap map[string]ContainerIdentity
+	ipMu       sync.RWMutex
+	ipMap      map[string]ContainerIdentity
 	stopReaper context.CancelFunc
 	reaperWG   sync.WaitGroup
 }
@@ -94,7 +94,7 @@ func New(cfg Config) (*Manager, error) {
 		ipMap:         map[string]ContainerIdentity{},
 	}
 	if cfg.Mode == ModeDocker {
-		dc, err := newDockerClient(cfg.DockerHost)
+		dc, err := newDockerClient(cfg.DockerHost, cfg.DockerToken)
 		if err != nil {
 			return nil, err
 		}
@@ -475,6 +475,9 @@ func (m *Manager) ReconcileOnStartup(ctx context.Context, validTaskIDs, validSes
 		return nil
 	}
 	cfg := m.Config()
+	if cfg.DockerProxyNeedsUpgrade() {
+		log.Printf("[sandbox] warning: ARTEX_DOCKER_PROXY_TOKEN is not set; run ./update.sh --upgrade on the host to switch to the hardened authenticating docker-socket-proxy")
+	}
 	if err := m.docker.Ping(ctx); err != nil {
 		return fmt.Errorf("docker ping failed (%s): %w", cfg.DockerHost, err)
 	}
@@ -811,7 +814,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"AttachStdout": false,
 		"AttachStderr": false,
 		"Tty":          false,
-		"Env": baseEnv,
+		"Env":          baseEnv,
 		"Labels": map[string]string{
 			labelManaged:  "true",
 			labelInstance: cfg.InstanceID,
@@ -995,19 +998,20 @@ func (m *Manager) Status(ctx context.Context) GlobalStatus {
 func (m *Manager) StatusWithStats(ctx context.Context, withStats bool) GlobalStatus {
 	cfg := m.Config()
 	out := GlobalStatus{
-		Mode:               cfg.Mode,
-		Enabled:            m.Enabled(),
-		Available:          !m.Enabled(), // local mode is always available
-		Image:              cfg.Image,
-		Network:            cfg.Network,
-		Runtime:            cfg.Runtime,
-		MemoryMB:           cfg.MemoryMB,
-		CPUs:               cfg.CPUs,
-		PidsLimit:          cfg.PidsLimit,
-		ShmSizeMB:          cfg.ShmSizeMB,
-		AutoStopOnComplete: cfg.AutoStopOnComplete,
-		SessionIdleMinutes: cfg.SessionIdleMinutes,
-		Containers:         []ContainerInfo{},
+		Mode:                    cfg.Mode,
+		Enabled:                 m.Enabled(),
+		Available:               !m.Enabled(), // local mode is always available
+		DockerProxyNeedsUpgrade: cfg.DockerProxyNeedsUpgrade(),
+		Image:                   cfg.Image,
+		Network:                 cfg.Network,
+		Runtime:                 cfg.Runtime,
+		MemoryMB:                cfg.MemoryMB,
+		CPUs:                    cfg.CPUs,
+		PidsLimit:               cfg.PidsLimit,
+		ShmSizeMB:               cfg.ShmSizeMB,
+		AutoStopOnComplete:      cfg.AutoStopOnComplete,
+		SessionIdleMinutes:      cfg.SessionIdleMinutes,
+		Containers:              []ContainerInfo{},
 	}
 	if !m.Enabled() {
 		return out

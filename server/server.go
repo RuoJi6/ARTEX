@@ -147,6 +147,8 @@ type Server struct {
 	proxyProbe  func(context.Context, string, string, []string, time.Duration) egressProbeResult
 	proxyRoutes *proxyRouteRuntime
 	side        *sideQuestionState
+	annualMu    sync.Mutex
+	annualCache map[int]annualReportCacheEntry
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -1216,6 +1218,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/start", s.startTaskSandbox)
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/stop", s.stopTaskSandbox)
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/recreate", s.recreateTaskSandbox)
+
+	// 年度总结报告（纯聚合计数，无敏感明细）
+	mux.HandleFunc("GET /api/reports/annual", s.getAnnualReport)
+	mux.HandleFunc("POST /api/reports/annual/seen", s.markAnnualReportSeen)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the

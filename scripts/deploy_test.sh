@@ -290,6 +290,7 @@ assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_TAG .env)"
 assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_SANDBOX_MODE .env)" "docker" "ARTEX_SANDBOX_MODE set to docker"
 assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_DIR .env)" "$WORK/data" "ARTEX_HOST_DATA_DIR populated"
 [ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ] || fail "ARTEX_GATEWAY_TOKEN not generated"
+[ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_DOCKER_PROXY_TOKEN .env)" ] || fail "ARTEX_DOCKER_PROXY_TOKEN not generated"
 [ -w "$WORK/data/tasks/5/findings/note.txt" ] || fail "migrated task file not writable"
 # Outside symlink target must still be 0400
 outside_perm="$(stat -f '%Lp' "$OUTSIDE_FILE" 2>/dev/null || stat -c '%a' "$OUTSIDE_FILE")"
@@ -507,5 +508,76 @@ assert_eq "$(cd "$CLONE" && . ./scripts/deploy-lib.sh 2>/dev/null && env_get ART
 ( cd "$CLONE" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.35 --yes ) >"$TMP_DIR/reexec2.out" 2>&1 || { cat "$TMP_DIR/reexec2.out"; fail "update.sh second run failed"; }
 grep -q "re-running" "$TMP_DIR/reexec2.out" && fail "must not re-exec when scripts are unchanged"
 pass "update.sh re-executes itself once when git pull updates the upgrade scripts"
+
+# 8. Hardened docker-socket-proxy compose invariants & guardrails
+grep -Fq 'tecnativa/docker-socket-proxy' "$REPO_ROOT/docker-compose.yml" \
+  && fail "docker-compose.yml must not use unauthenticated tecnativa/docker-socket-proxy"
+assert_contains "$REPO_ROOT/docker-compose.yml" "ARTEX_DOCKER_PROXY_TOKEN" "docker-compose.yml must require ARTEX_DOCKER_PROXY_TOKEN"
+assert_contains "$REPO_ROOT/docker-compose.yml" 'command: ["docker-proxy"]' "docker-compose.yml must run built-in docker-proxy"
+if awk '
+  /^  docker-socket-proxy:[[:space:]]*$/ { in_dsp=1; next }
+  in_dsp && (/^  [a-zA-Z0-9_-]+:[[:space:]]*$/ || /^[a-zA-Z0-9_-]+:[[:space:]]*$/) { in_dsp=0 }
+  in_dsp && /^[[:space:]]+ports:[[:space:]]*$/ { bad=1 }
+  in_dsp && /^[[:space:]]*-[[:space:]]*artex-sandbox[[:space:]]*$/ { bad=1 }
+  END { exit(bad ? 0 : 1) }
+' "$REPO_ROOT/docker-compose.yml"; then
+  fail "docker-socket-proxy in docker-compose.yml must not expose ports or join artex-sandbox"
+fi
+
+BAD_COMPOSE_DIR="$TMP_DIR/bad-compose"
+mkdir -p "$BAD_COMPOSE_DIR"
+cat > "$BAD_COMPOSE_DIR/old-tecnativa.yml" <<'YAML'
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+  artex:
+    environment:
+      ARTEX_SANDBOX_MODE: docker
+  artex-gateway:
+    image: ruoji6/artex-gateway:latest
+YAML
+if ( cd "$BAD_COMPOSE_DIR" && . "$REPO_ROOT/scripts/deploy-lib.sh" && validate_sandbox_compose old-tecnativa.yml v0.3.36 ) >/dev/null 2>&1; then
+  fail "validate_sandbox_compose must reject legacy tecnativa/docker-socket-proxy compose"
+fi
+
+cat > "$BAD_COMPOSE_DIR/exposed-proxy.yml" <<'YAML'
+services:
+  docker-socket-proxy:
+    image: ruoji6/artex:latest
+    environment:
+      ARTEX_DOCKER_PROXY_TOKEN: tok
+    ports:
+      - "2375:2375"
+    networks:
+      - artex-internal
+  artex:
+    environment:
+      ARTEX_SANDBOX_MODE: docker
+  artex-gateway:
+    image: ruoji6/artex-gateway:latest
+YAML
+if ( cd "$BAD_COMPOSE_DIR" && . "$REPO_ROOT/scripts/deploy-lib.sh" && validate_sandbox_compose exposed-proxy.yml v0.3.36 ) >/dev/null 2>&1; then
+  fail "validate_sandbox_compose must reject docker-socket-proxy with published ports"
+fi
+
+cat > "$BAD_COMPOSE_DIR/sandbox-proxy.yml" <<'YAML'
+services:
+  docker-socket-proxy:
+    image: ruoji6/artex:latest
+    environment:
+      ARTEX_DOCKER_PROXY_TOKEN: tok
+    networks:
+      - artex-internal
+      - artex-sandbox
+  artex:
+    environment:
+      ARTEX_SANDBOX_MODE: docker
+  artex-gateway:
+    image: ruoji6/artex-gateway:latest
+YAML
+if ( cd "$BAD_COMPOSE_DIR" && . "$REPO_ROOT/scripts/deploy-lib.sh" && validate_sandbox_compose sandbox-proxy.yml v0.3.36 ) >/dev/null 2>&1; then
+  fail "validate_sandbox_compose must reject docker-socket-proxy attached to artex-sandbox"
+fi
+pass "hardened docker-socket-proxy compose invariants and upgrade guards"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

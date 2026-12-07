@@ -77,6 +77,7 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  AnnualReport,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -1974,4 +1975,10 @@ export const api = {
     del<{ deleted: string }>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`),
   updateGatewaySettings: (body: { udp_policy?: string; dns_upstream?: string; store_error_traffic?: boolean }) =>
     put<{ udp_policy: string; dns_upstream: string; store_error_traffic: boolean }>("/proxy/gateway/settings", body),
+
+  // ---- Annual Wrapped Report (#229) ----
+  annualReport: (year = 2026, refresh = false) =>
+    get<AnnualReport>(`/reports/annual?year=${year}${refresh ? "&refresh=1" : ""}`),
+  markAnnualReportSeen: (year = 2026) =>
+    post<{ ok: boolean; year: number; seen: boolean }>("/reports/annual/seen", { year }),
 };

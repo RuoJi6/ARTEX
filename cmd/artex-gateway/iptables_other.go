@@ -16,6 +16,7 @@ type iptablesConfig struct {
 	ProxyPort  int
 	AdminPort  int
 	BridgeName string
+	BlockedCIDRs []string
 }
 
 func discoverSandboxBridge(_, _ string, _ time.Duration) (string, error) {
@@ -27,3 +28,4 @@ func applyIPTables(_ iptablesConfig) error {
 }
 
 func cleanupIPTables(_ iptablesConfig) {}
+func ensureFwdBlockedCIDRs(_ iptablesConfig) {}

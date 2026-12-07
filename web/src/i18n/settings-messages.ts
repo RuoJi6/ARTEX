@@ -689,12 +689,12 @@ export const settingsMessages = {
   ],
   "settings.confirmUpgradeAction": ["确认升级", "Confirm upgrade"],
   "settings.dockerUpdateWarning": [
-    "注意：Docker 容器内更新仅替换 artex 主控程序，不会同步更新 artex-gateway 与 artex-sandbox 镜像。推荐使用 ./update.sh 完成整套升级。",
-    "Note: In-app Docker updates replace only the artex control-plane binary and do not update artex-gateway or artex-sandbox images. Use ./update.sh for a full upgrade.",
+    "注意：Docker 容器内更新仅替换 artex 主控程序，不会同步更新 docker-socket-proxy、artex-gateway 与 artex-sandbox 及宿主机防火墙规则。推荐使用 ./update.sh 完成整套升级。",
+    "Note: In-app Docker updates replace only the artex control-plane binary and do not update docker-socket-proxy, artex-gateway, artex-sandbox, or host firewall rules. Use ./update.sh for a full upgrade.",
   ],
   "settings.dockerRollbackWarning": [
-    "\n\n注意：Docker 页面回滚仅回退 artex 主控程序，不会回滚 artex-gateway 与 artex-sandbox 镜像。如需整套回滚，请执行 ./update.sh --rollback。",
-    "\n\nNote: In-app Docker rollback reverts only the artex control-plane binary, not artex-gateway or artex-sandbox images. Run ./update.sh --rollback for a full rollback.",
+    "\n\n注意：Docker 页面回滚仅回退 artex 主控程序，不会回滚 docker-socket-proxy、artex-gateway 与 artex-sandbox。如需整套回滚，请执行 ./update.sh --rollback。",
+    "\n\nNote: In-app Docker rollback reverts only the artex control-plane binary, not docker-socket-proxy, artex-gateway, or artex-sandbox. Run ./update.sh --rollback for a full rollback.",
   ],
   "settings.preparing": ["准备中…", "Preparing…"],
   "settings.updateStartFailedPrefix": ["启动更新失败：", "Could not start update: "],
@@ -737,8 +737,8 @@ export const settingsMessages = {
   ],
   "settings.upToDateDetail": ["当前已是最新版本。", "You are using the latest version."],
   "settings.dockerUpdateHelpStart": [
-    "Docker 下页面一键更新/回滚仅作用于 artex 主控程序，不会同步切换 artex-gateway 与 artex-sandbox 镜像；完整升级请执行",
-    "In Docker, in-app update/rollback affects only the artex control-plane binary, not artex-gateway or artex-sandbox images. For a full upgrade, run ",
+    "Docker 下页面一键更新/回滚仅作用于 artex 主控程序，不会同步切换 docker-socket-proxy、artex-gateway 与 artex-sandbox 及宿主机防火墙；完整升级请执行",
+    "In Docker, in-app update/rollback affects only the artex control-plane binary, not docker-socket-proxy, artex-gateway, artex-sandbox, or host firewall rules. For a full upgrade, run ",
   ],
   "settings.dockerUpdateHelpMiddle": ["，整套回滚请执行", ", and for a full rollback run "],
   "settings.dockerUpdateHelpEnd": ["。", "."],

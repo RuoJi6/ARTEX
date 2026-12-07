@@ -30,6 +30,7 @@ type iptablesConfig struct {
 	ProxyPort  int // explicit MITM proxy port (8788) allowed direct to artex
 	AdminPort  int // admin UI/API port (8787) explicitly rejected from sandbox
 	BridgeName string
+	BlockedCIDRs []string
 }
 
 // discoverSandboxBridge finds the Linux bridge interface owning gatewayIP or
@@ -216,6 +217,12 @@ func applyIPTables(cfg iptablesConfig) error {
 	_ = runCmd("iptables", "-t", "filter", "-A", chainFwd, "-d", "169.254.169.254/32", "-j", "REJECT")
 	if cfg.AdminPort > 0 {
 		_ = runCmd("iptables", "-t", "filter", "-A", chainFwd, "-p", "tcp", "--dport", strconv.Itoa(cfg.AdminPort), "-j", "REJECT")
+	}
+	for _, cidr := range cfg.BlockedCIDRs {
+		if cidr == "" || cidr == subnet {
+			continue
+		}
+		_ = runCmd("iptables", "-t", "filter", "-A", chainFwd, "-d", cidr, "-j", "REJECT")
 	}
 	// Reject any packet leaving the sandbox bridge to the outside / other Docker networks.
 	if err := runCmd("iptables", "-t", "filter", "-A", chainFwd, "!", "-o", br, "-j", "REJECT"); err != nil {

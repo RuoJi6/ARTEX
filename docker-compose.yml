@@ -16,24 +16,33 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # 收敛宿主机 Docker API 权限：只暴露沙箱容器管理所需的接口，不把完整宿主机 docker.sock 直接交给主服务。
+  # 收敛宿主机 Docker API 权限：使用内置认证与策略校验代理，仅放行沙箱容器管理所需的最少接口，
+  # 强制非 root、无特权、禁用宿主机命名空间、受限数据目录挂载，且仅允许操作 artex-sbx-* 沙箱容器。
+  # 本服务仅挂载 artex-internal 网络，不接入 artex-sandbox，也不对宿主机公布 2375 端口。
   docker-socket-proxy:
-    image: ${ARTEX_DOCKER_PROXY_IMAGE:-tecnativa/docker-socket-proxy:latest}
+    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    entrypoint: ["/app/artex"]
+    command: ["docker-proxy"]
     environment:
-      CONTAINERS: 1
-      EXEC: 1
-      IMAGES: 1
-      NETWORKS: 1
-      INFO: 1
-      PING: 1
-      POST: 1
-      ALLOW_START: 1
-      ALLOW_STOP: 1
-      ALLOW_RESTARTS: 1
+      TZ: Asia/Shanghai
+      ARTEX_DOCKER_PROXY_LISTEN: ":2375"
+      ARTEX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:?新版配置尚未补全，请再运行一次 ./update.sh --upgrade（会自动补全 .env）/ New config not initialized - run ./update.sh --upgrade again (it fills in .env automatically)}
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR:?新版配置尚未补全，请再运行一次 ./update.sh --upgrade（会自动补全 .env）/ New config not initialized - run ./update.sh --upgrade again (it fills in .env automatically)}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+      ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - artex-internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
     restart: unless-stopped
 
   artex:
@@ -60,6 +69,7 @@ services:
       # 沙箱容器隔离配置（子 Agent 的 Bash / 文件 / 脚本 / Playwright 在独立容器内执行）
       ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-docker}
       ARTEX_DOCKER_HOST: ${ARTEX_DOCKER_HOST:-http://docker-socket-proxy:2375}
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:-}
       ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}
       ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
       ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}

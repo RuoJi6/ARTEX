@@ -14,10 +14,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -116,6 +119,15 @@ func main() {
 	proxyPort := envInt("ARTEX_GATEWAY_MITM_PORT", 8788)
 	adminPort := envInt("ARTEX_GATEWAY_ADMIN_PORT", 8787)
 	dialTimeoutSec := envInt("ARTEX_GATEWAY_DIAL_TIMEOUT_S", 5)
+	var blockedCIDRsMu sync.Mutex
+	blockedCIDRs := parseBlockedCIDRList(envStr("ARTEX_INTERNAL_SUBNET", ""), subnet)
+	var (
+		gw              *traffic.TransparentGateway
+		netstackGW      *traffic.NetstackGateway
+		iptCfg          iptablesConfig
+		tunModeActive   bool
+		iptablesApplied bool
+	)
 	applyRules := envBool("ARTEX_GATEWAY_APPLY_IPTABLES", runtime.GOOS == "linux")
 	gatewayID, _ := os.Hostname()
 	if gatewayID == "" {
@@ -150,6 +162,21 @@ func main() {
 			return
 		}
 		state.Apply(snap)
+		if snap.SSRF != nil && len(snap.SSRF.BlockedCIDRs) > 0 {
+			next := normalizeBlockedCIDRs(snap.SSRF.BlockedCIDRs, subnet)
+			blockedCIDRsMu.Lock()
+			changed := !slices.Equal(blockedCIDRs, next)
+			if changed {
+				blockedCIDRs = next
+				iptCfg.BlockedCIDRs = append([]string(nil), next...)
+			}
+			applied := iptablesApplied
+			cfgCopy := iptCfg
+			blockedCIDRsMu.Unlock()
+			if changed && applied && applyRules {
+				ensureFwdBlockedCIDRs(cfgCopy)
+			}
+		}
 	}
 
 	flushEvents := func() {
@@ -180,13 +207,6 @@ func main() {
 	// Initial policy fetch (best effort; retries continuously in background).
 	syncPolicy()
 
-	var (
-		gw              *traffic.TransparentGateway
-		netstackGW      *traffic.NetstackGateway
-		iptCfg          iptablesConfig
-		tunModeActive   bool
-		iptablesApplied bool
-	)
 
 	if mode == "tun" && runtime.GOOS == "linux" {
 		tunDev, tunErr := openTUN(tunDeviceName)
@@ -237,14 +257,18 @@ func main() {
 	}
 
 	if applyRules {
+		blockedCIDRsMu.Lock()
+		initBlocked := append([]string(nil), blockedCIDRs...)
+		blockedCIDRsMu.Unlock()
 		iptCfg = iptablesConfig{
-			Subnet:    subnet,
-			GatewayIP: gatewayIP,
-			TCPPort:   tcpPort,
-			UDPPort:   udpPort,
-			DNSPort:   dnsPort,
-			ProxyPort: proxyPort,
-			AdminPort: adminPort,
+			Subnet:       subnet,
+			GatewayIP:    gatewayIP,
+			TCPPort:      tcpPort,
+			UDPPort:      udpPort,
+			DNSPort:      dnsPort,
+			ProxyPort:    proxyPort,
+			AdminPort:    adminPort,
+			BlockedCIDRs: initBlocked,
 		}
 		br, err := discoverSandboxBridge(subnet, gatewayIP, 30*time.Second)
 		if err != nil {
@@ -312,4 +336,39 @@ func main() {
 			}
 		}
 	}
+}
+
+func parseBlockedCIDRList(raw, sandboxSubnet string) []string {
+	var parts []string
+	for _, p := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n'
+	}) {
+		parts = append(parts, p)
+	}
+	return normalizeBlockedCIDRs(parts, sandboxSubnet)
+}
+
+func normalizeBlockedCIDRs(raw []string, sandboxSubnet string) []string {
+	sandboxNorm := ""
+	if _, sn, err := net.ParseCIDR(strings.TrimSpace(sandboxSubnet)); err == nil {
+		sandboxNorm = sn.String()
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, s := range raw {
+		_, n, err := net.ParseCIDR(strings.TrimSpace(s))
+		if err != nil {
+			continue
+		}
+		norm := n.String()
+		if norm == sandboxNorm {
+			continue
+		}
+		if _, ok := seen[norm]; !ok {
+			seen[norm] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

@@ -172,6 +172,12 @@ func applyTunRouting(cfg iptablesConfig) error {
 	if cfg.AdminPort > 0 {
 		_ = runCmd("iptables", "-t", "filter", "-A", chainFwd, "-p", "tcp", "--dport", strconv.Itoa(cfg.AdminPort), "-j", "REJECT")
 	}
+	for _, cidr := range cfg.BlockedCIDRs {
+		if cidr == "" || cidr == subnet {
+			continue
+		}
+		_ = runCmd("iptables", "-t", "filter", "-A", chainFwd, "-d", cidr, "-j", "REJECT")
+	}
 	if err := runCmd("iptables", "-t", "filter", "-A", chainFwd, "-o", tunDeviceName, "-j", "ACCEPT"); err != nil {
 		return err
 	}
@@ -193,6 +199,32 @@ func applyTunRouting(cfg iptablesConfig) error {
 	log.Printf("[gateway] TUN + gVisor netstack routing active bridge=%s tun=%s subnet=%s dns=:%d",
 		br, tunDeviceName, subnet, cfg.DNSPort)
 	return nil
+}
+
+// ensureFwdBlockedCIDRs inserts REJECT rules for blocked internal CIDRs near the
+// top of ARTEX_GW_FWD (before -o artex-tun0 -j ACCEPT) without flushing the chain.
+func ensureFwdBlockedCIDRs(cfg iptablesConfig) {
+	if cfg.BridgeName == "" || len(cfg.BlockedCIDRs) == 0 {
+		return
+	}
+	subnet := strings.TrimSpace(cfg.Subnet)
+	if subnet == "" {
+		subnet = "172.30.0.0/16"
+	}
+	for _, cidr := range cfg.BlockedCIDRs {
+		if cidr == "" || cidr == subnet {
+			continue
+		}
+		if exec.Command("iptables", "-t", "filter", "-C", chainFwd, "-d", cidr, "-j", "REJECT").Run() == nil {
+			continue
+		}
+		// Insert at position 1 so internal subnets are rejected before -o artex-tun0 -j ACCEPT.
+		if err := runCmd("iptables", "-t", "filter", "-I", chainFwd, "1", "-d", cidr, "-j", "REJECT"); err != nil {
+			log.Printf("[gateway] warn: insert internal block %s into %s failed: %v", cidr, chainFwd, err)
+		} else {
+			log.Printf("[gateway] blocked sandbox -> internal CIDR %s in %s", cidr, chainFwd)
+		}
+	}
 }
 
 // rawPreroutingTopAcceptsTun reports whether the first rule in raw PREROUTING

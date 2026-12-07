@@ -403,6 +403,13 @@ prepare_env_for_docker(){
     ok_l "已自动生成 ARTEX_GATEWAY_TOKEN" "Auto-generated ARTEX_GATEWAY_TOKEN"
   fi
 
+  local cur_docker_tok
+  cur_docker_tok="$(env_get ARTEX_DOCKER_PROXY_TOKEN "$file")"
+  if [ -z "$cur_docker_tok" ]; then
+    env_set ARTEX_DOCKER_PROXY_TOKEN "$(rand 32)" "$file"
+    ok_l "已自动生成 ARTEX_DOCKER_PROXY_TOKEN" "Auto-generated ARTEX_DOCKER_PROXY_TOKEN"
+  fi
+
   if [ -n "$tag" ]; then
     local norm
     norm="$(normalize_tag "$tag")"
@@ -480,6 +487,26 @@ validate_sandbox_compose(){
       "$file" "$file" "$tag_hint" "$file" >&2
     die_l "已中止升级，避免误用旧版编排文件。" "Aborted to prevent running with an outdated compose file."
   fi
+  if grep -Eq 'tecnativa/docker-socket-proxy' "$file" \
+    || ! grep -Eq 'ARTEX_DOCKER_PROXY_TOKEN' "$file"; then
+    warn_l "检测到当前 ${file} 仍使用旧版无认证 docker-socket-proxy 配置，请先同步最新 ${file} 后再升级。" \
+           "Detected outdated ${file} using unauthenticated docker-socket-proxy; sync the latest ${file} before upgrading."
+    warn_l "请先更新 ${file} 再重试（git 部署请先执行 git pull --ff-only；非 git 部署可执行）：" \
+           "Update ${file} first and retry (run 'git pull --ff-only' for git clones, or for non-git deployments run):"
+    printf '  cp %s %s.bak && curl -fsSL https://raw.githubusercontent.com/RuoJi6/ARTEX/%s/docker-compose.yml -o %s\n' \
+      "$file" "$file" "$tag_hint" "$file" >&2
+    die_l "已中止升级，避免沿用不安全的 Docker 代理配置。" "Aborted to avoid running with an unhardened Docker proxy configuration."
+  fi
+  if awk '
+    /^  docker-socket-proxy:[[:space:]]*$/ { in_dsp=1; next }
+    in_dsp && (/^  [a-zA-Z0-9_-]+:[[:space:]]*$/ || /^[a-zA-Z0-9_-]+:[[:space:]]*$/) { in_dsp=0 }
+    in_dsp && /^[[:space:]]+ports:[[:space:]]*$/ { bad=1 }
+    in_dsp && /^[[:space:]]*-[[:space:]]*artex-sandbox[[:space:]]*$/ { bad=1 }
+    END { exit(bad ? 0 : 1) }
+  ' "$file"; then
+    die_l "安全校验失败：${file} 中 docker-socket-proxy 不得公布宿主机端口（ports）或加入 artex-sandbox 网络。" \
+          "Security check failed: docker-socket-proxy in ${file} must not publish host ports or join artex-sandbox."
+  fi
 }
 
 # ── 运行态管理：停止沙箱容器、透明网关与清理宿主机规则 ──────────────────
@@ -514,6 +541,49 @@ stop_sandbox_runtime(){
              "Residual artex-tun0 / policy routing detected on host; to clean up run: sudo ./scripts/artex-sandbox-firewall.sh --cleanup"
     fi
   fi
+}
+
+# 应用宿主机沙箱防火墙规则：阻断 artex-sandbox 到 artex-internal（含 docker-socket-proxy:2375）、
+# :8787 管理口和云元数据地址的直连。安装、升级、回滚后均自动调用。
+apply_sandbox_firewall(){
+  local file="${1:-.env}"
+  [ "${ARTEX_SKIP_FIREWALL:-0}" = "1" ] && return 0
+  [ "$(uname -s)" = "Linux" ] || return 0
+  [ -f scripts/artex-sandbox-firewall.sh ] || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+
+  local sbx_net sbx_sub sbx_trans
+  sbx_net="$(env_get ARTEX_SANDBOX_NETWORK "$file")"; [ -n "$sbx_net" ] || sbx_net="artex-sandbox"
+  sbx_sub="$(env_get ARTEX_SANDBOX_SUBNET "$file")"
+  sbx_trans="$(env_get ARTEX_SANDBOX_TRANSPARENT "$file")"; [ -n "$sbx_trans" ] || sbx_trans="true"
+
+  local fw_cmd=(env "ARTEX_SANDBOX_NETWORK=${sbx_net}" "ARTEX_SANDBOX_TRANSPARENT=${sbx_trans}")
+  [ -n "$sbx_sub" ] && fw_cmd+=("ARTEX_SANDBOX_SUBNET=${sbx_sub}")
+  fw_cmd+=(sh ./scripts/artex-sandbox-firewall.sh)
+
+  info_l "应用沙箱到内部网络的宿主机防火墙隔离规则…" "Applying host firewall isolation rules between sandbox and internal networks..."
+  if [ "$(id -u)" -eq 0 ]; then
+    if "${fw_cmd[@]}"; then
+      ok_l "沙箱防火墙隔离规则已应用" "Sandbox firewall isolation rules applied"
+      return 0
+    fi
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    if sudo "${fw_cmd[@]}"; then
+      ok_l "沙箱防火墙隔离规则已应用" "Sandbox firewall isolation rules applied"
+      return 0
+    fi
+  elif command -v sudo >/dev/null 2>&1 && [ "${ARTEX_NONINTERACTIVE:-0}" != "1" ] && [ -t 0 ]; then
+    if sudo "${fw_cmd[@]}"; then
+      ok_l "沙箱防火墙隔离规则已应用" "Sandbox firewall isolation rules applied"
+      return 0
+    fi
+  else
+    warn_l "当前非 root 且无免密 sudo，无法自动写入宿主机防火墙；请手动执行：sudo ARTEX_SANDBOX_TRANSPARENT=${sbx_trans} ./scripts/artex-sandbox-firewall.sh" \
+           "Not root and passwordless sudo unavailable; apply host firewall manually: sudo ARTEX_SANDBOX_TRANSPARENT=${sbx_trans} ./scripts/artex-sandbox-firewall.sh"
+    return 0
+  fi
+  warn_l "应用沙箱防火墙规则失败，请手动执行：sudo ARTEX_SANDBOX_TRANSPARENT=${sbx_trans} ./scripts/artex-sandbox-firewall.sh" \
+         "Failed to apply sandbox firewall rules; run manually: sudo ARTEX_SANDBOX_TRANSPARENT=${sbx_trans} ./scripts/artex-sandbox-firewall.sh"
 }
 
 # ── 服务健康检查 ─────────────────────────────────────────────────────────
@@ -815,6 +885,9 @@ rollback_to_snapshot(){
   fi
 
   env_set ARTEX_SANDBOX_MODE "docker" .env
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_DOCKER_PROXY_TOKEN' "$COMPOSE_FILE"; then
+    env_ensure ARTEX_DOCKER_PROXY_TOKEN "$(rand 32)" .env
+  fi
   restore_snapshot_images "$meta"
 
   if [ "$restore_db" = "1" ]; then
@@ -827,6 +900,7 @@ rollback_to_snapshot(){
   docker compose -f "$COMPOSE_FILE" up -d --remove-orphans --no-build
 
   if wait_for_health "$COMPOSE_FILE"; then
+    apply_sandbox_firewall .env
     ok_l "回滚完成 → http://localhost:8787" "Rollback complete -> http://localhost:8787"
   else
     die_l "回滚后健康检查未通过，请执行 docker compose -f ${COMPOSE_FILE} logs --tail=80 artex 排查" \
@@ -841,8 +915,8 @@ pull_docker_images(){
     info_l "已跳过镜像拉取（ARTEX_SKIP_PULL=1）" "Skipped image pull (ARTEX_SKIP_PULL=1)"
     return 0
   fi
-  info_l "拉取镜像（artex / artex-gateway / docker-socket-proxy / postgres）…" \
-         "Pulling images (artex / artex-gateway / docker-socket-proxy / postgres)..."
+  info_l "拉取镜像（artex / artex-gateway / postgres）…" \
+         "Pulling images (artex / artex-gateway / postgres)..."
   docker compose -f "$COMPOSE_FILE" pull
   sbx_img="$(env_get ARTEX_SANDBOX_IMAGE .env)"
   [ -n "$sbx_img" ] || sbx_img="ruoji6/artex-sandbox:latest"
@@ -850,13 +924,33 @@ pull_docker_images(){
   docker pull "$sbx_img"
 }
 
+# 从旧版 <project>_artex-internal 升级到固定名称 artex-internal 时，Compose 会删除旧网络，
+# 但可能不会重建配置未变的 postgres 容器。检测到此类网络迁移时强制重建容器（数据卷保持不变）。
+needs_internal_network_recreate(){
+  local file="${1:-$COMPOSE_FILE}" pg_cid nets
+  command -v docker >/dev/null 2>&1 || return 1
+  grep -Eq '^[[:space:]]*name:[[:space:]]*artex-internal[[:space:]]*$' "$file" 2>/dev/null || return 1
+  pg_cid="$(find_service_cid postgres "$file")"
+  [ -n "$pg_cid" ] || return 1
+  nets="$(docker inspect --format '{{.HostConfig.NetworkMode}} {{range $k, $_ := .NetworkSettings.Networks}}{{$k}} {{end}}' "$pg_cid" 2>/dev/null || true)"
+  case " $nets " in
+    *"_artex-internal "*) return 0 ;;
+  esac
+  return 1
+}
+
 deploy_with_rollback(){
   local snap_id="${1:-}"
 
   pull_docker_images
+  local up_args=(-d --remove-orphans)
+  if needs_internal_network_recreate "$COMPOSE_FILE"; then
+    info_l "检测到内部网络已迁移至固定名称 artex-internal，重建服务容器以重新挂载网络（数据卷保持不变）…" \
+           "Detected migration to fixed internal network artex-internal; recreating service containers to reattach (data volumes preserved)..."
+    up_args+=(--force-recreate)
+  fi
   info_l "启动服务（${COMPOSE_FILE}）…" "Starting services (${COMPOSE_FILE})..."
-  if ! docker compose -f "$COMPOSE_FILE" up -d --remove-orphans || ! wait_for_health "$COMPOSE_FILE"; then
-    warn_l "新版本启动或健康检查失败！" "New version failed to start or pass health check!"
+  if ! docker compose -f "$COMPOSE_FILE" up "${up_args[@]}" || ! wait_for_health "$COMPOSE_FILE"; then
     if [ -n "$snap_id" ] && [ -f "${DEPLOY_SNAP_DIR}/${snap_id}/meta.env" ]; then
       warn_l "正在自动回滚到操作前快照 ${snap_id}…" "Automatically rolling back to pre-upgrade snapshot ${snap_id}..."
       rollback_to_snapshot "$snap_id" 0
@@ -865,4 +959,5 @@ deploy_with_rollback(){
     die_l "启动失败，请查看日志：docker compose -f ${COMPOSE_FILE} logs --tail=80 artex" \
           "Startup failed; check logs: docker compose -f ${COMPOSE_FILE} logs --tail=80 artex"
   fi
+  apply_sandbox_firewall .env
 }

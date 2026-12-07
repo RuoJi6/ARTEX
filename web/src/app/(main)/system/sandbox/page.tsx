@@ -18,6 +18,7 @@ import {
   SearchIcon,
   Settings2Icon,
   ShieldCheckIcon,
+  ShieldAlertIcon,
   SquareIcon,
   TerminalIcon,
   Trash2Icon,
@@ -48,6 +49,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type { SandboxContainerInfo, SandboxGlobalStatus } from "@/lib/types";
+
+import { buildHostUpgradeCommands, resolveUpgradeTag } from "../../_components/docker-proxy-upgrade-dialog";
 
 function fmtBytes(n?: number): string {
   if (!n || n <= 0) return "0 B";
@@ -91,7 +94,7 @@ export default function SandboxPage() {
   const [saving, setSaving] = React.useState(false);
   const [pruning, setPruning] = React.useState(false);
   const [busyKey, setBusyKey] = React.useState<string>("");
-  const [upgradeTag, setUpgradeTag] = React.useState("v0.3.35");
+  const [upgradeTag, setUpgradeTag] = React.useState("");
   const [copiedCmd, setCopiedCmd] = React.useState<"" | "git" | "sync">("");
   // Filters
   const [scopeFilter, setScopeFilter] = React.useState<"all" | "task" | "session">("all");
@@ -174,28 +177,20 @@ export default function SandboxPage() {
     api
       .version()
       .then((v) => {
-        const raw = (v.version ?? "").trim().replace(/^v(?=\d)/, "");
-        if (/^\d+\.\d+\.\d+$/.test(raw)) {
-          setUpgradeTag(`v${raw}`);
+        const resolved = resolveUpgradeTag(v.version);
+        if (resolved) {
+          setUpgradeTag(resolved);
         }
       })
       .catch(() => {
-        // keep default release tag fallback
+        // keep latest/main fallback
       });
   }, []);
 
-  const gitUpgradeCommand = `git pull --ff-only && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`;
-  const syncUpgradeCommand = [
-    "(",
-    "  set -e",
-    "  mkdir -p scripts",
-    "  if [ -f docker-compose.yml ]; then cp docker-compose.yml docker-compose.yml.bak; fi",
-    "  for f in docker-compose.yml update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh; do",
-    `    curl -fsSL "https://raw.githubusercontent.com/RuoJi6/ARTEX/${upgradeTag}/$f" -o "$f"`,
-    "  done",
-    "  chmod +x update.sh scripts/deploy-lib.sh scripts/artex-sandbox-firewall.sh",
-    `) && ./update.sh --upgrade --tag ${upgradeTag} --skip-git-pull`,
-  ].join("\n");
+  const { gitCommand: gitUpgradeCommand, syncCommand: syncUpgradeCommand } = React.useMemo(
+    () => buildHostUpgradeCommands(upgradeTag),
+    [upgradeTag],
+  );
 
   const handleCopyUpgradeCommand = async (kind: "git" | "sync", cmd: string) => {
     try {
@@ -515,6 +510,81 @@ export default function SandboxPage() {
                 "Preserves PostgreSQL data, ./data, and ./skills, and starts 4 services (postgres, docker-socket-proxy, artex, artex-gateway). This switch is irreversible but significantly improves isolation security; refresh this page after upgrading.",
               )}
             </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {status?.docker_proxy_needs_upgrade ? (
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base text-amber-700 dark:text-amber-400">
+              <ShieldAlertIcon className="size-4" />
+              {L("需在宿主机完成安全升级（Docker 代理加固）", "Host Security Upgrade Required (Docker Proxy Hardening)")}
+            </CardTitle>
+            <CardDescription>
+              {L(
+                "当前仍在使用旧版无认证 docker-socket-proxy。请在宿主机部署目录执行以下任一条命令切换到内置认证最小权限代理并自动写入防火墙隔离规则；执行完成后本提示将自动消失：",
+                "Still running the legacy unauthenticated docker-socket-proxy. Run one of the commands below on the host to switch to the built-in authenticating least-privilege proxy and apply firewall isolation — this notice disappears automatically once done:",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3.5">
+            <div className="space-y-1.5">
+              <p className="font-medium text-foreground text-xs">
+                {L("方式一：git clone 部署目录", "Option 1: Git clone deployment")}
+              </p>
+              <div className="flex items-start justify-between gap-3 rounded-md border bg-background px-3.5 py-2.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <pre className="overflow-x-auto font-mono text-foreground text-xs leading-relaxed">
+                    <code>{gitUpgradeCommand}</code>
+                  </pre>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("git", gitUpgradeCommand)}
+                >
+                  {copiedCmd === "git" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "git" ? L("已复制", "Copied") : L("复制命令", "Copy")}
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="font-medium text-foreground text-xs">
+                {L(
+                  "方式二：非 git 部署目录（自动备份并同步新版编排与脚本）",
+                  "Option 2: Non-Git deployment (backs up docker-compose.yml and syncs latest compose & scripts)",
+                )}
+              </p>
+              <div className="flex items-start justify-between gap-3 rounded-md border bg-background px-3.5 py-2.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                  <pre className="overflow-x-auto font-mono text-foreground text-xs leading-relaxed">
+                    <code>{syncUpgradeCommand}</code>
+                  </pre>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                  onClick={() => void handleCopyUpgradeCommand("sync", syncUpgradeCommand)}
+                >
+                  {copiedCmd === "sync" ? (
+                    <CheckIcon className="size-3.5 text-emerald-500" />
+                  ) : (
+                    <CopyIcon className="size-3.5" />
+                  )}
+                  {copiedCmd === "sync" ? L("已复制", "Copied") : L("复制命令", "Copy")}
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
       ) : null}

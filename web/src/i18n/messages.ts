@@ -1,3 +1,4 @@
+import { annualReportMessages } from "./annual-report-messages";
 import { chatUIMessages } from "./chat-ui-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
@@ -15,6 +16,7 @@ import { termsMessages } from "./terms";
 export const messages = {
   ...(screenCatalog as unknown as Record<string, readonly [string, string]>),
   ...termsMessages,
+  ...annualReportMessages,
   ...taskMessages,
   ...notifyMessages,
   ...findingMessages,
