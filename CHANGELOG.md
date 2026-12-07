@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.3.36] - 2026-12-07
+
+### 安全加固
+
+- **Docker 代理认证与最小权限重构（#235）**：移除无认证的 `tecnativa/docker-socket-proxy`，改为复用控制面镜像内置 `artex docker-proxy` 服务（仅加入 `artex-internal` 内部网络、不向宿主机映射端口、`cap_drop: ALL`、`no-new-privileges:true`、`read_only: true`）。所有 Docker API 请求强制校验共享密钥 `X-Artex-Docker-Token`，仅放行 ARTEX 沙箱生命周期实际使用的最小接口集，对容器创建与命令执行请求体实施严格结构体验证与重序列化（强制非 root、受管命名与标签、禁止特权/宿主机命名空间/任意路径挂载），并移除未使用的镜像、重启、信息及整组 `POST`/`EXEC` 放行。
+- **沙箱到内部网络纵深隔离与宿主机升级自动化**：主服务自动解析内部服务 IP 与 `artex-internal` 网段并同步至抓包代理及 `artex-gateway`（在 `ARTEX_GW_FWD` 放行规则之前显式阻断访问内部网段）；`install.sh` 与 `update.sh` 自动生成 `ARTEX_DOCKER_PROXY_TOKEN`、拦截旧版无认证代理编排、自动处理旧版内部网络迁移并在安装/升级/回滚后自动写入 `scripts/artex-sandbox-firewall.sh` 宿主机防火墙规则。
+- **旧代理宿主机安全升级引导**：若老用户通过页面内「一键更新」升级主程序但尚未在宿主机切换至认证代理，控制台将自动弹出提示弹窗（并在「系统 → 沙箱容器」页常驻提示）提供 git / 非 git 两套一键复制升级命令；在宿主机执行 `./update.sh --upgrade` 完成后提示自动消失。
+
+### 新增功能
+
+- **2026 ARTEX 年度总结报告（#229）**：新增纯计数年度总结（`GET /api/reports/annual?year=2026`、`POST /api/reports/annual/seen`），由 PostgreSQL 服务端直接聚合 2026 全年漏洞战果、连续活跃天数、最高产月份、有效探索时长、资产覆盖、工具/Skill/LLM Token 与缓存命中率及可选流量记录总数，**不包含任何域名、IP、企业名、任务名或漏洞标题**。
+- **8 屏撞色回顾与本地高清存图**：控制台新增 8 屏翻页式年度总结弹窗（支持中英文、键盘翻页与顶栏「2026 总结」常驻回看入口），末屏内置浏览器原生 Canvas 2D 分享卡工作室，支持 **撞色波普 / 暗夜玻璃 / 极客终端** 3 种皮肤 × **横版 16:9 / 竖版 9:16** 2 种比例一键保存 2x 高清 PNG 与纯计数 Markdown 摘要至本地。有 2026 数据的实例在完成升级后自动弹出一次（服务端持久化已阅状态，且自动礼让宿主机代理安全升级弹窗不叠层），空数据实例静默不打扰。
+
+### 升级说明（Docker 沙箱部署用户必读）
+
+- 本版本包含 `docker-socket-proxy` 认证加固与宿主机防火墙规则变更，**仅点击页面内「一键更新」无法替换代理容器或写入宿主机防火墙**。请在宿主机原部署目录执行以下命令一次完成整套升级（保留全部数据）：
+  - **git clone 部署**：`git pull --ff-only && ./update.sh --upgrade --tag v0.3.36 --skip-git-pull`
+  - **非 git 部署**：先同步 `v0.3.36` 的 `docker-compose.yml`、`update.sh`、`scripts/deploy-lib.sh`、`scripts/artex-sandbox-firewall.sh` 后执行 `./update.sh --upgrade --tag v0.3.36 --skip-git-pull`
+
 ## [0.3.35] - 2026-12-04
 
 ### 核心架构亮点（容器化沙箱与透明代理网关）
