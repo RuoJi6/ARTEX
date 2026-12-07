@@ -92,14 +92,22 @@ func (s *Server) initSandbox() {
 		if pgHost := parsePGHostFromEnv(); pgHost != "" {
 			blockedHosts = append(blockedHosts, pgHost)
 		}
+		if dockerHost := parseDockerHostFromEnv(); dockerHost != "" {
+			blockedHosts = append(blockedHosts, dockerHost)
+		}
+		infraIPs := parseProtectIPs(os.Getenv("ARTEX_PROXY_PROTECT_IPS"))
+		blockedCIDRs := append([]*net.IPNet(nil), mgr.SandboxSubnets()...)
+		resolvedIPs, internalCIDRs := detectInternalServiceTargets(blockedHosts, mgr.SandboxSubnets(), infraIPs)
+		blockedHosts = append(blockedHosts, resolvedIPs...)
+		blockedCIDRs = append(blockedCIDRs, internalCIDRs...)
 		blockPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_PROXY_BLOCK_PRIVATE")), "true") ||
 			strings.TrimSpace(os.Getenv("ARTEX_PROXY_BLOCK_PRIVATE")) == "1"
 		s.m.traffic.EnableSSRFGuard(traffic.SSRFGuardConfig{
 			Enabled:      true,
 			BlockPrivate: blockPrivate,
 			BlockedHosts: blockedHosts,
-			BlockedCIDRs: mgr.SandboxSubnets(),
-			InfraIPs:     parseProtectIPs(os.Getenv("ARTEX_PROXY_PROTECT_IPS")),
+			BlockedCIDRs: blockedCIDRs,
+			InfraIPs:     infraIPs,
 		})
 		s.m.traffic.SetSourceResolver(func(srcIP string) (traffic.SourceIdentity, bool) {
 			id, ok := mgr.ResolveContainerByIP(srcIP)
@@ -137,6 +145,140 @@ func parsePGHostFromEnv() string {
 		return u.Hostname()
 	}
 	return ""
+}
+
+func parseDockerHostFromEnv() string {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_DOCKER_HOST"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
+	}
+	if raw == "" || strings.HasPrefix(raw, "unix://") {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return ""
+}
+
+// detectInternalServiceTargets resolves internal compose service hostnames
+// (docker-socket-proxy, postgres, artex) to concrete IPs and discovers the
+// local internal bridge subnet(s) containing them so both ARTEX's proxy and
+// host-network artex-gateway block the entire internal network CIDR.
+func detectInternalServiceTargets(hosts []string, sandboxSubnets []*net.IPNet, infraIPs []net.IP) ([]string, []*net.IPNet) {
+	var ifAddrs []*net.IPNet
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP != nil {
+				ifAddrs = append(ifAddrs, n)
+			}
+		}
+	}
+	return resolveInternalServiceTargets(hosts, net.LookupIP, ifAddrs, sandboxSubnets, infraIPs)
+}
+
+func resolveInternalServiceTargets(
+	hosts []string,
+	lookup func(string) ([]net.IP, error),
+	localIfaces []*net.IPNet,
+	sandboxSubnets []*net.IPNet,
+	infraIPs []net.IP,
+) ([]string, []*net.IPNet) {
+	seenIP := map[string]struct{}{}
+	seenCIDR := map[string]struct{}{}
+	var resolved []string
+	var cidrs []*net.IPNet
+
+	isInfra := func(ip net.IP) bool {
+		for _, infra := range infraIPs {
+			if infra != nil && infra.Equal(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	inSandbox := func(ip net.IP) bool {
+		for _, sn := range sandboxSubnets {
+			if sn != nil && sn.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+
+	addIP := func(ip net.IP) {
+		if ip == nil {
+			return
+		}
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || isInfra(ip) {
+			return
+		}
+		ipStr := ip.String()
+		if _, ok := seenIP[ipStr]; !ok {
+			seenIP[ipStr] = struct{}{}
+			resolved = append(resolved, ipStr)
+		}
+		if inSandbox(ip) {
+			return
+		}
+		for _, ifNet := range localIfaces {
+			if ifNet == nil || ifNet.IP == nil || !ifNet.Contains(ip) {
+				continue
+			}
+			netIP := ifNet.IP.Mask(ifNet.Mask)
+			if v4 := netIP.To4(); v4 != nil {
+				netIP = v4
+			}
+			if netIP.IsLoopback() || netIP.IsLinkLocalUnicast() || netIP.IsUnspecified() {
+				continue
+			}
+			cand := &net.IPNet{IP: netIP, Mask: ifNet.Mask}
+			// Never add the sandbox subnet or a host LAN containing an InfraIP.
+			skip := false
+			for _, sn := range sandboxSubnets {
+				if sn != nil && sn.String() == cand.String() {
+					skip = true
+					break
+				}
+			}
+			for _, infra := range infraIPs {
+				if infra != nil && cand.Contains(infra) {
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
+			}
+			key := cand.String()
+			if _, ok := seenCIDR[key]; !ok {
+				seenCIDR[key] = struct{}{}
+				cidrs = append(cidrs, cand)
+			}
+		}
+	}
+
+	for _, raw := range hosts {
+		h := strings.TrimSpace(raw)
+		if h == "" {
+			continue
+		}
+		if ip := net.ParseIP(h); ip != nil {
+			addIP(ip)
+			continue
+		}
+		if lookup != nil {
+			if ips, err := lookup(h); err == nil {
+				for _, ip := range ips {
+					addIP(ip)
+				}
+			}
+		}
+	}
+	return resolved, cidrs
 }
 
 // blockSandboxAdminAccess rejects HTTP requests to :8787 coming from inside the

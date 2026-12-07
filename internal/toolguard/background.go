@@ -156,6 +156,7 @@ func runGuardedBashBackgroundSandbox(tc *actool.ToolContext, mgr *sandbox.Manage
 		backgroundSandboxWorkDir+"="+containerWorkDir,
 		"ARTEX_SANDBOX_MODE=docker",
 		"ARTEX_DOCKER_HOST="+sbCfg.DockerHost,
+		"ARTEX_DOCKER_PROXY_TOKEN="+sbCfg.DockerToken,
 		"ARTEX_SANDBOX_IMAGE="+sbCfg.Image,
 		"ARTEX_SANDBOX_NETWORK="+sbCfg.Network,
 		"ARTEX_SANDBOX_RUNTIME="+sbCfg.Runtime,

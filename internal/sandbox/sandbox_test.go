@@ -2,8 +2,11 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -324,5 +327,55 @@ func TestIsSandboxSourceIPExemptsBridgeGateway(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDockerClientSendsProxyTokenHeader(t *testing.T) {
+	const wantToken = "test-docker-proxy-secret"
+	var gotPingTok, gotExecTok string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			gotPingTok = r.Header.Get("X-Artex-Docker-Token")
+			_, _ = w.Write([]byte("OK"))
+		case strings.HasSuffix(r.URL.Path, "/exec/ex1/start"):
+			gotExecTok = r.Header.Get("X-Artex-Docker-Token")
+			rc := http.NewResponseController(w)
+			conn, _, err := rc.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = conn.Write([]byte("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	t.Setenv("ARTEX_DOCKER_PROXY_TOKEN", wantToken)
+	cfg := ConfigFromEnv(t.TempDir(), "")
+	if cfg.DockerToken != wantToken {
+		t.Fatalf("ConfigFromEnv DockerToken = %q, want %q", cfg.DockerToken, wantToken)
+	}
+
+	dc, err := newDockerClient(ts.URL, cfg.DockerToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dc.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping failed: %v", err)
+	}
+	if gotPingTok != wantToken {
+		t.Fatalf("Ping X-Artex-Docker-Token = %q, want %q", gotPingTok, wantToken)
+	}
+	stream, err := dc.ExecStartStream(context.Background(), "ex1")
+	if err != nil {
+		t.Fatalf("ExecStartStream failed: %v", err)
+	}
+	<-stream.done
+	_ = stream.Close()
+	if gotExecTok != wantToken {
+		t.Fatalf("ExecStartStream X-Artex-Docker-Token = %q, want %q", gotExecTok, wantToken)
 	}
 }

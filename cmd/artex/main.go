@@ -18,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/internal/dockerproxy"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
@@ -49,6 +50,9 @@ func printBanner(addr string) {
 // in a function that can *return* rather than os.Exit past its own defers.
 func main() {
 	if code, handled := toolguard.BackgroundHelper(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+	if code, handled := dockerproxy.HandleCLI(os.Args[1:]); handled {
 		os.Exit(code)
 	}
 	os.Exit(run())

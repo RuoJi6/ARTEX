@@ -25,15 +25,16 @@ const dockerAPIVersion = "/v1.43"
 type dockerClient struct {
 	scheme  string // "unix" or "tcp"
 	address string // socket path or host:port
+	token   string // optional X-Artex-Docker-Token shared secret
 	http    *http.Client
 }
 
-func newDockerClient(dockerHost string) (*dockerClient, error) {
+func newDockerClient(dockerHost, token string) (*dockerClient, error) {
 	raw := strings.TrimSpace(dockerHost)
 	if raw == "" {
 		raw = "unix:///var/run/docker.sock"
 	}
-	dc := &dockerClient{}
+	dc := &dockerClient{token: strings.TrimSpace(token)}
 	switch {
 	case strings.HasPrefix(raw, "unix://"):
 		dc.scheme = "unix"
@@ -91,6 +92,9 @@ func (c *dockerClient) doJSON(ctx context.Context, method, path string, reqBody,
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("X-Artex-Docker-Token", c.token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -429,9 +433,13 @@ func (c *dockerClient) ExecStartStream(ctx context.Context, execID string) (*hij
 		return nil, err
 	}
 	body := `{"Detach":false,"Tty":false}`
+	authHeader := ""
+	if c.token != "" {
+		authHeader = "X-Artex-Docker-Token: " + c.token + "\r\n"
+	}
 	reqStr := fmt.Sprintf(
-		"POST %s/exec/%s/start HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-		dockerAPIVersion, url.PathEscape(execID), len(body), body,
+		"POST %s/exec/%s/start HTTP/1.1\r\nHost: docker\r\n%sConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+		dockerAPIVersion, url.PathEscape(execID), authHeader, len(body), body,
 	)
 	if _, err := io.WriteString(conn, reqStr); err != nil {
 		conn.Close()

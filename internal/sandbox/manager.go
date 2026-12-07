@@ -94,7 +94,7 @@ func New(cfg Config) (*Manager, error) {
 		ipMap:         map[string]ContainerIdentity{},
 	}
 	if cfg.Mode == ModeDocker {
-		dc, err := newDockerClient(cfg.DockerHost)
+		dc, err := newDockerClient(cfg.DockerHost, cfg.DockerToken)
 		if err != nil {
 			return nil, err
 		}
@@ -475,6 +475,9 @@ func (m *Manager) ReconcileOnStartup(ctx context.Context, validTaskIDs, validSes
 		return nil
 	}
 	cfg := m.Config()
+	if cfg.DockerToken == "" && (strings.HasPrefix(cfg.DockerHost, "http://") || strings.HasPrefix(cfg.DockerHost, "tcp://")) {
+		log.Printf("[sandbox] warning: ARTEX_DOCKER_PROXY_TOKEN is not set; run ./update.sh --upgrade on the host to switch to the hardened authenticating docker-socket-proxy")
+	}
 	if err := m.docker.Ping(ctx); err != nil {
 		return fmt.Errorf("docker ping failed (%s): %w", cfg.DockerHost, err)
 	}

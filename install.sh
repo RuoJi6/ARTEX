@@ -58,7 +58,7 @@ install_docker(){
   docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
   wait_for_health "$COMPOSE_FILE" || warn_l "服务仍在启动中，请执行 docker compose -f ${COMPOSE_FILE} logs -f artex 观察" \
                                             "Service is still starting; watch logs with: docker compose -f ${COMPOSE_FILE} logs -f artex"
-
+  apply_sandbox_firewall .env
   ok_l "启动完成 → http://localhost:8787" "Started -> http://localhost:8787"
   info_l "查看日志：docker compose -f ${COMPOSE_FILE} logs -f artex" "View logs: docker compose -f ${COMPOSE_FILE} logs -f artex"
   info_l "后续升级 / 回滚：./update.sh" "Future upgrades / rollbacks: ./update.sh"

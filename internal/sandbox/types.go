@@ -59,6 +59,7 @@ func (t Target) Key() string {
 type Config struct {
 	Mode               Mode
 	DockerHost         string
+	DockerToken        string
 	Image              string
 	Network            string
 	Runtime            string
@@ -130,6 +131,7 @@ func ConfigFromEnv(dataDir, caCertPath string) Config {
 	return Config{
 		Mode:               mode,
 		DockerHost:         dockerHost,
+		DockerToken:        strings.TrimSpace(os.Getenv("ARTEX_DOCKER_PROXY_TOKEN")),
 		Image:              image,
 		Network:            network,
 		Runtime:            strings.TrimSpace(os.Getenv("ARTEX_SANDBOX_RUNTIME")),
