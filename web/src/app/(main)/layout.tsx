@@ -17,6 +17,7 @@ import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { cn } from "@/lib/utils";
 
 import { MainContent } from "./_components/main-content";
+import { DockerProxyUpgradeDialog } from "./_components/docker-proxy-upgrade-dialog";
 
 // Reads a layout-critical preference from the browser cookie (falls back to the
 // default during static-export prerender where document is unavailable). Kept
@@ -80,6 +81,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         )}
       >
         <MainContent>{children}</MainContent>
+        <DockerProxyUpgradeDialog />
       </SidebarInset>
     </SidebarProvider>
   );

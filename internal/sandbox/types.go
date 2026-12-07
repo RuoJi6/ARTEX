@@ -40,6 +40,7 @@ const ContainerCACertPath = "/etc/artex/ca.crt"
 // is mounted read-only so static Go binaries and system TLS libraries trust the
 // recording proxy without needing root or runtime update-ca-certificates (#218 Phase 3).
 const ContainerSystemCABundlePath = "/etc/ssl/certs/ca-certificates.crt"
+
 // Target identifies a logical sandbox instance.
 type Target struct {
 	Scope   Scope
@@ -227,20 +228,21 @@ type ContainerInfo struct {
 
 // GlobalStatus is returned by GET /api/sandbox/status.
 type GlobalStatus struct {
-	Mode               Mode            `json:"mode"`
-	Enabled            bool            `json:"enabled"`
-	Available          bool            `json:"available"`
-	Error              string          `json:"error,omitempty"`
-	Image              string          `json:"image"`
-	Network            string          `json:"network"`
-	Runtime            string          `json:"runtime"`
-	MemoryMB           int             `json:"memory_mb"`
-	CPUs               float64         `json:"cpus"`
-	PidsLimit          int             `json:"pids_limit"`
-	ShmSizeMB          int             `json:"shm_size_mb"`
-	AutoStopOnComplete bool            `json:"auto_stop_on_complete"`
-	SessionIdleMinutes int             `json:"session_idle_minutes"`
-	Containers         []ContainerInfo `json:"containers"`
+	Mode                    Mode            `json:"mode"`
+	Enabled                 bool            `json:"enabled"`
+	Available               bool            `json:"available"`
+	Error                   string          `json:"error,omitempty"`
+	DockerProxyNeedsUpgrade bool            `json:"docker_proxy_needs_upgrade,omitempty"`
+	Image                   string          `json:"image"`
+	Network                 string          `json:"network"`
+	Runtime                 string          `json:"runtime"`
+	MemoryMB                int             `json:"memory_mb"`
+	CPUs                    float64         `json:"cpus"`
+	PidsLimit               int             `json:"pids_limit"`
+	ShmSizeMB               int             `json:"shm_size_mb"`
+	AutoStopOnComplete      bool            `json:"auto_stop_on_complete"`
+	SessionIdleMinutes      int             `json:"session_idle_minutes"`
+	Containers              []ContainerInfo `json:"containers"`
 }
 
 // ExecSpec describes one command invocation inside a sandbox container.
@@ -313,6 +315,18 @@ func TargetFrom(ctx context.Context) (Target, bool) {
 func (c Config) ContainerName(t Target) string {
 	cleanID := sanitizeToken(t.OwnerID)
 	return fmt.Sprintf("artex-sbx-%s-%s-%s", c.InstanceID, string(t.Scope), cleanID)
+}
+
+// DockerProxyNeedsUpgrade reports whether ARTEX is running in Docker sandbox mode
+// against a remote/TCP Docker proxy (e.g. legacy unauthenticated docker-socket-proxy)
+// without ARTEX_DOCKER_PROXY_TOKEN configured. Once the operator runs host upgrade
+// (./update.sh --upgrade), ARTEX_DOCKER_PROXY_TOKEN is populated and this returns false.
+func (c Config) DockerProxyNeedsUpgrade() bool {
+	if c.Mode != ModeDocker || strings.TrimSpace(c.DockerToken) != "" {
+		return false
+	}
+	host := strings.TrimSpace(c.DockerHost)
+	return strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "tcp://")
 }
 
 func sanitizeToken(s string) string {

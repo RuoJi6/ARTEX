@@ -379,3 +379,22 @@ func TestDockerClientSendsProxyTokenHeader(t *testing.T) {
 		t.Fatalf("ExecStartStream X-Artex-Docker-Token = %q, want %q", gotExecTok, wantToken)
 	}
 }
+
+func TestConfigDockerProxyNeedsUpgrade(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{"docker http without token", Config{Mode: ModeDocker, DockerHost: "http://docker-socket-proxy:2375"}, true},
+		{"docker tcp without token", Config{Mode: ModeDocker, DockerHost: "tcp://docker-socket-proxy:2375"}, true},
+		{"docker http with token", Config{Mode: ModeDocker, DockerHost: "http://docker-socket-proxy:2375", DockerToken: "tok"}, false},
+		{"docker unix socket without token", Config{Mode: ModeDocker, DockerHost: "unix:///var/run/docker.sock"}, false},
+		{"local mode", Config{Mode: ModeLocal, DockerHost: "http://docker-socket-proxy:2375"}, false},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.DockerProxyNeedsUpgrade(); got != tc.want {
+			t.Errorf("%s: DockerProxyNeedsUpgrade() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

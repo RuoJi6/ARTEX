@@ -2057,6 +2057,7 @@ export interface SandboxGlobalStatus {
   enabled: boolean;
   available: boolean;
   error?: string;
+  docker_proxy_needs_upgrade?: boolean;
   image: string;
   network: string;
   runtime: string;
