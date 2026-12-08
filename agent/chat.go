@@ -10,6 +10,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
@@ -136,6 +137,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	base := guardedDefaultTools()
 	displayWorkDir := sessionWorkDir
 	displayDataDir := c.workDir
+	tmpDir := ""
 	if sandboxActive {
 		sbMgr.Acquire(sbTarget)
 		defer sbMgr.Release(sbTarget)
@@ -144,8 +146,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		base = wrapSandboxFileTools(base, hostRoot, "")
 		displayWorkDir = sandbox.ContainerWorkDir
 		displayDataDir = sandbox.ContainerWorkDir
+	} else {
+		tmpDir = ensureTmpDir(sessionWorkDir)
+		base = wrapLocalFileTools(base, sessionWorkDir, "")
 	}
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir})
+	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID, WorkDir: sessionWorkDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
@@ -170,6 +175,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		} else {
 			bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
 		}
+	} else if tmpDir != "" {
+		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
 	opts := agentcore.Options{
 		Provider:        c.prov,

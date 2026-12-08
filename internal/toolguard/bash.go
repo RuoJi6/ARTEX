@@ -72,7 +72,8 @@ func runGuardedBash(ctx context.Context, input json.RawMessage, tc *actool.ToolC
 	cmd := exec.Command(shell, append(flags, in.Command)...)
 	if tc != nil {
 		cmd.Dir = tc.WorkingDir
-		if env := mergedEnv(tc.Env); env != nil {
+		extra := EnsureTempEnv(tc.WorkingDir, tc.Env)
+		if env := mergedEnv(extra); env != nil {
 			cmd.Env = env
 		}
 	}
@@ -120,7 +121,7 @@ func mergedEnv(extra []string) []string {
 	if len(extra) == 0 {
 		return nil
 	}
-	return append(os.Environ(), extra...)
+	return MergeEnv(os.Environ(), extra)
 }
 
 func timeoutNote(limit time.Duration) string {

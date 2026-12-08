@@ -734,6 +734,9 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 	binds := []string{hostRoot + ":" + ContainerWorkDir + ":rw"}
 	baseEnv := []string{
 		"HOME=/tmp",
+		"TMPDIR=/tmp",
+		"TEMP=/tmp",
+		"TMP=/tmp",
 		"TERM=dumb",
 		"ARTEX_SANDBOX=1",
 		"ARTEX_WORKSPACE=" + ContainerWorkDir,
