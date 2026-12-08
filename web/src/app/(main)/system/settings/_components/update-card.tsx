@@ -280,7 +280,7 @@ export function UpdateCard() {
 
   const copyHostUpgradeCommand = React.useCallback(
     async (showRunGuidance: boolean) => {
-      if (hostUpgrade.proxyError) return;
+      if (!hostUpgrade.command || hostUpgrade.proxyError) return;
       try {
         await navigator.clipboard.writeText(hostUpgrade.command);
         setCopiedHostCmd(true);
@@ -467,22 +467,28 @@ export function UpdateCard() {
                 <span className="text-xs font-medium text-muted-foreground">
                   {t("settings.dockerHostCommandLabel")}
                 </span>
-                <div className="flex items-start justify-between gap-2 rounded-md border bg-background px-3 py-2.5">
-                  <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed text-foreground">
-                    <code>{hostUpgrade.command}</code>
-                  </pre>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                    disabled={!!hostUpgrade.proxyError}
-                    onClick={() => void copyHostUpgradeCommand(false)}
-                  >
-                    {copiedHostCmd ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-                    {copiedHostCmd ? t("settings.hostUpgradeCommandCopied") : t("settings.copyHostUpgradeCommand")}
-                  </Button>
-                </div>
+                {hostUpgrade.command ? (
+                  <div className="flex items-start justify-between gap-2 rounded-md border bg-background px-3 py-2.5">
+                    <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed text-foreground">
+                      <code>{hostUpgrade.command}</code>
+                    </pre>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                      disabled={!!hostUpgrade.proxyError}
+                      onClick={() => void copyHostUpgradeCommand(false)}
+                    >
+                      {copiedHostCmd ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+                      {copiedHostCmd ? t("settings.hostUpgradeCommandCopied") : t("settings.copyHostUpgradeCommand")}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="rounded-md border border-dashed bg-background/60 px-3 py-2.5 text-xs text-muted-foreground">
+                    {checking ? t("settings.dockerHostCommandChecking") : t("settings.dockerHostCommandPending")}
+                  </p>
+                )}
               </div>
 
               {hostUpgrade.pinnedTag && hostUpgrade.targetTag && (
@@ -501,7 +507,7 @@ export function UpdateCard() {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={!!hostUpgrade.proxyError}
+                  disabled={!hostUpgrade.command || !!hostUpgrade.proxyError}
                   onClick={() => void copyHostUpgradeCommand(true)}
                 >
                   <TerminalIcon className="size-4" />
@@ -519,7 +525,7 @@ export function UpdateCard() {
                 </Button>
               </div>
 
-              {runHintShown && (
+              {runHintShown && hostUpgrade.command && (
                 <p className="flex items-start gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                   <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0" />
                   <span>
