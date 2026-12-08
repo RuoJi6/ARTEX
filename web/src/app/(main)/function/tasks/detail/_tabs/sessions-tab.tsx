@@ -242,6 +242,7 @@ const roleMeta = (ui: UITranslate) =>
     planner: { label: ui("screen.acd72a15e06e97"), icon: BrainIcon },
     worker: { label: "Workers", icon: RadioIcon },
     system: { label: ui("screen.dd0bee3359fe82"), icon: HistoryIcon },
+    trigger: { label: "Triggered agents", icon: RadioIcon },
   }) as const;
 
 // The main-agent session is the interactive entry point of this tab and has no
@@ -294,6 +295,7 @@ const SYSTEM_SESSION = (ui: UITranslate): Session => ({
 
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
 function keyForSession(s: Session): string {
+  if (s.id.startsWith("conv-")) return s.id; // triggered agent conversation
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
   if (s.role === "system") return "system";
@@ -718,6 +720,26 @@ export function SessionsTab({
       const token = (reqTokenRef.current[key] ?? 0) + 1;
       reqTokenRef.current[key] = token;
       patchStore(key, (s) => ({ ...s, loading: true, error: undefined }));
+
+      if (key.startsWith("conv-")) {
+        // A triggered agent conversation reads through the chat messages API.
+        const cid = Number(key.slice("conv-".length))
+        void api
+          .conversationMessages(cid, 0)
+          .then((page) => {
+            if (reqTokenRef.current[key] !== token) return
+            patchStore(key, (st) => ({
+              ...st,
+              items: mergeBySeq(page.items, st.items),
+              loaded: true,
+              loading: false,
+              hasMore: false,
+              earliestSeq: page.items[0]?.seq ?? 0,
+            }))
+          })
+          .catch(() => patchStore(key, (st) => ({ ...st, loading: false, loaded: true })))
+        return
+      }
 
       if (key === "system") {
         void (async () => {
@@ -1278,23 +1300,48 @@ export function SessionsTab({
     [mainSegs, liveMainSeg, ui],
   );
 
+  // Triggered agent runs (supervisor, verifier, reporter, ...) live in their own
+  // conversations, now bound to this task by the backend, so they can be shown as
+  // sessions of the task instead of only in the global chat list.
+  const [triggerConvs, setTriggerConvs] = React.useState<{ id: number; title: string; agent_key: string }[]>([])
+  React.useEffect(() => {
+    let alive = true
+    void api
+      .taskConversations(Number(taskId))
+      .then((list) => {
+        if (alive) setTriggerConvs(list.map((c) => ({ id: c.id, title: c.title, agent_key: c.agent_key })))
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [taskId])
   const sessions = React.useMemo(() => {
     const items = [
       ...mainSessions,
       { ...PLANNER_SESSION(ui), live: plannerLive },
       ...workerSessions,
+      ...triggerConvs.map((c): Session => ({
+        id: `conv-${c.id}`,
+        role: "trigger",
+        title: c.agent_key + " · " + c.title,
+        status: "done",
+        live: false,
+        last_activity: "",
+      })),
       SYSTEM_SESSION(ui),
     ];
     const located = focusSession ?? retainedSession ?? linkedSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession, linkedSession, ui]);
+  }, [mainSessions, workerSessions, plannerLive, triggerConvs, focusSession, retainedSession, linkedSession, ui]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
+    trigger: sessions.filter((s) => s.role === "trigger"),
   };
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION(ui);
@@ -1694,7 +1741,7 @@ export function SessionsTab({
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
+              {(["mainagent", "planner", "system", "trigger", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta(ui)[role];

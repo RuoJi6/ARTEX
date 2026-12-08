@@ -1614,6 +1614,11 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  // Triggered agent conversations of one task (supervisor, verifier, reporter).
+  taskConversations: (taskId: number) =>
+    get<{ conversations: Conversation[]; total?: number }>(
+      `/conversations?task_id=${taskId}`,
+    ).then((r) => arr(r.conversations)),
   conversationsPage: (opts?: { page?: number; limit?: number; q?: string; agent_key?: string }) => {
     const p = new URLSearchParams();
     if (opts?.page != null) p.set("page", String(opts.page));
