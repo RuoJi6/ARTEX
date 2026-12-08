@@ -1204,6 +1204,17 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
 				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil
 			}
+			// A finding nobody has written up is a note, not proof: the goal is a claim
+			// about the task, and it must rest on something documented.
+			if evidenceNode.Kind == db.KindFinding {
+				report, rerr := t.ts.FindingReportByNodeID(ev)
+				if rerr != nil {
+					return actool.Errorf(fmt.Sprintf("cannot read the report of finding %d: %v", ev, rerr)), nil
+				}
+				if strings.TrimSpace(report) == "" {
+					return actool.Errorf(fmt.Sprintf("finding %d has no report yet: write it with update_finding_report (evidence and impact) before using it as proof of a goal", ev)), nil
+				}
+			}
 			_ = t.ts.Link(ev, db.RelProves, goal)
 			_ = t.ts.SetNodeState(goal, "met")
 			// 每标记一个目标 met，就检查本任务是否【所有目标】都已 met；若是，自动判定
