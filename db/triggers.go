@@ -159,6 +159,7 @@ type TaskEvent struct {
 	Tool       string `json:"tool"`        // tool-call only: tool name
 	ToolInput  string `json:"tool_input"`  // tool-call only: 入参(JSON 文本)
 	ToolOutput string `json:"tool_output"` // tool-call only: 返回内容
+	TaskStatus string `json:"task_status"` // status of the task when the event fired (done = this goal closed it)
 	ToolIsErr  bool   `json:"tool_is_err"` // tool-call only: 工具返回是否为错误
 }
 
@@ -271,7 +272,7 @@ ORDER BY r.id`, lastID)
 // ones it already fired for via the persisted fired-set).
 func (d *DB) MetGoals() ([]TaskEvent, error) {
 	rows, err := d.Query(`
-SELECT n.id, t.id, t.description, t.goal, n.payload
+SELECT n.id, t.id, t.description, t.goal, n.payload, t.status
 FROM exploration_nodes n JOIN tasks t ON t.exploration_id = n.exploration_id
 WHERE n.kind='goal' AND n.state='met' AND t.deleted_at IS NULL
 ORDER BY n.id`)
@@ -283,7 +284,7 @@ ORDER BY n.id`)
 	for rows.Next() {
 		var e TaskEvent
 		var payload []byte
-		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload); err != nil {
+		if err := rows.Scan(&e.NodeID, &e.TaskID, &e.TaskDesc, &e.TaskGoal, &payload, &e.TaskStatus); err != nil {
 			return nil, err
 		}
 		var p struct{ Text, Summary string }
