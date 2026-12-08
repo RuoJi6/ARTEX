@@ -112,6 +112,37 @@ func (e *Engine) stampFirstRun(t *Task) {
 	}
 }
 
+
+// refreshDeadline re-reads deadline_at from PG and updates the cached value, so
+// extending a running task in the database takes effect without a restart. The
+// coordinator used to work from a deadline cached at load time.
+func (e *Engine) refreshDeadline(t *Task) {
+	if t == nil || e.m == nil || e.m.pg == nil {
+		return
+	}
+	id, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return
+	}
+	pt, err := e.m.pg.GetTask(id)
+	if err != nil || pt == nil {
+		return
+	}
+	var dl int64
+	if pt.DeadlineAt != nil {
+		dl = pt.DeadlineAt.Unix()
+	}
+	if dl == e.taskDeadline(t) {
+		return
+	}
+	if dl > 0 {
+		e.deadline.Store(t.ID, dl)
+	} else {
+		e.deadline.Delete(t.ID)
+	}
+	t.updateLifecycle(func(state *taskLifecycleState) { state.DeadlineAt = dl })
+}
+
 // clockCtx layers the task's TaskClock (absolute deadline) onto a run's context so
 // worker/planner can clamp their wall-clock budget and pick per-run vs task-timeout
 // wrap-up words. final marks the coordinator-driven terminal planner round.
@@ -168,6 +199,7 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if ctx.Err() != nil || isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return
 		}
+		e.refreshDeadline(t)
 		state := t.lifecycleSnapshot()
 		if state.NoResultCheckedAt > 0 && state.StopReason == db.StopReasonNoResult {
 			// Recover a committed failed checkpoint interrupted during settling.
