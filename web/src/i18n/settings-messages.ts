@@ -757,6 +757,14 @@ export const settingsMessages = {
     "Your host deployment directory containing update.sh and docker-compose.yml",
   ],
   "settings.dockerHostCommandLabel": ["宿主机升级命令", "Host upgrade command"],
+  "settings.dockerHostCommandChecking": [
+    "正在检查 GitHub 最新正式版，获取版本号后将显示带 --tag 的宿主机升级命令…",
+    "Checking GitHub for the latest official release. The host upgrade command with --tag will appear once the version is detected…",
+  ],
+  "settings.dockerHostCommandPending": [
+    "暂未获取到最新正式版本号，暂不显示可复制升级命令。请检查网络或更新代理后点击「检查更新」。",
+    "The latest official release version is not available yet, so no copyable upgrade command is shown. Check your network or update proxy and click Check for updates.",
+  ],
   "settings.dockerHostCommandOnlyHint": [
     "该命令固定仅执行 ARTEX 升级（镜像摘要未变时自动跳过重复拉取）。出于安全隔离，控制台不会从网页直接向宿主机下发 Shell 命令；点击下方按钮后将立即复制命令，请粘贴到宿主机部署目录运行。",
     "This command only runs the ARTEX upgrade (unchanged image digests are skipped automatically). For security isolation, the web console never runs arbitrary host shell commands; click below to copy this command and run it in your host deployment directory.",

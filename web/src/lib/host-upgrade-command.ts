@@ -1,7 +1,18 @@
 export type UpdateProxyErrorCode = "invalid_format" | "invalid_scheme" | "invalid_host_or_parts" | "invalid_port";
 
 const ALLOWED_SCHEMES: Record<string, true> = { "http:": true, "https:": true, "socks5:": true, "socks5h:": true };
-const SAFE_TAG_RE = /^[A-Za-z0-9._-]+$/;
+const OFFICIAL_RELEASE_RE = /^[vV]?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
+
+/**
+ * Normalizes an official release version (e.g. "0.3.38" or "v0.3.38") to a canonical
+ * v-prefixed tag ("v0.3.38"). Returns null when missing or not an official release version.
+ */
+export function normalizeReleaseTag(version?: string | null): string | null {
+  const trimmed = (version ?? "").trim();
+  const match = OFFICIAL_RELEASE_RE.exec(trimmed);
+  if (!match) return null;
+  return `v${match[1]}`;
+}
 function hasWhitespaceOrControlChar(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i);
@@ -65,15 +76,15 @@ export function shellSingleQuote(value: string): string {
 }
 
 export interface DockerHostUpgradeCommand {
-  /** Final copy-ready host shell command. Only performs ./update.sh --upgrade (+ optional --tag and proxy env). */
-  command: string;
-  /** Base upgrade command without proxy environment variables. */
-  baseCommand: string;
+  /** Final copy-ready host shell command, or null until the latest official release tag is known. */
+  command: string | null;
+  /** Base upgrade command without proxy environment variables, or null until targetTag is known. */
+  baseCommand: string | null;
   /** Non-null when .env ARTEX_TAG is pinned to a specific version rather than empty or latest. */
   pinnedTag: string | null;
-  /** Target tag passed to --tag when pinnedTag is set. */
+  /** Normalized v-prefixed latest official release tag passed to --tag, or null when unavailable. */
   targetTag: string | null;
-  /** Validated proxy string included in command, or empty string when direct / invalid. */
+  /** Validated proxy string included in command, or empty string when direct, invalid, or command is unavailable. */
   proxy: string;
   /** Validation error code for proxy, or null when valid/empty. */
   proxyError: UpdateProxyErrorCode | null;
@@ -87,14 +98,22 @@ export function buildDockerHostUpgradeCommand(opts: {
   const rawDeployTag = (opts.deployTag ?? "").trim();
   const pinnedTag = rawDeployTag === "" || rawDeployTag.toLowerCase() === "latest" ? null : rawDeployTag;
 
-  const rawLatest = (opts.latestVersion ?? "").trim();
-  const safeLatest = SAFE_TAG_RE.test(rawLatest) ? rawLatest : "";
-  const targetTag = pinnedTag ? safeLatest || "latest" : null;
-
-  const baseCommand = targetTag ? `./update.sh --upgrade --tag ${targetTag}` : "./update.sh --upgrade";
+  const targetTag = normalizeReleaseTag(opts.latestVersion);
+  const baseCommand = targetTag ? `./update.sh --upgrade --tag ${targetTag}` : null;
 
   const trimmedProxy = (opts.proxy ?? "").trim();
   const proxyError = validateUpdateProxy(trimmedProxy);
+
+  if (!baseCommand) {
+    return {
+      command: null,
+      baseCommand: null,
+      pinnedTag,
+      targetTag: null,
+      proxy: "",
+      proxyError,
+    };
+  }
 
   if (!trimmedProxy || proxyError) {
     return {
