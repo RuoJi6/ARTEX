@@ -98,7 +98,12 @@ func run(ctx context.Context, cfg Config, cmd *exec.Cmd, scope *cgroupScope, gro
 			if runtime.GOOS == "windows" && exited {
 				return
 			}
+			// Descendants that call setsid leave the process group, so killing
+			// the group alone leaks them. Snapshot the tree while the root is
+			// still alive, then reap whatever the group kill misses.
+			_, pids, _ := readProcessTreeMemory(root, groupID, group)
 			killProcessGroup(cmd.Process)
+			killProcessIDs(pids)
 		} else if scope == nil || !scope.active {
 			// Do not kill the background helper itself: it still needs to
 			// print the resource-limit error to the task's output file.
