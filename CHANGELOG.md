@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.3.38] - 2026-12-08
+
+### 功能优化
+
+- **Docker 升级按远端清单摘要跳过未变更镜像拉取**：`scripts/deploy-lib.sh` 在执行 `./update.sh --upgrade` 时先比对每个部署镜像（`artex`、`artex-gateway`、`postgres` 与 `ARTEX_SANDBOX_IMAGE` 沙箱镜像）的远端清单摘要与本机镜像摘要；摘要一致时跳过该镜像拉取，仅在摘要变化、本机缺失或无法查验时执行 `docker pull`。仅改动 `docker-compose.yml`、`update.sh`、`scripts/deploy-lib.sh`、防火墙脚本或 `.env` 模板时不再重复下载未变镜像，同时仍按新配置重建需要更新的容器；保留 `--skip-pull` 参数并补齐 `scripts/deploy_test.sh` 回归测试。
+- **「版本与更新」页面 Docker 宿主机升级引导与代理集成**：Docker 部署下将「宿主机部署目录执行完整升级命令」提升为主操作（明确提示在宿主机部署目录执行、勿进入运行中容器内执行），按 `.env` 传入的 `ARTEX_TAG` 自动生成 `./update.sh --upgrade` 或带 `--tag` 的升级命令（对写死版本号给出停滞提醒）；同区域直接沿用并可编辑更新代理，实时生成带代理环境变量且支持一键复制的固定升级命令（不开放任意宿主机 Shell 执行通道）；原仅替换主程序的按钮保留并降为次要操作，继续保留其不更新代理、网关和沙箱镜像的说明。
+
+### 升级说明
+
+- 本版本起，Docker 部署请在宿主机部署目录（含 `update.sh` 与 `docker-compose.yml`）执行完整升级：
+  - `.env` 中 `ARTEX_TAG` 为 `latest` 或留空时：`./update.sh --upgrade`
+  - `.env` 中 `ARTEX_TAG` 写死具体版本号时：`./update.sh --upgrade --tag v0.3.38`
+
 ## [0.3.37] - 2026-12-08
 
 ### 问题修复
