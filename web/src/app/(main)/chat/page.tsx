@@ -93,7 +93,7 @@ function fmtDuration(ms: number): string {
 // then one more page each time the user scrolls to the top. Kept modest so a long
 // thread stays snappy (only ~a page of rows is in the DOM until you scroll up).
 const HISTORY_PAGE = 200;
-const CONVERSATION_LIST_PAGE = 100;
+const CONVERSATION_LIST_PAGE = 50;
 
 // Which agent groups the user has collapsed in the left rail. Persisted so the
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
@@ -1157,6 +1157,8 @@ export default function ChatPage() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = React.useState(false);
   const [bulkDeleting, setBulkDeleting] = React.useState(false);
   const [visibleConversationCount, setVisibleConversationCount] = React.useState(CONVERSATION_LIST_PAGE);
+  const [convTotal, setConvTotal] = React.useState(0);
+  const [convHasMore, setConvHasMore] = React.useState(false);
   // Collapsed agent groups. Hydrated from localStorage after mount (not a lazy
   // useState init) so the server and client render the same first pass.
   const [collapsedAgents, setCollapsedAgents] = React.useState<Set<string>>(() => new Set());
@@ -1171,15 +1173,34 @@ export default function ChatPage() {
   const reloadConvs = React.useCallback(async () => {
     const seq = ++conversationListSeq.current;
     try {
-      const items = await api.conversations();
+      const target = Math.max(CONVERSATION_LIST_PAGE, visibleConversationCount);
+      const perPage = Math.min(200, target);
+      const pagesNeeded = Math.ceil(target / perPage);
+      const collected: Conversation[] = [];
+      let total = 0;
+      let hasMore = false;
+      for (let p = 1; p <= pagesNeeded; p++) {
+        const res = await api.conversationsPage({
+          page: p,
+          limit: perPage,
+          agent_key: agentFilter ?? undefined,
+        });
+        if (seq !== conversationListSeq.current) return;
+        collected.push(...res.conversations);
+        total = res.total;
+        hasMore = res.has_more;
+        if (!hasMore) break;
+      }
       if (seq === conversationListSeq.current) {
-        setConvs(items);
+        setConvs(collected);
+        setConvTotal(total);
+        setConvHasMore(hasMore);
         setConvsLoaded(true);
       }
     } catch {
       // Preserve the selected transcript and list on a transient poll failure.
     }
-  }, []);
+  }, [visibleConversationCount, agentFilter]);
   React.useEffect(() => {
     api
       .agents()
@@ -1305,8 +1326,8 @@ export default function ChatPage() {
   }, [convs, chatAgents, agentByKey, agentFilter]);
   const conversationCountLabel =
     agentFilter === null
-      ? translate("overview.totalConversations", { count: convs.length })
-      : translate("overview.filteredConversations", { visible: filteredConversations.length, total: convs.length });
+      ? translate("overview.totalConversations", { count: convTotal })
+      : translate("overview.filteredConversations", { visible: convTotal, total: convTotal });
 
   function changeAgentFilter(key: string | null) {
     setAgentFilter(key);
@@ -1596,7 +1617,7 @@ export default function ChatPage() {
                   </React.Fragment>
                 );
               })}
-              {visibleConversationCount < filteredConversations.length && (
+              {(convHasMore || visibleConversationCount < filteredConversations.length) && (
                 <Button
                   type="button"
                   variant="ghost"

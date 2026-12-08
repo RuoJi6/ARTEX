@@ -911,6 +911,35 @@ func (d *DB) DistinctFindingStatsByTask() (map[string]*FindingDistinctStats, err
 	return out, rows.Err()
 }
 
+// DistinctFindingStatsByTasks returns distinct finding stats only for the requested task IDs.
+func (d *DB) DistinctFindingStatsByTasks(taskIDs []int64) (map[string]*FindingDistinctStats, error) {
+	out := map[string]*FindingDistinctStats{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(`WITH observations AS (
+        SELECT f.task_id,CASE WHEN m.case_id IS NULL THEN 'f:'||f.id ELSE 'c:'||m.case_id END entity,
+        CASE WHEN m.case_id IS NULL THEN f.severity ELSE c.severity END severity
+        FROM findings f LEFT JOIN finding_case_members m ON m.finding_id=f.id LEFT JOIN finding_cases c ON c.id=m.case_id WHERE f.task_id = ANY($1::bigint[]))
+        SELECT task_id,count(DISTINCT entity),count(*),
+          count(DISTINCT entity) FILTER(WHERE severity='critical'),count(DISTINCT entity) FILTER(WHERE severity='high'),
+          count(DISTINCT entity) FILTER(WHERE severity='medium'),count(DISTINCT entity) FILTER(WHERE severity='low'),
+          count(DISTINCT entity) FILTER(WHERE severity='') FROM observations GROUP BY task_id`, taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		s := new(FindingDistinctStats)
+		if err := rows.Scan(&id, &s.Total, &s.Reports, &s.Critical, &s.High, &s.Medium, &s.Low, &s.Unassessed); err != nil {
+			return nil, err
+		}
+		out[strconv.FormatInt(id, 10)] = s
+	}
+	return out, rows.Err()
+}
+
 // Folder rows and candidate searches omit PoC bodies. The original table can
 // request evidence for ungrouped rows without fetching report bodies.
 func (d *DB) FindingCaseSummary(id int64, originalRow ...bool) (*DBFinding, error) {

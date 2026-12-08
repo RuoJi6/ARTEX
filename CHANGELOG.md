@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+## [0.3.37] - 2026-12-08
+
+### 问题修复
+
+- **HTTP Basic Auth 与网关策略同步 / 升级健康检查兼容（#244）**：将已具备独立令牌认证的 `/api/internal/*` 内部接口从外层 HTTP Basic Auth 门禁中放行（先做路径清洗以防穿越绕过），同时保持全站其余路由的 Basic Auth 门禁不变，修复开启 Basic Auth 后 `artex-gateway` 策略同步持续 401 的问题；`scripts/deploy-lib.sh` 的 `wait_for_health` 将 `/api/health` 返回 HTTP 401 识别为服务已就绪（继续拒绝 403/5xx/超时），避免开启 Basic Auth 后执行 `update.sh` 触发 60 秒误回滚。
+- **升级后 `docker-socket-proxy` DNS 解析与内部网络自愈（#242）**：在 `docker-compose.yml` 中为 `docker-socket-proxy` 显式声明 `artex-internal` 别名与带令牌校验的 `/_ping` 健康检查，并让 `artex` 在 `docker-socket-proxy` 就绪后再启动（保持现有认证与沙箱限制不放宽）；`scripts/deploy-lib.sh` 自动检测旧版固定标签与 `artex-internal` / 代理容器网络漂移，升级后从 `artex` 容器内实测 `docker-socket-proxy:2375/_ping` 连通性，异常时自动重建修复并清理遗留孤儿网络；主服务启动时增加沙箱对账短暂重试。
+- **任务级临时目录与本地运行现场隔离（#239）**：为每个任务/对话创建独立私有 `.tmp` 目录，向 Bash、后台命令、自定义脚本工具及 stdio MCP 传递去重后的 `TMPDIR` / `TEMP` / `TMP` / `ARTEX_TMPDIR`；本地模式下内置文件工具（Read/Write/Edit/MultiEdit/LS/Glob/Grep）严格限制在任务/会话根目录内并拦截符号链接逃逸；Docker 沙箱容器显式设置 `TMPDIR` / `TEMP` / `TMP=/tmp`，确保任务 A 无法读到任务 B 的临时文件。
+- **任务列表及全表列表接口服务端分页（#237）**：`GET /api/tasks` 支持服务端搜索、状态/分类筛选、排序与分页（按页作用域聚合指标，未传分页参数的旧调用默认返回首页并保持兼容结构，不会变成空列表）；同步为 `GET /api/conversations`、`GET /api/schedules` 与 `GET /api/companies`（保留旧调用裸数组兼容）补齐服务端分页，并在任务、仪表盘、定时任务、对话、企业资产与漏洞对话前端接入分页拉取。
+
+### 升级说明
+
+- 涉及 `docker-compose.yml` 与 `scripts/deploy-lib.sh` 变更的 Docker 沙箱部署，建议在宿主机部署目录执行：
+  - **git clone 部署**：`git pull --ff-only && ./update.sh --upgrade --tag v0.3.37 --skip-git-pull`
+  - **非 git 部署**：同步 `v0.3.37` 的 `docker-compose.yml`、`update.sh`、`scripts/deploy-lib.sh`、`scripts/artex-sandbox-firewall.sh` 后执行 `./update.sh --upgrade --tag v0.3.37 --skip-git-pull`
+
 ## [0.3.36] - 2026-12-07
 
 ### 安全加固

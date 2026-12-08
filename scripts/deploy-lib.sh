@@ -368,6 +368,23 @@ ensure_sandbox_subnet(){
   fi
 }
 
+# 判断版本标签是否早于 v0.3.36（内置认证 docker-proxy 引入于 v0.3.36）。
+tag_predates_builtin_docker_proxy(){
+  local raw="${1#v}" major minor patch
+  case "$raw" in
+    ""|latest|main|dev|edge) return 1 ;;
+  esac
+  printf '%s' "$raw" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || return 1
+  IFS=. read -r major minor patch <<EOF
+$raw
+EOF
+  [ "$major" -lt 0 ] && return 0
+  [ "$major" -gt 0 ] && return 1
+  [ "$minor" -lt 3 ] && return 0
+  [ "$minor" -gt 3 ] && return 1
+  [ "$patch" -lt 36 ]
+}
+
 prepare_env_for_docker(){
   local tag="${1:-}" file="${2:-.env}"
   init_base_env "$file"
@@ -410,9 +427,17 @@ prepare_env_for_docker(){
     ok_l "已自动生成 ARTEX_DOCKER_PROXY_TOKEN" "Auto-generated ARTEX_DOCKER_PROXY_TOKEN"
   fi
 
+  local compose_uses_builtin_proxy=0
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'docker-proxy' "$COMPOSE_FILE" 2>/dev/null; then
+    compose_uses_builtin_proxy=1
+  fi
   if [ -n "$tag" ]; then
     local norm
     norm="$(normalize_tag "$tag")"
+    if [ "$compose_uses_builtin_proxy" -eq 1 ] && tag_predates_builtin_docker_proxy "$norm"; then
+      warn_l "所选标签 ${norm} 早于 v0.3.36，镜像不含内置 docker-proxy 子命令，可能导致沙箱代理容器无法启动。" \
+             "Requested tag ${norm} predates v0.3.36 (lacks built-in docker-proxy subcommand); docker-socket-proxy may fail to start."
+    fi
     env_set ARTEX_TAG "$norm" "$file"
     ok_l "已将 ARTEX_TAG 设为 ${norm}" "Set ARTEX_TAG=${norm}"
   else
@@ -421,6 +446,13 @@ prepare_env_for_docker(){
     case "$cur_tag" in
       ""|standalone|*-standalone)
         env_set ARTEX_TAG "$(normalize_tag "$cur_tag")" "$file"
+        ;;
+      *)
+        if [ "$compose_uses_builtin_proxy" -eq 1 ] && tag_predates_builtin_docker_proxy "$cur_tag"; then
+          env_set ARTEX_TAG "latest" "$file"
+          warn_l "检测到 .env 仍固定旧版本标签 ${cur_tag}（不含内置认证 docker-proxy），已自动切换 ARTEX_TAG=latest 以完成沙箱代理升级。" \
+                 "Detected stale pinned ARTEX_TAG=${cur_tag} in .env (lacks built-in hardened docker-proxy); automatically switched ARTEX_TAG=latest."
+        fi
         ;;
     esac
   fi
@@ -502,6 +534,7 @@ validate_sandbox_compose(){
     in_dsp && (/^  [a-zA-Z0-9_-]+:[[:space:]]*$/ || /^[a-zA-Z0-9_-]+:[[:space:]]*$/) { in_dsp=0 }
     in_dsp && /^[[:space:]]+ports:[[:space:]]*$/ { bad=1 }
     in_dsp && /^[[:space:]]*-[[:space:]]*artex-sandbox[[:space:]]*$/ { bad=1 }
+    in_dsp && /^[[:space:]]+artex-sandbox:[[:space:]]*$/ { bad=1 }
     END { exit(bad ? 0 : 1) }
   ' "$file"; then
     die_l "安全校验失败：${file} 中 docker-socket-proxy 不得公布宿主机端口（ports）或加入 artex-sandbox 网络。" \
@@ -595,12 +628,24 @@ wait_for_health(){
   fi
   start_ts="$(date +%s)"
   info_l "等待服务就绪（${url}，超时 ${timeout_s}s）…" "Waiting for service readiness (${url}, timeout ${timeout_s}s)..."
+  local http_code=""
   while [ "$elapsed" -lt "$timeout_s" ]; do
     # 强制 --noproxy '*'：宿主机常配 http_proxy/all_proxy，若不绕过代理，
     # 探测 127.0.0.1:8787 会被发到远端代理超时并误触发自动回滚。
-    if command -v curl >/dev/null 2>&1 && curl --noproxy '*' -fsS --max-time 3 "$url" >/dev/null 2>&1; then
-      ok_l "健康检查通过：${url}" "Health check passed: ${url}"
-      return 0
+    # 开启 HTTP Basic Auth 时 /api/health 返回 401（进程已正常监听），视为健康；
+    # 403/5xx/000 仍视为未就绪，避免掩盖沙箱来源误判或服务端故障。
+    if command -v curl >/dev/null 2>&1; then
+      http_code="$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)"
+      case "$http_code" in
+        2??)
+          ok_l "健康检查通过：${url}" "Health check passed: ${url}"
+          return 0
+          ;;
+        401)
+          ok_l "健康检查通过（已启用认证，HTTP 401）：${url}" "Health check passed (authentication enabled, HTTP 401): ${url}"
+          return 0
+          ;;
+      esac
     fi
     cid="$(find_service_cid artex "$compose_file")"
     if [ -n "$cid" ]; then
@@ -947,19 +992,111 @@ pull_docker_images(){
   docker pull "$sbx_img"
 }
 
-# 从旧版 <project>_artex-internal 升级到固定名称 artex-internal 时，Compose 会删除旧网络，
-# 但可能不会重建配置未变的 postgres 容器。检测到此类网络迁移时强制重建容器（数据卷保持不变）。
+# 检查内部网络（artex-internal）与核心服务容器网络挂载是否一致：
+#   - 任意核心服务（postgres / docker-socket-proxy / artex）仍挂在旧版 *_artex-internal 或 *-artex-internal 网络
+#   - 任意核心服务缺少固定名称 artex-internal 网络
+#   - docker-socket-proxy 未运行或在 artex-internal 上缺少 docker-socket-proxy DNS 别名
+# 任一条件命中时返回 0，提示 compose 使用 --force-recreate 重建容器（数据卷保持不变）。
 needs_internal_network_recreate(){
-  local file="${1:-$COMPOSE_FILE}" pg_cid nets
+  local file="${1:-$COMPOSE_FILE}" svc cid nets status aliases
   command -v docker >/dev/null 2>&1 || return 1
   grep -Eq '^[[:space:]]*name:[[:space:]]*artex-internal[[:space:]]*$' "$file" 2>/dev/null || return 1
-  pg_cid="$(find_service_cid postgres "$file")"
-  [ -n "$pg_cid" ] || return 1
-  nets="$(docker inspect --format '{{.HostConfig.NetworkMode}} {{range $k, $_ := .NetworkSettings.Networks}}{{$k}} {{end}}' "$pg_cid" 2>/dev/null || true)"
-  case " $nets " in
-    *"_artex-internal "*) return 0 ;;
-  esac
+  for svc in postgres docker-socket-proxy artex; do
+    cid="$(find_service_cid "$svc" "$file")"
+    [ -n "$cid" ] || continue
+    nets="$(docker inspect --format '{{range $k, $_ := .NetworkSettings.Networks}}{{$k}} {{end}}' "$cid" 2>/dev/null || true)"
+    [ -n "$nets" ] || continue
+    case " $nets " in
+      *"_artex-internal "*|*"-artex-internal "*) return 0 ;;
+    esac
+    case " $nets " in
+      *" artex-internal "*) ;;
+      *) return 0 ;;
+    esac
+    if [ "$svc" = "docker-socket-proxy" ]; then
+      status="$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || true)"
+      if [ -n "$status" ] && [ "$status" != "running" ]; then
+        return 0
+      fi
+      aliases="$(docker inspect --format '{{with index .NetworkSettings.Networks "artex-internal"}}{{range .Aliases}}{{.}} {{end}}{{end}}' "$cid" 2>/dev/null || true)"
+      if [ -n "$aliases" ]; then
+        case " $aliases " in
+          *" docker-socket-proxy "*) ;;
+          *) return 0 ;;
+        esac
+      fi
+    fi
+  done
   return 1
+}
+
+# 校验 artex 容器在 artex-internal 上能够解析并鉴权访问 docker-socket-proxy:2375。
+verify_sandbox_proxy_network(){
+  local file="${1:-$COMPOSE_FILE}" artex_cid dsp_cid dsp_status dsp_nets artex_nets tok code
+  [ "${ARTEX_SKIP_HEALTH:-0}" = "1" ] && return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  grep -Eq '^[[:space:]]*docker-socket-proxy:[[:space:]]*$' "$file" 2>/dev/null || return 0
+
+  artex_cid="$(find_service_cid artex "$file")"
+  dsp_cid="$(find_service_cid docker-socket-proxy "$file")"
+  if [ -z "$artex_cid" ] || [ -z "$dsp_cid" ]; then
+    warn_l "未找到运行中的 artex 或 docker-socket-proxy 容器" "Missing running artex or docker-socket-proxy container"
+    return 1
+  fi
+  dsp_status="$(docker inspect --format '{{.State.Status}}' "$dsp_cid" 2>/dev/null || true)"
+  if [ -n "$dsp_status" ] && [ "$dsp_status" != "running" ]; then
+    warn_l "docker-socket-proxy 容器未运行（state=${dsp_status}）" "docker-socket-proxy container is not running (state=${dsp_status})"
+    return 1
+  fi
+  if grep -Eq '^[[:space:]]*name:[[:space:]]*artex-internal[[:space:]]*$' "$file" 2>/dev/null; then
+    dsp_nets="$(docker inspect --format '{{range $k, $_ := .NetworkSettings.Networks}}{{$k}} {{end}}' "$dsp_cid" 2>/dev/null || true)"
+    artex_nets="$(docker inspect --format '{{range $k, $_ := .NetworkSettings.Networks}}{{$k}} {{end}}' "$artex_cid" 2>/dev/null || true)"
+    if [ -n "$dsp_nets" ]; then
+      case " $dsp_nets " in
+        *" artex-internal "*) ;;
+        *)
+          warn_l "docker-socket-proxy 未接入 artex-internal 网络（当前：${dsp_nets}）" "docker-socket-proxy is not attached to artex-internal (current: ${dsp_nets})"
+          return 1
+          ;;
+      esac
+    fi
+    if [ -n "$artex_nets" ]; then
+      case " $artex_nets " in
+        *" artex-internal "*) ;;
+        *)
+          warn_l "artex 未接入 artex-internal 网络（当前：${artex_nets}）" "artex is not attached to artex-internal (current: ${artex_nets})"
+          return 1
+          ;;
+      esac
+    fi
+  fi
+
+  tok="$(env_get ARTEX_DOCKER_PROXY_TOKEN .env)"
+  local curl_args=(--noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}')
+  if [ -n "$tok" ]; then
+    curl_args+=(-H "X-Artex-Docker-Token: ${tok}")
+  fi
+  code="$(docker exec "$artex_cid" curl "${curl_args[@]}" http://docker-socket-proxy:2375/_ping 2>/dev/null || true)"
+  if [ "$code" != "200" ]; then
+    warn_l "artex 无法解析或连接 docker-socket-proxy:2375（HTTP ${code:-000}）" \
+           "artex cannot resolve or reach docker-socket-proxy:2375 (HTTP ${code:-000})"
+    return 1
+  fi
+  ok_l "沙箱代理网络与 DNS 连通性校验通过（docker-socket-proxy:2375）" \
+       "Sandbox proxy DNS & network connectivity verified (docker-socket-proxy:2375)"
+  return 0
+}
+
+# 清理迁移后不再挂载任何容器的旧版 <project>_artex-internal 孤儿网络。
+cleanup_legacy_internal_networks(){
+  local net cnt
+  command -v docker >/dev/null 2>&1 || return 0
+  for net in $(docker network ls --format '{{.Name}}' 2>/dev/null | awk '$0 != "artex-internal" && $0 ~ /[_-]artex-internal$/ {print}'); do
+    cnt="$(docker network inspect -f '{{len .Containers}}' "$net" 2>/dev/null || echo 1)"
+    if [ "$cnt" = "0" ]; then
+      docker network rm "$net" >/dev/null 2>&1 || true
+    fi
+  done
 }
 
 deploy_with_rollback(){
@@ -968,12 +1105,24 @@ deploy_with_rollback(){
   pull_docker_images
   local up_args=(-d --remove-orphans)
   if needs_internal_network_recreate "$COMPOSE_FILE"; then
-    info_l "检测到内部网络已迁移至固定名称 artex-internal，重建服务容器以重新挂载网络（数据卷保持不变）…" \
-           "Detected migration to fixed internal network artex-internal; recreating service containers to reattach (data volumes preserved)..."
+    info_l "检测到内部网络或 docker-socket-proxy 挂载需要迁移到固定网络 artex-internal，重建服务容器以重新挂载网络（数据卷保持不变）…" \
+           "Detected internal network / docker-socket-proxy attachment drift; recreating service containers onto fixed artex-internal (data volumes preserved)..."
     up_args+=(--force-recreate)
   fi
   info_l "启动服务（${COMPOSE_FILE}）…" "Starting services (${COMPOSE_FILE})..."
+  local ok_deploy=1
   if ! docker compose -f "$COMPOSE_FILE" up "${up_args[@]}" || ! wait_for_health "$COMPOSE_FILE"; then
+    ok_deploy=0
+  elif ! verify_sandbox_proxy_network "$COMPOSE_FILE"; then
+    warn_l "检测到沙箱代理网络解析异常，尝试强制重建 docker-socket-proxy 与 artex 修复…" \
+           "Detected sandbox proxy DNS/network mismatch; recreating docker-socket-proxy and artex to repair..."
+    if ! docker compose -f "$COMPOSE_FILE" up -d --remove-orphans --force-recreate docker-socket-proxy artex \
+      || ! wait_for_health "$COMPOSE_FILE" \
+      || ! verify_sandbox_proxy_network "$COMPOSE_FILE"; then
+      ok_deploy=0
+    fi
+  fi
+  if [ "$ok_deploy" -ne 1 ]; then
     if [ -n "$snap_id" ] && [ -f "${DEPLOY_SNAP_DIR}/${snap_id}/meta.env" ]; then
       warn_l "正在自动回滚到操作前快照 ${snap_id}…" "Automatically rolling back to pre-upgrade snapshot ${snap_id}..."
       rollback_to_snapshot "$snap_id" 0
@@ -982,5 +1131,6 @@ deploy_with_rollback(){
     die_l "启动失败，请查看日志：docker compose -f ${COMPOSE_FILE} logs --tail=80 artex" \
           "Startup failed; check logs: docker compose -f ${COMPOSE_FILE} logs --tail=80 artex"
   fi
+  cleanup_legacy_internal_networks
   apply_sandbox_firewall .env
 }

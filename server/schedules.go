@@ -175,18 +175,24 @@ func (s *Server) scheduleDTO(item *db.TaskSchedule) map[string]any {
 	return dto
 }
 func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
-	items, err := s.m.pg.ListTaskSchedules()
+	q := r.URL.Query()
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	items, total, err := s.m.pg.ListTaskSchedulesPage(q.Get("q"), limit, offset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	dtos := []map[string]any{}
+	dtos := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		dtos = append(dtos, s.scheduleDTO(item))
 	}
 	srvTime, srvTZ, srvOffset := serverClockMeta(time.Now())
 	writeJSON(w, 200, map[string]any{
 		"schedules":                 dtos,
+		"total":                     total,
+		"page":                      page,
+		"page_size":                 limit,
+		"has_more":                  offset+len(dtos) < total,
 		"server_time":               srvTime,
 		"server_timezone":           srvTZ,
 		"server_utc_offset_minutes": srvOffset,

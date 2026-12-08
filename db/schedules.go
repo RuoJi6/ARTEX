@@ -289,6 +289,89 @@ func (d *DB) ListTaskSchedules() ([]*TaskSchedule, error) {
 	return out, rows.Err()
 }
 
+// ListTaskSchedulesPage returns a paginated slice of schedules and total matching
+// count, batch-loading schedule task IDs in a single query instead of N+1.
+func (d *DB) ListTaskSchedulesPage(query string, limit, offset int) ([]*TaskSchedule, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	var (
+		total int
+		err   error
+	)
+	if q == "" {
+		err = d.QueryRow(`SELECT COUNT(*) FROM task_schedules`).Scan(&total)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		err = d.QueryRow(`SELECT COUNT(*) FROM task_schedules s
+WHERE s.name ILIKE $1 ESCAPE '\' OR s.remark ILIKE $1 ESCAPE '\' OR s.id::text = $2
+   OR EXISTS (SELECT 1 FROM task_schedule_tasks tst WHERE tst.schedule_id = s.id AND tst.task_id::text = $2)`, pat, q).Scan(&total)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	out := []*TaskSchedule{}
+	if offset >= total {
+		return out, total, nil
+	}
+	var rows *sql.Rows
+	if q == "" {
+		rows, err = d.Query(`SELECT `+scheduleCols+` FROM task_schedules ORDER BY id DESC LIMIT $1 OFFSET $2`, limit, offset)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		rows, err = d.Query(`SELECT `+scheduleCols+` FROM task_schedules s
+WHERE s.name ILIKE $1 ESCAPE '\' OR s.remark ILIKE $1 ESCAPE '\' OR s.id::text = $2
+   OR EXISTS (SELECT 1 FROM task_schedule_tasks tst WHERE tst.schedule_id = s.id AND tst.task_id::text = $2)
+ORDER BY s.id DESC LIMIT $3 OFFSET $4`, pat, q, limit, offset)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, limit)
+	byID := make(map[int64]*TaskSchedule, limit)
+	for rows.Next() {
+		s, err := scanSchedule(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		s.TaskIDs = []int64{}
+		out = append(out, s)
+		ids = append(ids, s.ID)
+		byID[s.ID] = s
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) > 0 {
+		trows, err := d.Query(`SELECT schedule_id, task_id FROM task_schedule_tasks WHERE schedule_id = ANY($1::bigint[]) ORDER BY schedule_id, task_id`, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer trows.Close()
+		for trows.Next() {
+			var sid, tid int64
+			if err := trows.Scan(&sid, &tid); err != nil {
+				return nil, 0, err
+			}
+			if item := byID[sid]; item != nil {
+				item.TaskIDs = append(item.TaskIDs, tid)
+			}
+		}
+		if err := trows.Err(); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
+}
+
 func (d *DB) ListEnabledTaskSchedules() ([]*TaskSchedule, error) {
 	rows, err := d.Query(`SELECT ` + scheduleCols + ` FROM task_schedules WHERE enabled ORDER BY id`)
 	if err != nil {

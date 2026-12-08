@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -122,12 +123,23 @@ func (s *Server) setBasicAuthCookie(w http.ResponseWriter, r *http.Request, cfg 
 	return nil
 }
 
+// Internal service routes under /api/internal/* (e.g. artex-gateway policy sync
+// and event ingest) authenticate with their own independent token rather than
+// interactive HTTP Basic Auth. Clean the path first so traversal segments
+// like /api/internal/../tasks can never bypass the gate.
+func isBasicAuthExemptInternalPath(p string) bool {
+	if !strings.HasPrefix(p, "/api/internal/") {
+		return false
+	}
+	return strings.HasPrefix(path.Clean(p), "/api/internal/")
+}
+
 func (s *Server) requireBasicAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.basicAuth.snapshot()
 		// CORS preflight contains no credentials; the API CORS handler returns
 		// 204 without invoking any business handler, including health probes.
-		if !cfg.Enabled || (r.Method == "OPTIONS" && strings.HasPrefix(r.URL.Path, "/api/")) {
+		if !cfg.Enabled || (r.Method == "OPTIONS" && strings.HasPrefix(r.URL.Path, "/api/")) || isBasicAuthExemptInternalPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

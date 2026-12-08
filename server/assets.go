@@ -80,12 +80,34 @@ func (s *Server) listCompanies(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	companies, err := cs.ListCompanies()
+	q := r.URL.Query()
+	paginated := q.Get("page") != "" || q.Get("limit") != "" || q.Get("size") != "" || q.Get("offset") != "" || q.Get("q") != ""
+	if !paginated {
+		// Legacy callers expect a bare Company[] JSON array; cap to maxListPageSize
+		// so large tables never dump unbounded rows while never returning an empty list.
+		companies, total, err := cs.ListCompaniesPage("", maxListPageSize, 0)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(total))
+		writeJSON(w, 200, companies)
+		return
+	}
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	companies, total, err := cs.ListCompaniesPage(q.Get("q"), limit, offset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, companies)
+	writeJSON(w, 200, map[string]any{
+		"items":     companies,
+		"companies": companies,
+		"total":     total,
+		"page":      page,
+		"page_size": limit,
+		"has_more":  offset+len(companies) < total,
+	})
 }
 
 // =====================================================================

@@ -255,6 +255,10 @@ func TestBasicAuthGate(t *testing.T) {
 		{name: "health credentials", path: "/api/health", user: "entry", pass: "密码:test-pass", want: 204},
 		{name: "health gate cookie", path: "/api/health", cookie: cookie, want: 204},
 		{name: "health prefix not exempt", path: "/api/health/anything", want: 401},
+		{name: "internal gateway policy exempt", path: "/api/internal/gateway/policy", want: 204},
+		{name: "internal gateway events exempt", path: "/api/internal/gateway/events", want: 204},
+		{name: "internal path traversal not exempt", path: "/api/internal/../tasks", want: 401},
+		{name: "internal prefix without slash not exempt", path: "/api/internal", want: 401},
 		{name: "wrong password", path: "/login", user: "entry", pass: "wrong", want: 401},
 		{name: "wrong user", path: "/login", user: "wrong", pass: "密码:test-pass", want: 401},
 		{name: "correct Unicode credentials", path: "/login", user: "entry", pass: "密码:test-pass", want: 204},
@@ -303,6 +307,56 @@ func TestBasicAuthGate(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 200 {
 		t.Fatalf("gate + JWT rejected: %s", w.Body.String())
+	}
+}
+
+func TestBasicAuthExemptsInternalGatewayEndpoints(t *testing.T) {
+	t.Setenv("ARTEX_GATEWAY_TOKEN", "gw-secret-token")
+	s, _ := basicAuthTestServer(t)
+	s.m = &Manager{tasks: map[string]*Task{}}
+	if w := saveBasicAuthForTest(s, `{"enabled":true,"username":"entry","password":"test-pass"}`); w.Code != 200 {
+		t.Fatalf("enable basic auth: %s", w.Body.String())
+	}
+	handler := s.Handler()
+
+	// Gateway policy without Basic Auth and without gateway token must be
+	// rejected by gateway token auth, not Basic Auth.
+	req := httptest.NewRequest(http.MethodGet, "/api/internal/gateway/policy?gateway_id=gw-1", nil)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("missing gateway token: status=%d want 401", w.Code)
+	}
+	if w.Header().Get("X-Artex-Auth") == "basic" {
+		t.Fatalf("gateway policy was intercepted by Basic Auth: %s", w.Body.String())
+	}
+
+	// Gateway policy with valid gateway token succeeds even when Basic Auth is on.
+	req = httptest.NewRequest(http.MethodGet, "/api/internal/gateway/policy?gateway_id=gw-1", nil)
+	req.Header.Set("X-Artex-Gateway-Token", "gw-secret-token")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("gateway policy with token: status=%d want 200: %s", w.Code, w.Body.String())
+	}
+
+	// Gateway events ingest with valid gateway token succeeds even when Basic Auth is on.
+	req = httptest.NewRequest(http.MethodPost, "/api/internal/gateway/events", strings.NewReader(`{"gateway_id":"gw-1"}`))
+	req.Header.Set("X-Artex-Gateway-Token", "gw-secret-token")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("gateway events with token: status=%d want 200: %s", w.Code, w.Body.String())
+	}
+
+	// Site-wide Basic Auth must stay enforced on non-internal endpoints.
+	for _, p := range []string{"/", "/api/tasks", "/api/health"} {
+		req = httptest.NewRequest(http.MethodGet, p, nil)
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized || w.Header().Get("X-Artex-Auth") != "basic" {
+			t.Fatalf("path %s bypassed Basic Auth: status=%d header=%q", p, w.Code, w.Header().Get("X-Artex-Auth"))
+		}
 	}
 }
 

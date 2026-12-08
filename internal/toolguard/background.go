@@ -42,7 +42,7 @@ func runGuardedBashBackground(tc *actool.ToolContext, cfg Config, command string
 		dir = scope.dir
 		scope.CloseFD()
 	}
-	env := append([]string{}, tc.Env...)
+	env := append([]string{}, EnsureTempEnv(tc.WorkingDir, tc.Env)...)
 	// Pass the command as data, not shell syntax in the trampoline.
 	env = append(env, backgroundExe+"="+exe, backgroundCommand+"="+command,
 		backgroundTimeout+"="+timeout.String(), backgroundCgroup+"="+dir,

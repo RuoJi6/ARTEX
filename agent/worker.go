@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -277,6 +278,14 @@ func ensureRunDir(base string, taskID, intentID int64) string {
 	return dir
 }
 
+// ensureTmpDir builds and creates a per-task or per-session private temporary
+// directory (<root>/.tmp) so local-mode tools never share the host /tmp.
+func ensureTmpDir(root string) string {
+	dir := filepath.Join(root, ".tmp")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
+}
+
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
@@ -373,8 +382,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept("MultiEdit", "Glob", "Grep")...)
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
+	taskRoot := ensureRunDir(w.workDir, taskID, 0)
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
 	displayRunDir := runDir
+	tmpDir := ""
 	sbMgr := sandbox.Default()
 	sandboxActive := sbMgr != nil && sbMgr.Enabled()
 	if sandboxActive {
@@ -385,11 +396,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
 		base = wrapSandboxFileTools(base, hostRoot, fmt.Sprintf("i%d", intent.ID))
 		displayRunDir = sandbox.HostToContainerPath(hostRoot, runDir)
+	} else {
+		tmpDir = ensureTmpDir(taskRoot)
+		base = wrapLocalFileTools(base, taskRoot, fmt.Sprintf("i%d", intent.ID))
 	}
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
@@ -420,6 +434,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		} else {
 			bashEnv = sbMgr.ProxyEnv(proxyAddr != "")
 		}
+	} else if tmpDir != "" {
+		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
 	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir)
 	if w.wantConstraints() {

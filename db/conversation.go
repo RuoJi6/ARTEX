@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -157,6 +159,66 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DES
 		out = append(out, &c)
 	}
 	return out, rows.Err()
+}
+
+// ListConversationsPage returns a paginated slice of conversations and the total
+// matching count, ordered identically to ListConversations (pinned first, then
+// most recently updated).
+func (d *DB) ListConversationsPage(query, agentKey string, limit, offset int) ([]*Conversation, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	agent := strings.TrimSpace(agentKey)
+	var conds []string
+	var args []any
+	if agent != "" {
+		args = append(args, agent)
+		conds = append(conds, "agent_key = $"+strconv.Itoa(len(args)))
+	}
+	if q != "" {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		args = append(args, pat, q)
+		pIdx := strconv.Itoa(len(args) - 1)
+		qIdx := strconv.Itoa(len(args))
+		conds = append(conds, "(title ILIKE $"+pIdx+` ESCAPE '\' OR agent_key ILIKE $`+pIdx+` ESCAPE '\' OR id::text = $`+qIdx+")")
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = " WHERE " + strings.Join(conds, " AND ")
+	}
+	var total int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM conversations`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	out := []*Conversation{}
+	if offset >= total {
+		return out, total, nil
+	}
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	limitIdx := strconv.Itoa(len(args) + 1)
+	offsetIdx := strconv.Itoa(len(args) + 2)
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations`+where+`
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC
+LIMIT $`+limitIdx+` OFFSET $`+offsetIdx, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &c)
+	}
+	return out, total, rows.Err()
 }
 
 // GetConversation returns one thread (nil, nil if absent).

@@ -212,10 +212,15 @@ case "${1:-}" in
       cid-artex:*Config.Image*) cat "$STATE/artex_image_ref" ;;
       cid-artex:*.Image*)       cat "$STATE/artex_image_id" ;;
       cid-artex:*State.Status*) echo "running" ;;
+      cid-artex:*NetworkSettings.Networks*) [ -f "$STATE/artex_nets" ] && cat "$STATE/artex_nets" || echo "artex-internal artex-sandbox " ;;
       cid-gw:*Config.Image*)    echo "ruoji6/artex-gateway:latest" ;;
       cid-gw:*.Image*)          echo "sha256:old0332gw" ;;
       cid-pg:*State.Running*)   echo "true" ;;
+      cid-pg:*NetworkSettings.Networks*) [ -f "$STATE/pg_nets" ] && cat "$STATE/pg_nets" || echo "artex-internal " ;;
       cid-dsp:*Config.Image*)   [ -f "$STATE/dsp_image_ref" ] && cat "$STATE/dsp_image_ref" || echo "ruoji6/artex:latest" ;;
+      cid-dsp:*State.Status*)   [ -f "$STATE/dsp_status" ] && cat "$STATE/dsp_status" || echo "running" ;;
+      cid-dsp:*Aliases*)        [ -f "$STATE/dsp_aliases" ] && cat "$STATE/dsp_aliases" || echo "artex-docker-socket-proxy-1 docker-socket-proxy " ;;
+      cid-dsp:*NetworkSettings.Networks*) [ -f "$STATE/dsp_nets" ] && cat "$STATE/dsp_nets" || echo "artex-internal " ;;
     esac
     exit 0 ;;
   exec)
@@ -228,6 +233,17 @@ case "${1:-}" in
       echo "CREATE TABLE test_ok(id int);"
     elif [ "$cmd" = "psql" ]; then
       cat >/dev/null || true
+    elif [ "$cmd" = "curl" ]; then
+      mode="ok"
+      [ -f "$STATE/dsp_ping_mode" ] && mode="$(cat "$STATE/dsp_ping_mode")"
+      if [ "$mode" = "fail-once" ]; then
+        printf 'ok\n' > "$STATE/dsp_ping_mode"
+        printf '000'
+      elif [ "$mode" = "fail" ]; then
+        printf '000'
+      else
+        printf '200'
+      fi
     fi
     exit 0 ;;
 esac
@@ -265,10 +281,16 @@ fi
 mode="$(cat "$STATE/health_mode")"
 if [ "$mode" = "fail-once" ]; then
   printf 'ok\n' > "$STATE/health_mode"
-  exit 22
+  printf '503'
+  exit 0
 fi
-[ "$mode" = "ok" ] && { echo '{"ok":true}'; exit 0; }
-exit 22
+case "$mode" in
+  ok)  printf '200'; exit 0 ;;
+  401) printf '401'; exit 0 ;;
+  403) printf '403'; exit 0 ;;
+  500) printf '500'; exit 0 ;;
+  *)   printf '000'; exit 7 ;;
+esac
 STUB
 chmod +x "$BIN_STUB/curl"
 
@@ -621,5 +643,72 @@ YAML
   rm -f docker-compose.yml.bak "$STATE_STUB/dsp_image_ref"
 )
 pass "create_deploy_snapshot preserves matching legacy compose for safe rollback"
+
+# 8. wait_for_health treats HTTP 401 (Basic Auth enabled) as healthy, but rejects 403/500
+(
+  cd "$WORK"
+  printf '401\n' > "$STATE_STUB/health_mode"
+  PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && wait_for_health docker-compose.yml 4 http://127.0.0.1:8787/api/health'
+) >/dev/null
+for bad_code in 403 500; do
+  printf '%s\n' "$bad_code" > "$STATE_STUB/health_mode"
+  if (
+    cd "$WORK"
+    PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+      bash -c '. ./scripts/deploy-lib.sh && wait_for_health docker-compose.yml 2 http://127.0.0.1:8787/api/health'
+  ) >/dev/null 2>&1; then
+    fail "wait_for_health must reject HTTP ${bad_code}"
+  fi
+done
+printf 'ok\n' > "$STATE_STUB/health_mode"
+pass "wait_for_health accepts HTTP 401 (Basic Auth) and rejects 403/500"
+
+# 9. needs_internal_network_recreate catches drifted docker-socket-proxy even when postgres is already on artex-internal
+(
+  cd "$WORK"
+  printf 'artex-internal \n' > "$STATE_STUB/pg_nets"
+  printf 'artex_artex-internal \n' > "$STATE_STUB/dsp_nets"
+  PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && needs_internal_network_recreate docker-compose.yml' \
+    || fail "needs_internal_network_recreate must trigger when docker-socket-proxy is still on legacy *_artex-internal"
+  printf 'artex_default \n' > "$STATE_STUB/dsp_nets"
+  PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && needs_internal_network_recreate docker-compose.yml' \
+    || fail "needs_internal_network_recreate must trigger when docker-socket-proxy is missing artex-internal"
+  printf 'artex-internal \n' > "$STATE_STUB/dsp_nets"
+  rm -f "$STATE_STUB/pg_nets" "$STATE_STUB/dsp_nets"
+)
+pass "needs_internal_network_recreate detects docker-socket-proxy network drift"
+
+# 10. prepare_env_for_docker upgrades stale pinned ARTEX_TAG (<v0.3.36) to latest when compose uses built-in docker-proxy
+(
+  cd "$WORK"
+  env_tmp="$TMP_DIR/stale-tag.env"
+  cat > "$env_tmp" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.35
+POSTGRES_PASSWORD=pw
+ENV
+  PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && prepare_env_for_docker "" "'"$env_tmp"'"' >/dev/null 2>&1
+  got_tag="$(. "$REPO_ROOT/scripts/deploy-lib.sh" && env_get ARTEX_TAG "$env_tmp")"
+  assert_eq "$got_tag" "latest" "stale ARTEX_TAG=v0.3.35 must auto-upgrade to latest for built-in docker-proxy compose"
+)
+pass "prepare_env_for_docker auto-upgrades stale pre-v0.3.36 pinned tag"
+
+# 11. verify_sandbox_proxy_network auto-repairs failed docker-socket-proxy DNS/ping via force-recreate
+(
+  cd "$WORK"
+  printf 'ok\n' > "$STATE_STUB/health_mode"
+  printf 'fail-once\n' > "$STATE_STUB/dsp_ping_mode"
+  : > "$STATE_STUB/docker.log"
+  PATH="$BIN_STUB:$PATH" ARTEX_TEST_STUB_STATE="$STATE_STUB" \
+    bash -c '. ./scripts/deploy-lib.sh && ARTEX_SKIP_PULL=1 ARTEX_SKIP_FIREWALL=1 deploy_with_rollback ""' >/dev/null 2>&1
+  assert_contains "$STATE_STUB/docker.log" "--force-recreate docker-socket-proxy artex" \
+    "deploy_with_rollback must auto-recreate docker-socket-proxy and artex when proxy ping fails"
+  rm -f "$STATE_STUB/dsp_ping_mode"
+)
+pass "deploy_with_rollback auto-repairs broken docker-socket-proxy DNS/network"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"
