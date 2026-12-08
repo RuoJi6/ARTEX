@@ -110,10 +110,10 @@ export function FindingAutoChat({
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       try {
-        const items = await api.conversations();
-        if (!live) return;
         const prefix = `漏洞 #${findingId} ·`;
-        setHistory(items.filter((item) => item.agent_key === agentKey && item.title.startsWith(prefix)));
+        const page = await api.conversationsPage({ page: 1, limit: 50, agent_key: agentKey, q: prefix });
+        if (!live) return;
+        setHistory(page.conversations.filter((item) => item.agent_key === agentKey && item.title.startsWith(prefix)));
       } catch {
         if (live && historyOpen) setHistory([]);
       } finally {

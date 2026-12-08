@@ -293,6 +293,104 @@ ORDER BY c.name`)
 	return out, nil
 }
 
+// ListCompaniesPage returns a paginated slice of companies with scope rules
+// batch-loaded in one query instead of N+1.
+func (s *CompanyStore) ListCompaniesPage(query string, limit, offset int) ([]*CompanyWithScope, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	q := strings.TrimSpace(query)
+	var (
+		total int
+		err   error
+	)
+	if q == "" {
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM companies`).Scan(&total)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		err = s.db.QueryRow(`SELECT COUNT(*) FROM companies WHERE name ILIKE $1 ESCAPE '\'`, pat).Scan(&total)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	out := []*CompanyWithScope{}
+	if offset >= total {
+		return out, total, nil
+	}
+	var rows *sql.Rows
+	if q == "" {
+		rows, err = s.db.Query(`
+SELECT c.id, c.name, c.nkey, c.logo, c.created_at::text, c.updated_at::text,
+       COUNT(DISTINCT a.id) AS asset_count
+FROM companies c
+LEFT JOIN assets a ON a.company_id = c.id
+GROUP BY c.id
+ORDER BY c.name
+LIMIT $1 OFFSET $2`, limit, offset)
+	} else {
+		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+		rows, err = s.db.Query(`
+SELECT c.id, c.name, c.nkey, c.logo, c.created_at::text, c.updated_at::text,
+       COUNT(DISTINCT a.id) AS asset_count
+FROM companies c
+LEFT JOIN assets a ON a.company_id = c.id
+WHERE c.name ILIKE $1 ESCAPE '\'
+GROUP BY c.id
+ORDER BY c.name
+LIMIT $2 OFFSET $3`, pat, limit, offset)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, limit)
+	byID := make(map[int64]*CompanyWithScope, limit)
+	for rows.Next() {
+		cws := &CompanyWithScope{Scope: []ScopeRule{}}
+		if err := rows.Scan(&cws.ID, &cws.Name, &cws.NKey, &cws.Logo,
+			&cws.CreatedAt, &cws.UpdatedAt, &cws.AssetCount); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, cws)
+		ids = append(ids, cws.ID)
+		byID[cws.ID] = cws
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) > 0 {
+		srows, err := s.db.Query(`
+SELECT id, company_id, kind,
+       COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), raw, COALESCE(reason,'')
+FROM company_scope
+WHERE company_id = ANY($1::bigint[])
+ORDER BY company_id, id`, ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer srows.Close()
+		for srows.Next() {
+			var r ScopeRule
+			if err := srows.Scan(&r.ID, &r.CompanyID, &r.Kind, &r.Domain, &r.Net, &r.Value, &r.Raw, &r.Reason); err != nil {
+				return nil, 0, err
+			}
+			if cws := byID[r.CompanyID]; cws != nil {
+				cws.Scope = append(cws.Scope, r)
+			}
+		}
+		if err := srows.Err(); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
+}
+
 // ListCompaniesForTask exposes only task-visible ownership and explicitly
 // associated companies. Isolated tasks never receive unrelated company scopes.
 func (s *CompanyStore) ListCompaniesForTask(taskID int64) ([]*CompanyWithScope, error) {

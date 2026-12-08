@@ -58,7 +58,9 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
+	q := r.URL.Query()
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	cs, total, err := pg.ListConversationsPage(q.Get("q"), q.Get("agent_key"), limit, offset)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -70,7 +72,13 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
 	}
 	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	writeJSON(w, 200, map[string]any{
+		"conversations": items,
+		"total":         total,
+		"page":          page,
+		"page_size":     limit,
+		"has_more":      offset+len(items) < total,
+	})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {

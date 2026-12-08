@@ -13,8 +13,29 @@ export function createMockSchedules() {
       ...(item.history ?? []),
     ];
   };
-  return (method: string, path: string, body: Record<string, unknown>, validTaskIDs: Set<number>) => {
-    if (path === "/schedules" && method === "GET") return { schedules: structuredClone([...schedules.values()]) };
+  return (method: string, path: string, body: Record<string, unknown>, validTaskIDs: Set<number>, q?: URLSearchParams) => {
+    if (path === "/schedules" && method === "GET") {
+      const keyword = (q?.get("q") ?? "").trim().toLowerCase();
+      const all = [...schedules.values()].filter(
+        (item) =>
+          !keyword ||
+          item.name.toLowerCase().includes(keyword) ||
+          (item.remark ?? "").toLowerCase().includes(keyword) ||
+          String(item.id) === keyword ||
+          item.task_ids.some((id) => String(id) === keyword),
+      );
+      const page = Math.max(1, Number(q?.get("page")) || 1);
+      const limit = Math.min(200, Math.max(1, Number(q?.get("limit") || q?.get("size")) || 50));
+      const start = (page - 1) * limit;
+      const pageItems = structuredClone(all.slice(start, start + limit));
+      return {
+        schedules: pageItems,
+        total: all.length,
+        page,
+        page_size: limit,
+        has_more: start + pageItems.length < all.length,
+      };
+    }
     if (path === "/schedules" && method === "POST") {
       const input = normalize(body, validTaskIDs);
       const item: TaskSchedule = {

@@ -1101,7 +1101,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       : mockTaskFiles(q.get("path") ?? "", seg[3] === "all");
   }
 
-  if (seg[0] === "schedules") return mockSchedules(m, path, b, new Set(mockTaskAssetIDs.values()));
+  if (seg[0] === "schedules") return mockSchedules(m, path, b, new Set(mockTaskAssetIDs.values()), q);
 
   if (seg[0] === "notify") return mockNotifications(m, path, q, b, D.settings);
 
@@ -1295,7 +1295,45 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    const all = mockTasks.map(publicMockTask);
+    const statusCounts: Record<string, number> = {};
+    for (const item of all) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1;
+    const keyword = (q.get("q") ?? "").trim().toLowerCase();
+    const statusFilter = q.get("status") ?? "";
+    const categoryFilter = q.get("category") ?? "";
+    const filtered = all.filter((item) => {
+      if (statusFilter && statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (categoryFilter === "uncategorized" && item.category_id != null) return false;
+      if (
+        categoryFilter &&
+        categoryFilter !== "all" &&
+        categoryFilter !== "uncategorized" &&
+        String(item.category_id) !== categoryFilter
+      )
+        return false;
+      if (!keyword) return true;
+      return (
+        (item.name ?? "").toLowerCase().includes(keyword) ||
+        (item.category_name ?? "").toLowerCase().includes(keyword) ||
+        item.description.toLowerCase().includes(keyword) ||
+        item.goal.toLowerCase().includes(keyword) ||
+        item.id.toLowerCase().includes(keyword)
+      );
+    });
+    const page = Math.max(1, Number(q.get("page")) || 1);
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || q.get("size")) || 50));
+    const start = (page - 1) * limit;
+    const pageItems = filtered.slice(start, start + limit);
+    return {
+      tasks: pageItems,
+      active: mockActiveTask,
+      total: filtered.length,
+      all_total: all.length,
+      page,
+      page_size: limit,
+      has_more: start + pageItems.length < filtered.length,
+      status_counts: statusCounts,
+    };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -2037,7 +2075,26 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── companies ──
-  if (path === "/companies" && m === "GET") return structuredClone(mockCompanies);
+  if (path === "/companies" && m === "GET") {
+    const paginated = q.has("page") || q.has("limit") || q.has("size") || q.has("offset") || q.has("q");
+    if (!paginated) return structuredClone(mockCompanies);
+    const keyword = (q.get("q") ?? "").trim().toLowerCase();
+    const filtered = keyword
+      ? mockCompanies.filter((company) => company.name.toLowerCase().includes(keyword))
+      : mockCompanies;
+    const page = Math.max(1, Number(q.get("page")) || 1);
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || q.get("size")) || 50));
+    const start = (page - 1) * limit;
+    const items = structuredClone(filtered.slice(start, start + limit));
+    return {
+      items,
+      companies: items,
+      total: filtered.length,
+      page,
+      page_size: limit,
+      has_more: start + items.length < filtered.length,
+    };
+  }
   if (path === "/companies" && m === "POST") {
     const name = String(b.name ?? "").trim();
     if (!name) throw new Error("企业名称不能为空");
@@ -2666,15 +2723,33 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── conversations ──
   if (path === "/conversations" && m === "GET") {
     sortMockConversations();
+    const keyword = (q.get("q") ?? "").trim().toLowerCase();
+    const agentKey = (q.get("agent_key") ?? "").trim();
+    const all = mockConversations
+      .filter(
+        (conversation) =>
+          (!agentKey || conversation.agent_key === agentKey) &&
+          (!keyword ||
+            conversation.title.toLowerCase().includes(keyword) ||
+            conversation.agent_key.toLowerCase().includes(keyword) ||
+            String(conversation.id) === keyword),
+      )
+      .map((conversation) => ({
+        ...conversation,
+        running: mockRetests.some(
+          (item) => item.conversation_id === conversation.id && ["pending", "running"].includes(item.status),
+        ),
+      }));
+    const page = Math.max(1, Number(q.get("page")) || 1);
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || q.get("size")) || 50));
+    const start = (page - 1) * limit;
+    const items = structuredClone(all.slice(start, start + limit));
     return {
-      conversations: structuredClone(
-        mockConversations.map((conversation) => ({
-          ...conversation,
-          running: mockRetests.some(
-            (item) => item.conversation_id === conversation.id && ["pending", "running"].includes(item.status),
-          ),
-        })),
-      ),
+      conversations: items,
+      total: all.length,
+      page,
+      page_size: limit,
+      has_more: start + items.length < all.length,
     };
   }
   if (path === "/conversations" && m === "POST") {

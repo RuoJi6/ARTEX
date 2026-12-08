@@ -147,6 +147,9 @@ function AssetsContent() {
   const [rows, setRows] = React.useState<Asset[]>([]);
   const [total, setTotal] = React.useState(0);
   const [companies, setCompanies] = React.useState<Company[]>([]);
+  const [companyTotal, setCompanyTotal] = React.useState(0);
+  const [companyPage, setCompanyPage] = React.useState(0);
+  const [companySize, setCompanySize] = React.useState(50);
   const [counts, setCounts] = React.useState<Record<string, number>>({});
   const [tab, setTab] = React.useState("company");
   const [query, setQuery] = React.useState("");
@@ -173,8 +176,11 @@ function AssetsContent() {
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const loadMeta = React.useCallback(() => {
     api
-      .companies()
-      .then(setCompanies)
+      .companiesPage({ page: companyPage + 1, limit: companySize })
+      .then((res) => {
+        setCompanies(res.companies);
+        setCompanyTotal(res.total);
+      })
       .catch(() => {
         /* Keep the last successful company snapshot on a transient failure. */
       });
@@ -184,7 +190,7 @@ function AssetsContent() {
       .catch(() => {
         /* Keep the last successful counters on a transient failure. */
       });
-  }, []);
+  }, [companyPage, companySize]);
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
   const refresh = React.useCallback(() => {
@@ -330,7 +336,7 @@ function AssetsContent() {
 
   const companyName = (id?: number) => (id ? (companyById.get(id) ?? "") : "");
 
-  const tabCounts: Record<string, number> = { ...counts, company: companies.length };
+  const tabCounts: Record<string, number> = { ...counts, company: companyTotal };
   const totalAssets = Object.values(counts).reduce((a, b) => a + b, 0);
 
   // rows are already the current server-side page.
@@ -491,6 +497,60 @@ function AssetsContent() {
                 </TableBody>
               </Table>
             </div>
+            {companyTotal > 0 && (
+              <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+                <Select
+                  value={String(companySize)}
+                  onValueChange={(v) => {
+                    setCompanySize(Number(v));
+                    setCompanyPage(0);
+                  }}
+                >
+                  <SelectTrigger size="sm" className="h-7 w-24">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {PAGE_SIZES.map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n} {ui("screen.785e3cd53901f4")}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <span className="tabular-nums">
+                  {companyPage * companySize + 1}–{companyPage * companySize + companies.length} / {companyTotal}
+                </span>
+                {Math.ceil(companyTotal / companySize) > 1 && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="size-7"
+                      disabled={companyPage <= 0}
+                      onClick={() => setCompanyPage((p) => Math.max(0, p - 1))}
+                    >
+                      <ChevronLeftIcon />
+                    </Button>
+                    <span className="tabular-nums">
+                      {companyPage + 1} / {Math.max(1, Math.ceil(companyTotal / companySize))}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      className="size-7"
+                      disabled={companyPage + 1 >= Math.ceil(companyTotal / companySize)}
+                      onClick={() =>
+                        setCompanyPage((p) => Math.min(Math.max(1, Math.ceil(companyTotal / companySize)) - 1, p + 1))
+                      }
+                    >
+                      <ChevronRightIcon />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </Card>
         </TabsContent>
 
