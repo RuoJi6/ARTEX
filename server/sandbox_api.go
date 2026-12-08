@@ -75,10 +75,20 @@ func (s *Server) initSandbox() {
 			}
 		}
 	}
-	rctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-	if err := mgr.ReconcileOnStartup(rctx, validTasks, validSessions); err != nil {
-		log.Printf("[sandbox] startup reconcile warning: %v", err)
+	var recErr error
+	for attempt := 1; attempt <= 5; attempt++ {
+		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		recErr = mgr.ReconcileOnStartup(rctx, validTasks, validSessions)
+		cancel()
+		if recErr == nil {
+			break
+		}
+		if attempt < 5 {
+			time.Sleep(time.Second)
+		}
+	}
+	if recErr != nil {
+		log.Printf("[sandbox] startup reconcile warning: %v", recErr)
 	} else {
 		log.Printf("[sandbox] mode=docker image=%s network=%s runtime=%q mem=%dMiB cpus=%.2f",
 			mgr.Config().Image, mgr.Config().Network, mgr.Config().Runtime, mgr.Config().MemoryMB, mgr.Config().CPUs)
