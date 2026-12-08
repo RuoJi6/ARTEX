@@ -977,19 +977,205 @@ rollback_to_snapshot(){
 }
 
 # ── 拉取并启动服务 ───────────────────────────────────────────────────────
+# 获取本机 Docker daemon 的目标平台（如 linux/amd64、linux/arm64）。
+docker_target_platform(){
+  local plat arch
+  plat="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null || true)"
+  case "$plat" in
+    ""|"/"|*"<no value>"*) ;;
+    */*) printf '%s\n' "$plat"; return 0 ;;
+  esac
+  arch="$(uname -m 2>/dev/null || true)"
+  case "$arch" in
+    x86_64|amd64)  printf 'linux/amd64\n' ;;
+    aarch64|arm64) printf 'linux/arm64\n' ;;
+    armv7l)        printf 'linux/arm/v7\n' ;;
+    *)             printf 'linux/%s\n' "$arch" ;;
+  esac
+}
+
+# 列出本次部署涉及的全部镜像（compose 服务镜像 + 沙箱镜像），保持顺序去重。
+resolve_deploy_images(){
+  local compose_file="${1:-$COMPOSE_FILE}" env_file="${2:-.env}"
+  local imgs="" sbx_img pg_img artex_img gw_img artex_tag
+  if [ -f "$compose_file" ] && command -v docker >/dev/null 2>&1; then
+    imgs="$(docker compose -f "$compose_file" config --images 2>/dev/null | sed '/^[[:space:]]*$/d' || true)"
+  fi
+  if [ -z "$imgs" ]; then
+    artex_img="$(env_get ARTEX_IMAGE "$env_file")"; [ -n "$artex_img" ] || artex_img="ruoji6/artex"
+    gw_img="$(env_get ARTEX_GATEWAY_IMAGE "$env_file")"; [ -n "$gw_img" ] || gw_img="ruoji6/artex-gateway"
+    artex_tag="$(env_get ARTEX_TAG "$env_file")"; [ -n "$artex_tag" ] || artex_tag="latest"
+    pg_img=""
+    if [ -f "$compose_file" ]; then
+      pg_img="$(awk '
+        /^services:[[:space:]]*$/ { in_s=1; next }
+        in_s && /^[^[:space:]]/ { in_s=0 }
+        in_s && /^  postgres:[[:space:]]*$/ { in_pg=1; next }
+        in_pg && /^  [^[:space:]]/ { in_pg=0 }
+        in_pg && /^[[:space:]]+image:[[:space:]]*/ {
+          sub(/^[[:space:]]+image:[[:space:]]*/, "")
+          gsub(/["'\''[:space:]]/, "")
+          print; exit
+        }
+      ' "$compose_file" 2>/dev/null || true)"
+    fi
+    [ -n "$pg_img" ] || pg_img="postgres:16-alpine"
+    imgs="$(printf '%s\n%s:%s\n%s:%s\n' "$pg_img" "$artex_img" "$artex_tag" "$gw_img" "$artex_tag")"
+  fi
+  sbx_img="$(env_get ARTEX_SANDBOX_IMAGE "$env_file")"
+  [ -n "$sbx_img" ] || sbx_img="ruoji6/artex-sandbox:latest"
+  printf '%s\n%s\n' "$imgs" "$sbx_img" | awk 'NF && !seen[$0]++'
+}
+
+# 返回本机镜像的 RepoDigests 中的 sha256:... 摘要（每行一个）。
+# 本机不存在该镜像时返回非零。
+local_image_repo_digests(){
+  local img="$1" raw
+  raw="$(docker image inspect --format '{{range .RepoDigests}}{{.}}{{"\n"}}{{end}}' "$img" 2>/dev/null)" || return 1
+  printf '%s\n' "$raw" | awk -F'@' 'NF>=2 && $2 ~ /^sha256:[0-9a-fA-F]+$/ { print tolower($2) }' | awk '!seen[$0]++'
+}
+
+# 查询远端镜像清单摘要（不拉取镜像层）。
+# 输出形如：
+#   manifest:sha256:...   （顶层清单列表/OCI Index 摘要，或匹配本机平台的清单摘要）
+#   config:sha256:...     （manifest inspect -v 回退时的配置摘要）
+# 查不到时返回非零，调用方将保守回退为执行 docker pull。
+remote_image_digests(){
+  local img="$1" platform out parsed
+  platform="$(docker_target_platform)"
+
+  # 优先使用 docker buildx imagetools inspect（非实验特性，直接返回顶层 Index/Manifest Digest 及分平台摘要）。
+  if out="$(docker buildx imagetools inspect "$img" 2>/dev/null)" && [ -n "$out" ]; then
+    parsed="$(printf '%s\n' "$out" | awk -v target="$platform" '
+      /^Digest:[[:space:]]*sha256:[0-9a-fA-F]+/ {
+        print "manifest:" tolower($2)
+        next
+      }
+      /^[[:space:]]*$/ {
+        cur = ""
+        next
+      }
+      /^[[:space:]]+Name:[[:space:]]*.*@sha256:[0-9a-fA-F]+/ {
+        cur = $0
+        sub(/^.*@/, "", cur)
+        sub(/[[:space:]].*$/, "", cur)
+        cur = tolower(cur)
+        next
+      }
+      /^[[:space:]]+Platform:[[:space:]]*/ && cur != "" {
+        p = $2
+        if (p == target || (target == "linux/arm64" && p == "linux/arm64/v8")) {
+          print "manifest:" cur
+        }
+        cur = ""
+        next
+      }
+    ' | awk '!seen[$0]++')"
+    if [ -n "$parsed" ]; then
+      printf '%s\n' "$parsed"
+      return 0
+    fi
+  fi
+
+  # 回退：未安装 buildx 插件时尝试 docker manifest inspect -v。
+  if out="$(DOCKER_CLI_EXPERIMENTAL=enabled docker manifest inspect -v "$img" 2>/dev/null)" && [ -n "$out" ]; then
+    parsed="$(printf '%s\n' "$out" | awk -v target="$platform" '
+      function emit() {
+        if (desc == "" && cfg == "") return
+        if ((os == "" && arch == "") || (os "/" arch) == target) {
+          if (desc != "") print "manifest:" tolower(desc)
+          if (cfg != "")  print "config:" tolower(cfg)
+        }
+      }
+      /"Ref":[[:space:]]*"/ {
+        emit()
+        desc=""; cfg=""; os=""; arch=""; sec=""
+        next
+      }
+      /"Descriptor":[[:space:]]*\{/ { sec="desc"; next }
+      /"platform":[[:space:]]*\{/   { sec="plat"; next }
+      /"config":[[:space:]]*\{/     { sec="cfg";  next }
+      /"layers":[[:space:]]*\[/     { sec="other"; next }
+      /"digest":[[:space:]]*"sha256:[0-9a-fA-F]+"/ {
+        val = $0
+        sub(/^.*"digest":[[:space:]]*"/, "", val)
+        sub(/".*$/, "", val)
+        if (sec == "desc" && desc == "") desc = val
+        else if (sec == "cfg" && cfg == "") cfg = val
+        next
+      }
+      sec == "plat" && /"os":[[:space:]]*"/ {
+        val = $0; sub(/^.*"os":[[:space:]]*"/, "", val); sub(/".*$/, "", val); os = val; next
+      }
+      sec == "plat" && /"architecture":[[:space:]]*"/ {
+        val = $0; sub(/^.*"architecture":[[:space:]]*"/, "", val); sub(/".*$/, "", val); arch = val; next
+      }
+      END { emit() }
+    ' | awk '!seen[$0]++')"
+    if [ -n "$parsed" ]; then
+      printf '%s\n' "$parsed"
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+# 判断本机镜像与远端清单摘要是否一致：一致返回 0（可跳过拉取），否则返回 1。
+image_is_up_to_date(){
+  local img="$1" local_digests local_id remote_entries entry kind val
+  local_digests="$(local_image_repo_digests "$img")" || return 1
+  [ -n "$local_digests" ] || return 1
+  local_id="$(docker image inspect --format '{{.Id}}' "$img" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+
+  remote_entries="$(remote_image_digests "$img")" || return 1
+  [ -n "$remote_entries" ] || return 1
+
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    kind="${entry%%:*}"
+    val="${entry#*:}"
+    case "$kind" in
+      manifest)
+        if printf '%s\n' "$local_digests" | grep -Fqx "$val"; then
+          return 0
+        fi
+        ;;
+      config)
+        if [ -n "$local_id" ] && [ "$local_id" = "$val" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done <<EOF
+$remote_entries
+EOF
+  return 1
+}
+
+pull_image_if_changed(){
+  local img="$1"
+  if image_is_up_to_date "$img"; then
+    info_l "镜像摘要未变，跳过拉取：${img}" "Image digest unchanged; skipping pull: ${img}"
+    return 0
+  fi
+  info_l "拉取镜像：${img} …" "Pulling image: ${img}..."
+  docker pull "$img"
+}
+
 pull_docker_images(){
-  local sbx_img
+  local images img
   if [ "${ARTEX_SKIP_PULL:-0}" = "1" ]; then
     info_l "已跳过镜像拉取（ARTEX_SKIP_PULL=1）" "Skipped image pull (ARTEX_SKIP_PULL=1)"
     return 0
   fi
-  info_l "拉取镜像（artex / artex-gateway / postgres）…" \
-         "Pulling images (artex / artex-gateway / postgres)..."
-  docker compose -f "$COMPOSE_FILE" pull
-  sbx_img="$(env_get ARTEX_SANDBOX_IMAGE .env)"
-  [ -n "$sbx_img" ] || sbx_img="ruoji6/artex-sandbox:latest"
-  info_l "拉取沙箱执行镜像（${sbx_img}）…" "Pulling sandbox worker image (${sbx_img})..."
-  docker pull "$sbx_img"
+  images="$(resolve_deploy_images "$COMPOSE_FILE" .env)"
+  while IFS= read -r img; do
+    [ -n "$img" ] || continue
+    pull_image_if_changed "$img"
+  done <<EOF
+$images
+EOF
 }
 
 # 检查内部网络（artex-internal）与核心服务容器网络挂载是否一致：

@@ -6,6 +6,11 @@
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 ARTEX_ORIG_ARGS=("$@")
+# 若调用方通过大写 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 传入代理（如控制台复制的升级命令），
+# 同步到对应小写变量，确保 curl / git 等优先读取小写变量的工具一致生效。
+[ -n "${HTTP_PROXY:-}" ] && export http_proxy="$HTTP_PROXY"
+[ -n "${HTTPS_PROXY:-}" ] && export https_proxy="$HTTPS_PROXY"
+[ -n "${ALL_PROXY:-}" ] && export all_proxy="$ALL_PROXY"
 
 # shellcheck source=scripts/deploy-lib.sh
 . ./scripts/deploy-lib.sh

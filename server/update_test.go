@@ -196,3 +196,23 @@ func TestUpdateSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectDeployDir(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"/path/to/ARTEX/data", ""},
+		{"relative/data", ""},
+		{"/data", ""},
+		{"/opt/artex/custom", ""},
+		{"/opt/ARTEX/data", "/opt/ARTEX"},
+		{" /srv/artex/data/ ", "/srv/artex"},
+	}
+	for _, tc := range cases {
+		if got := detectDeployDir(tc.in); got != tc.want {
+			t.Errorf("detectDeployDir(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

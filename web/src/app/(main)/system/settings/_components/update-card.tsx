@@ -4,11 +4,15 @@ import * as React from "react";
 
 import {
   CheckCircle2Icon,
+  CheckIcon,
+  CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  FolderOpenIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
+  TerminalIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -32,6 +36,7 @@ import { Progress } from "@/components/ui/progress";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, openSSE } from "@/lib/api";
+import { buildDockerHostUpgradeCommand } from "@/lib/host-upgrade-command";
 import type { UpdateCheck, UpdateProgress, UpdateSettings } from "@/lib/types";
 
 /** 等待新版本上线的最长时间。一次升级要经过三次进程启动（暂存 → 换装 → 新版），
@@ -69,6 +74,9 @@ export function UpdateCard() {
   const [networkError, setNetworkError] = React.useState<{ key: string; cause: unknown } | null>(null);
   const streamRef = React.useRef<ReturnType<typeof openSSE> | null>(null);
   const networkDirty = network?.proxy !== savedNetwork?.proxy;
+  const [copiedHostCmd, setCopiedHostCmd] = React.useState(false);
+  const [runHintShown, setRunHintShown] = React.useState(false);
+  const copyTimerRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     let active = true;
@@ -102,7 +110,13 @@ export function UpdateCard() {
     };
   }, []);
 
-  React.useEffect(() => () => streamRef.current?.close(), []);
+  React.useEffect(
+    () => () => {
+      streamRef.current?.close();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
 
   // quiet 同时决定要不要绕过后端缓存：进页面时的自动检查用缓存（顶栏刚查过），
   // 用户手动点「检查更新」则强制回源，否则刚发布的版本要等缓存过期才看得到。
@@ -253,12 +267,105 @@ export function UpdateCard() {
       });
   };
 
+  const isDocker = info?.mode === "docker";
+  const hostUpgrade = React.useMemo(
+    () =>
+      buildDockerHostUpgradeCommand({
+        deployTag: info?.deploy_tag,
+        latestVersion: info?.latest,
+        proxy: network?.proxy,
+      }),
+    [info?.deploy_tag, info?.latest, network?.proxy],
+  );
+
+  const copyHostUpgradeCommand = React.useCallback(
+    async (showRunGuidance: boolean) => {
+      if (hostUpgrade.proxyError) return;
+      try {
+        await navigator.clipboard.writeText(hostUpgrade.command);
+        setCopiedHostCmd(true);
+        if (showRunGuidance) setRunHintShown(true);
+        toast.success(
+          info?.deploy_dir
+            ? liveT("settings.hostUpgradeCommandCopiedWithDir", { dir: info.deploy_dir })
+            : liveT("settings.hostUpgradeCommandCopiedGeneric"),
+        );
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedHostCmd(false), 2000);
+      } catch {
+        toast.error(liveT("settings.hostUpgradeCopyFailed"));
+      }
+    },
+    [hostUpgrade.command, hostUpgrade.proxyError, info?.deploy_dir, liveT],
+  );
+
   const phase = progress?.phase;
   const showProgress = busy || restarting;
   // 只有下载阶段拿得到真实百分比（按 Content-Length 算）。校验/解压/等待重启都是
   // 时长不可知的阶段，进度条填满并加个脉冲动画表示"在忙但说不准还要多久"。
   const downloading = !restarting && phase === "downloading";
   const pct = downloading ? Math.max(progress?.percent ?? 0, 0) : 100;
+
+  const binaryUpdateDisabled =
+    checking ||
+    networkDirty ||
+    savingNetwork ||
+    !network ||
+    busy ||
+    restarting ||
+    !!info?.error ||
+    !info?.has_update ||
+    info?.asset_available === false;
+
+  const proxyField = (
+    <FieldGroup>
+      <Field
+        data-invalid={!!networkError || (isDocker && !!hostUpgrade.proxyError)}
+        data-disabled={busy || restarting || savingNetwork || !network}
+      >
+        <FieldLabel htmlFor="update-proxy" className="text-sm font-normal text-muted-foreground">
+          {t("settings.updateProxy")}
+        </FieldLabel>
+        <div className="flex items-center gap-2">
+          <Input
+            id="update-proxy"
+            autoComplete="off"
+            placeholder={t("settings.proxyPlaceholder")}
+            value={network?.proxy ?? ""}
+            disabled={busy || restarting || savingNetwork || !network}
+            aria-invalid={!!networkError || (isDocker && !!hostUpgrade.proxyError)}
+            onChange={(e) => {
+              if (!network) return;
+              setNetworkError(null);
+              setNetwork({ proxy: e.target.value });
+            }}
+          />
+          <Button
+            type="button"
+            variant={isDocker ? "outline" : "default"}
+            onClick={() => void saveNetwork()}
+            disabled={!network || savingNetwork || checking || busy || restarting}
+          >
+            {savingNetwork ? t("settings.saving") : t("settings.save")}
+          </Button>
+        </div>
+        <FieldDescription className="text-xs">
+          {isDocker ? t("settings.dockerHostProxyHelp") : t("settings.updateProxyHelp")}
+        </FieldDescription>
+        {isDocker && hostUpgrade.proxyError && (
+          <p role="alert" className="text-xs text-destructive">
+            {t("settings.dockerHostProxyInvalid")}
+          </p>
+        )}
+        {networkDirty && <p className="text-xs text-muted-foreground">{t("settings.unsavedUpdateNetwork")}</p>}
+        {networkError && (
+          <p role="alert" className="text-xs text-destructive">
+            {t(networkError.key, { message: localizedError(networkError.cause, t) })}
+          </p>
+        )}
+      </Field>
+    </FieldGroup>
+  );
 
   return (
     <Card>
@@ -270,43 +377,6 @@ export function UpdateCard() {
         <CardDescription>{t("settings.versionUpdatesHelp")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <FieldGroup>
-          <Field data-invalid={!!networkError} data-disabled={busy || restarting || savingNetwork || !network}>
-            <FieldLabel htmlFor="update-proxy" className="text-sm font-normal text-muted-foreground">
-              {t("settings.updateProxy")}
-            </FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                id="update-proxy"
-                autoComplete="off"
-                placeholder={t("settings.proxyPlaceholder")}
-                value={network?.proxy ?? ""}
-                disabled={busy || restarting || savingNetwork || !network}
-                aria-invalid={!!networkError}
-                onChange={(e) =>
-                  network &&
-                  setNetwork({
-                    proxy: e.target.value,
-                  })
-                }
-              />
-              <Button
-                type="button"
-                onClick={() => void saveNetwork()}
-                disabled={!network || savingNetwork || checking || busy || restarting}
-              >
-                {savingNetwork ? t("settings.saving") : t("settings.save")}
-              </Button>
-            </div>
-            <FieldDescription className="text-xs">{t("settings.updateProxyHelp")}</FieldDescription>
-            {networkDirty && <p className="text-xs text-muted-foreground">{t("settings.unsavedUpdateNetwork")}</p>}
-            {networkError && (
-              <p role="alert" className="text-xs text-destructive">
-                {t(networkError.key, { message: localizedError(networkError.cause, t) })}
-              </p>
-            )}
-          </Field>
-        </FieldGroup>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted-foreground">{t("settings.currentVersion")}</span>
           <Badge variant="secondary" className="font-mono">
@@ -317,7 +387,7 @@ export function UpdateCard() {
               <Badge variant="outline" className="font-mono">
                 {info.os}/{info.arch}
               </Badge>
-              <Badge variant="outline">{info.mode === "docker" ? "Docker" : t("settings.standalone")}</Badge>
+              <Badge variant="outline">{isDocker ? "Docker" : t("settings.standalone")}</Badge>
             </>
           )}
           {info?.latest && (
@@ -362,27 +432,6 @@ export function UpdateCard() {
           <p className="text-xs text-muted-foreground">{t("settings.nonReleaseVersion", { version: info.current })}</p>
         )}
 
-        {info?.has_update && info.asset_available === false && (
-          <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
-            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            {info.latest}
-            {t("settings.missingPackageStart")}
-            {info.os}/{info.arch}
-            {t("settings.missingPackageMiddle")}
-            {info.asset}
-            {t("settings.missingPackageEnd")}
-          </p>
-        )}
-
-        {info?.has_update && info.asset_available !== false && (
-          <p className="text-xs text-muted-foreground">
-            {t("settings.downloadStart")}
-            <span className="font-mono">{info.asset}</span>
-            {info.size ? `（${humanSize(info.size)}）` : ""}
-            {t("settings.downloadEnd")}
-          </p>
-        )}
-
         {info && !info.has_update && info.comparable && !info.error && (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <CheckCircle2Icon className="size-3.5 text-emerald-600" />
@@ -390,82 +439,256 @@ export function UpdateCard() {
           </p>
         )}
 
-        {info?.mode === "docker" && (info.has_update || info.has_backup) && (
-          <p className="text-muted-foreground text-xs">
-            {t("settings.dockerUpdateHelpStart")}
-            <span className="font-mono"> ./update.sh </span>
-            {t("settings.dockerUpdateHelpMiddle")}
-            <span className="font-mono"> ./update.sh --rollback</span>
-            {t("settings.dockerUpdateHelpEnd")}
-          </p>
-        )}
+        {isDocker ? (
+          <>
+            <div className="space-y-3 rounded-lg border border-primary/30 bg-muted/35 p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <TerminalIcon className="size-4 text-primary" />
+                <span className="text-sm font-medium">{t("settings.dockerHostUpgradeTitle")}</span>
+                <Badge variant="default" className="text-[11px]">
+                  {t("settings.dockerHostUpgradeBadge")}
+                </Badge>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("settings.dockerHostUpgradeIntro")}</p>
 
-        {progress?.phase === "failed" && (
-          <p role="alert" className="text-xs text-destructive">
-            {t("settings.updateFailedPrefix")}
-            {progress.error || progress.message}
-          </p>
-        )}
+              <div className="flex flex-wrap items-center gap-2 rounded-md border bg-background/80 px-3 py-2 text-xs">
+                <FolderOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="text-muted-foreground">{t("settings.dockerHostDeployDirLabel")}:</span>
+                {info?.deploy_dir ? (
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">{info.deploy_dir}</code>
+                ) : (
+                  <span className="text-foreground">{t("settings.dockerHostDeployDirGeneric")}</span>
+                )}
+              </div>
 
-        {showProgress && (
-          <div className="space-y-1.5">
-            <Progress value={pct} className={downloading ? undefined : "animate-pulse"} />
+              {proxyField}
+
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t("settings.dockerHostCommandLabel")}
+                </span>
+                <div className="flex items-start justify-between gap-2 rounded-md border bg-background px-3 py-2.5">
+                  <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed text-foreground">
+                    <code>{hostUpgrade.command}</code>
+                  </pre>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                    disabled={!!hostUpgrade.proxyError}
+                    onClick={() => void copyHostUpgradeCommand(false)}
+                  >
+                    {copiedHostCmd ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+                    {copiedHostCmd ? t("settings.hostUpgradeCommandCopied") : t("settings.copyHostUpgradeCommand")}
+                  </Button>
+                </div>
+              </div>
+
+              {hostUpgrade.pinnedTag && hostUpgrade.targetTag && (
+                <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300">
+                  <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    {t("settings.dockerHostPinnedTagWarning", {
+                      tag: hostUpgrade.pinnedTag,
+                      target: hostUpgrade.targetTag,
+                    })}
+                  </span>
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!!hostUpgrade.proxyError}
+                  onClick={() => void copyHostUpgradeCommand(true)}
+                >
+                  <TerminalIcon className="size-4" />
+                  {t("settings.runHostUpgradeCommand")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => check(false)}
+                  disabled={checking || busy || restarting || networkDirty || savingNetwork || !network}
+                >
+                  <RefreshCwIcon className={checking ? "size-4 animate-spin" : "size-4"} />
+                  {t("settings.checkUpdates")}
+                </Button>
+              </div>
+
+              {runHintShown && (
+                <p className="flex items-start gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    {info?.deploy_dir
+                      ? t("settings.hostUpgradeCommandCopiedWithDir", { dir: info.deploy_dir })
+                      : t("settings.hostUpgradeCommandCopiedGeneric")}
+                  </span>
+                </p>
+              )}
+
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("settings.dockerHostCommandOnlyHint")}</p>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-dashed p-3.5">
+              <p className="text-xs font-medium text-muted-foreground">{t("settings.dockerBinaryOnlyTitle")}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("settings.dockerUpdateHelpStart")}
+                <span className="font-mono"> ./update.sh --upgrade </span>
+                {t("settings.dockerUpdateHelpMiddle")}
+                <span className="font-mono"> ./update.sh --rollback</span>
+                {t("settings.dockerUpdateHelpEnd")}
+              </p>
+
+              {info?.has_update && info.asset_available === false && (
+                <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+                  <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                  {info.latest}
+                  {t("settings.missingPackageStart")}
+                  {info.os}/{info.arch}
+                  {t("settings.missingPackageMiddle")}
+                  {info.asset}
+                  {t("settings.missingPackageEnd")}
+                </p>
+              )}
+
+              {info?.has_update && info.asset_available !== false && (
+                <p className="text-xs text-muted-foreground">
+                  {t("settings.downloadStart")}
+                  <span className="font-mono">{info.asset}</span>
+                  {info.size ? `（${humanSize(info.size)}）` : ""}
+                  {t("settings.downloadEnd")}
+                </p>
+              )}
+
+              {progress?.phase === "failed" && (
+                <p role="alert" className="text-xs text-destructive">
+                  {t("settings.updateFailedPrefix")}
+                  {progress.error || progress.message}
+                </p>
+              )}
+
+              {showProgress && (
+                <div className="space-y-1.5">
+                  <Progress value={pct} className={downloading ? undefined : "animate-pulse"} />
+                  <p className="text-xs text-muted-foreground">
+                    {restarting
+                      ? t("settings.restarting")
+                      : progress
+                        ? t(
+                            `settings.progress.${progress.phase === "staged" && progress.percent < 0 ? "rollback_unprotected" : progress.phase}`,
+                            { defaultValue: progress.message },
+                          )
+                        : t("settings.preparing")}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConfirmOpen(true)}
+                  disabled={binaryUpdateDisabled}
+                >
+                  <DownloadIcon className="size-4" />
+                  {info?.has_update
+                    ? t("settings.dockerBinaryOnlyUpdateTo", { version: info.latest })
+                    : t("settings.dockerBinaryOnlyUpdateNow")}
+                </Button>
+                {info?.has_backup && (
+                  <Button type="button" variant="ghost" size="sm" onClick={doRollback} disabled={busy || restarting}>
+                    <RotateCcwIcon className="size-4" />
+                    {t("settings.rollback")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            {proxyField}
+
+            {info?.has_update && info.asset_available === false && (
+              <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
+                <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                {info.latest}
+                {t("settings.missingPackageStart")}
+                {info.os}/{info.arch}
+                {t("settings.missingPackageMiddle")}
+                {info.asset}
+                {t("settings.missingPackageEnd")}
+              </p>
+            )}
+
+            {info?.has_update && info.asset_available !== false && (
+              <p className="text-xs text-muted-foreground">
+                {t("settings.downloadStart")}
+                <span className="font-mono">{info.asset}</span>
+                {info.size ? `（${humanSize(info.size)}）` : ""}
+                {t("settings.downloadEnd")}
+              </p>
+            )}
+
+            {progress?.phase === "failed" && (
+              <p role="alert" className="text-xs text-destructive">
+                {t("settings.updateFailedPrefix")}
+                {progress.error || progress.message}
+              </p>
+            )}
+
+            {showProgress && (
+              <div className="space-y-1.5">
+                <Progress value={pct} className={downloading ? undefined : "animate-pulse"} />
+                <p className="text-xs text-muted-foreground">
+                  {restarting
+                    ? t("settings.restarting")
+                    : progress
+                      ? t(
+                          `settings.progress.${progress.phase === "staged" && progress.percent < 0 ? "rollback_unprotected" : progress.phase}`,
+                          { defaultValue: progress.message },
+                        )
+                      : t("settings.preparing")}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => check(false)}
+                disabled={checking || busy || restarting || networkDirty || savingNetwork || !network}
+              >
+                <RefreshCwIcon className={checking ? "size-4 animate-spin" : "size-4"} />
+                {t("settings.checkUpdates")}
+              </Button>
+              <Button type="button" size="sm" onClick={() => setConfirmOpen(true)} disabled={binaryUpdateDisabled}>
+                <DownloadIcon className="size-4" />
+                {info?.has_update ? t("settings.updateTo", { version: info.latest }) : t("settings.updateNow")}
+              </Button>
+              {info?.has_backup && (
+                <Button type="button" variant="ghost" size="sm" onClick={doRollback} disabled={busy || restarting}>
+                  <RotateCcwIcon className="size-4" />
+                  {t("settings.rollback")}
+                </Button>
+              )}
+            </div>
+
             <p className="text-xs text-muted-foreground">
-              {restarting
-                ? t("settings.restarting")
-                : progress
-                  ? t(
-                      `settings.progress.${progress.phase === "staged" && progress.percent < 0 ? "rollback_unprotected" : progress.phase}`,
-                      { defaultValue: progress.message },
-                    )
-                  : t("settings.preparing")}
+              {t("settings.restartScriptHelpStart")}
+              <span className="font-mono">start.sh</span>
+              {t("settings.restartScriptHelpMiddle")}
+              <span className="font-mono"> start.bat</span>
+              {t("settings.restartScriptHelpEnd")}
             </p>
-          </div>
+          </>
         )}
-
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => check(false)}
-            disabled={checking || busy || restarting || networkDirty || savingNetwork || !network}
-          >
-            <RefreshCwIcon className={checking ? "size-4 animate-spin" : "size-4"} />
-            {t("settings.checkUpdates")}
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => setConfirmOpen(true)}
-            disabled={
-              checking ||
-              networkDirty ||
-              savingNetwork ||
-              !network ||
-              busy ||
-              restarting ||
-              !!info?.error ||
-              !info?.has_update ||
-              info?.asset_available === false
-            }
-          >
-            <DownloadIcon className="size-4" />
-            {info?.has_update ? t("settings.updateTo", { version: info.latest }) : t("settings.updateNow")}
-          </Button>
-          {info?.has_backup && (
-            <Button variant="ghost" size="sm" onClick={doRollback} disabled={busy || restarting}>
-              <RotateCcwIcon className="size-4" />
-              {t("settings.rollback")}
-            </Button>
-          )}
-        </div>
-
-        <p className="text-xs text-muted-foreground">
-          {t("settings.restartScriptHelpStart")}
-          <span className="font-mono">start.sh</span>
-          {t("settings.restartScriptHelpMiddle")}
-          <span className="font-mono"> start.bat</span>
-          {t("settings.restartScriptHelpEnd")}
-        </p>
       </CardContent>
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent className="sm:max-w-md">
