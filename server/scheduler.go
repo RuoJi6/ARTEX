@@ -51,14 +51,14 @@ func (sc *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			sc.s.reconcileConcurrency() // 并发上限:有空位就把排队任务补位启动
+			sc.s.reconcileConcurrency() // å¹¶åä¸é:æç©ºä½å°±ææéä»»å¡è¡¥ä½å¯å¨
 			sc.step()
 		}
 	}
 }
 
 // init seeds the watermarks on first run so pre-existing findings/goals don't all
-// fire at once — only events created AFTER the scheduler first starts count.
+// fire at once â only events created AFTER the scheduler first starts count.
 func (sc *Scheduler) init() {
 	if sc.mustState(schedKeyLastFinding) == "" {
 		var maxID int64
@@ -132,6 +132,15 @@ func (sc *Scheduler) step() {
 	sc.fireTaskCreates(triggers)
 }
 
+// fireEvent records the fire time and enqueues the run. Interval triggers already
+// stamped last_fire; event triggers never did, so an agent with a long history of
+// fires still showed "last fire: never" and the operator could not tell whether
+// the trigger was alive.
+func (sc *Scheduler) fireEvent(tr *db.AgentTrigger, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
+	_ = sc.pg.TouchTriggerFire(tr.ID)
+	sc.s.StartTriggeredRun(tr.AgentKey, title, message, taskID, mergeable, taskDesc, taskGoal)
+}
+
 // fireIntervals fires triggers whose interval has elapsed since last_fire.
 func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 	now := time.Now()
@@ -143,14 +152,13 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 		if !due {
 			continue
 		}
-		_ = sc.pg.TouchTriggerFire(tr.ID)
-		ctx := "\n\n【本次为定时触发】" + now.Format(" 2006-01-02 15:04:05 MST")
-		sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("定时触发 · %s", now.Format("15:04")), tr.IntervalMessage+ctx, 0, false, "", "")
+		ctx := "\n\nãæ¬æ¬¡ä¸ºå®æ¶è§¦åã" + now.Format(" 2006-01-02 15:04:05 MST")
+		sc.fireEvent(tr, fmt.Sprintf("å®æ¶è§¦å Â· %s", now.Format("15:04")), tr.IntervalMessage+ctx, 0, false, "", "")
 	}
 }
 
 // fireFindings fires on_finding triggers for findings above the persisted
-// watermark (monotonic node id → no double-fire across restarts).
+// watermark (monotonic node id â no double-fire across restarts).
 func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	var want []*db.AgentTrigger
 	for _, tr := range triggers {
@@ -174,10 +182,10 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := fmt.Sprintf("\n\n【本次由任务发现 finding 触发】\n发现: [%s/%s] %s",
+		msgCtx := fmt.Sprintf("\n\nãæ¬æ¬¡ç±ä»»å¡åç° finding è§¦åã\nåç°: [%s/%s] %s",
 			e.VulnClass, e.Severity, e.Summary)
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("finding 触发 · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.fireEvent(tr, fmt.Sprintf("finding è§¦å Â· task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
@@ -208,9 +216,9 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
+		msgCtx := fmt.Sprintf("\n\nãæ¬æ¬¡ç±ä»»å¡å®æç®æ è§¦åã\nè¾¾æç®æ : %s", e.Summary)
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("目标触发 · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.fireEvent(tr, fmt.Sprintf("ç®æ è§¦å Â· task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	if changed {
@@ -219,7 +227,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 }
 
 // fireTaskTimeouts fires on_task_timeout triggers for tasks that newly reached
-// status='timeout' above the persisted watermark (task id → no double-fire).
+// status='timeout' above the persisted watermark (task id â no double-fire).
 func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 	var want []*db.AgentTrigger
 	for _, tr := range triggers {
@@ -232,7 +240,7 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 	if err != nil || len(events) == 0 {
 		return
 	}
-	// Advance the watermark even with no active trigger — see fireFindings.
+	// Advance the watermark even with no active trigger â see fireFindings.
 	maxID := last
 	for _, e := range events {
 		if e.NodeID > maxID {
@@ -241,16 +249,16 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := "\n\n【本次由任务超时触发】"
+		msgCtx := "\n\nãæ¬æ¬¡ç±ä»»å¡è¶æ¶è§¦åã"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("超时触发 · task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.fireEvent(tr, fmt.Sprintf("è¶æ¶è§¦å Â· task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastTimeout, strconv.FormatInt(maxID, 10))
 }
 
 // fireTaskCreates fires on_task_create triggers for tasks newly created above the
-// persisted watermark (task id → no double-fire across restarts).
+// persisted watermark (task id â no double-fire across restarts).
 func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 	var want []*db.AgentTrigger
 	for _, tr := range triggers {
@@ -263,7 +271,7 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 	if err != nil || len(events) == 0 {
 		return
 	}
-	// Advance the watermark even with no active trigger — see fireFindings.
+	// Advance the watermark even with no active trigger â see fireFindings.
 	maxID := last
 	for _, e := range events {
 		if e.NodeID > maxID {
@@ -272,9 +280,9 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := "\n\n【本次由任务创建触发】"
+		msgCtx := "\n\nãæ¬æ¬¡ç±ä»»å¡åå»ºè§¦åã"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("任务创建触发 · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.fireEvent(tr, fmt.Sprintf("ä»»å¡åå»ºè§¦å Â· task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
@@ -295,7 +303,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 	if err != nil || len(events) == 0 {
 		return
 	}
-	// Advance the watermark even with no active trigger — see fireFindings.
+	// Advance the watermark even with no active trigger â see fireFindings.
 	maxID := last
 	for _, e := range events {
 		if e.NodeID > maxID {
@@ -313,13 +321,13 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		if e.ToolIsErr {
 			errTag = "[error] "
 		}
-		msgCtx := fmt.Sprintf("\n\n【本次由工具调用触发】\n工具: %s\n入参: %s\n返回: %s%s",
+		msgCtx := fmt.Sprintf("\n\nãæ¬æ¬¡ç±å·¥å·è°ç¨è§¦åã\nå·¥å·: %s\nå¥å: %s\nè¿å: %s%s",
 			e.Tool, trunc(e.ToolInput, 1500), errTag, trunc(e.ToolOutput, 1500))
 		for _, tr := range want {
 			if !containsFold(tr.ToolNames, e.Tool) {
 				continue
 			}
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("工具触发 · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.fireEvent(tr, fmt.Sprintf("å·¥å·è§¦å Â· %s Â· task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
@@ -341,7 +349,7 @@ func trunc(s string, max int) string {
 	if len(r) <= max {
 		return s
 	}
-	return string(r[:max]) + fmt.Sprintf("…(已截断,共 %d 字)", len(r))
+	return string(r[:max]) + fmt.Sprintf("â¦(å·²æªæ­,å± %d å­)", len(r))
 }
 
 func (sc *Scheduler) mustState(key string) string {
