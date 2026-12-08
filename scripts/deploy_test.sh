@@ -136,6 +136,21 @@ case "${1:-}" in
     sub="${1:-}"; shift || true
     case "$sub" in
       version) echo "Docker Compose version v2.29.0"; exit 0 ;;
+      config)
+        if [ "${1:-}" = "--images" ]; then
+          if [ -f "$STATE/compose_images" ]; then
+            cat "$STATE/compose_images"
+            exit 0
+          fi
+          artex_img="ruoji6/artex"; gw_img="ruoji6/artex-gateway"; artex_tag="latest"
+          if [ -f .env ]; then
+            v="$(grep -E '^ARTEX_IMAGE=' .env | tail -n 1 | cut -d= -f2- || true)"; [ -n "$v" ] && artex_img="$v"
+            v="$(grep -E '^ARTEX_GATEWAY_IMAGE=' .env | tail -n 1 | cut -d= -f2- || true)"; [ -n "$v" ] && gw_img="$v"
+            v="$(grep -E '^ARTEX_TAG=' .env | tail -n 1 | cut -d= -f2- || true)"; [ -n "$v" ] && artex_tag="$v"
+          fi
+          printf 'postgres:16-alpine\n%s:%s\n%s:%s\n%s:%s\n' "$artex_img" "$artex_tag" "$artex_img" "$artex_tag" "$gw_img" "$artex_tag"
+          exit 0
+        fi ;;
       ps)
         svc="${!#}"
         case "$svc" in
@@ -159,6 +174,37 @@ case "${1:-}" in
         fi
         exit 0 ;;
     esac ;;
+  version)
+    echo "linux/amd64"
+    exit 0 ;;
+  buildx)
+    if [ "${2:-}" = "imagetools" ] && [ "${3:-}" = "inspect" ]; then
+      [ -f "$STATE/disable_buildx" ] && exit 1
+      ref="${!#}"
+      k="$(norm_key "$ref")"
+      if [ -f "$STATE/remote_imagetools/$k" ]; then
+        cat "$STATE/remote_imagetools/$k"
+        exit 0
+      fi
+      if [ -f "$STATE/remote_digests/$k" ]; then
+        d="$(cat "$STATE/remote_digests/$k")"
+        printf 'Name:      %s\nMediaType: application/vnd.oci.image.index.v1+json\nDigest:    %s\n' "$ref" "$d"
+        exit 0
+      fi
+      exit 1
+    fi
+    exit 1 ;;
+  manifest)
+    if [ "${2:-}" = "inspect" ]; then
+      ref="${!#}"
+      k="$(norm_key "$ref")"
+      if [ -f "$STATE/remote_manifest/$k" ]; then
+        cat "$STATE/remote_manifest/$k"
+        exit 0
+      fi
+      exit 1
+    fi
+    exit 1 ;;
   network)
     # $STATE/networks lines: "<id> <name> <subnet> <gateway>"
     sub="${2:-}"; shift 2 || true
@@ -198,13 +244,21 @@ case "${1:-}" in
     exit 1 ;;
   image)
     if [ "${2:-}" = "inspect" ]; then
+      fmt=""
+      if [ "${3:-}" = "--format" ] || [ "${3:-}" = "-f" ]; then fmt="${4:-}"; fi
       ref="${!#}"
       k="$(norm_key "$ref")"
-      if [ -f "$STATE/images/$k" ]; then
-        cat "$STATE/images/$k"
-        exit 0
+      if [ ! -f "$STATE/images/$k" ]; then
+        exit 1
       fi
-      exit 1
+      case "$fmt" in
+        *RepoDigests*)
+          [ -f "$STATE/repo_digests/$k" ] && cat "$STATE/repo_digests/$k"
+          exit 0 ;;
+        *)
+          cat "$STATE/images/$k"
+          exit 0 ;;
+      esac
     fi ;;
   inspect)
     fmt="$3"; cid="$4"
@@ -710,5 +764,112 @@ pass "prepare_env_for_docker auto-upgrades stale pre-v0.3.36 pinned tag"
   rm -f "$STATE_STUB/dsp_ping_mode"
 )
 pass "deploy_with_rollback auto-repairs broken docker-socket-proxy DNS/network"
+
+# 12. Digest-aware pull_docker_images skips unchanged images and pulls only changed ones
+(
+  DIG_DIR="$TMP_DIR/digest-check"
+  mkdir -p "$DIG_DIR/scripts" "$STATE_STUB/repo_digests" "$STATE_STUB/remote_digests" "$STATE_STUB/remote_manifest"
+  cp "$REPO_ROOT/docker-compose.yml" "$REPO_ROOT/update.sh" "$DIG_DIR/"
+  cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$DIG_DIR/scripts/"
+  cat > "$DIG_DIR/.env" <<'ENV'
+POSTGRES_PASSWORD=pw
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_GATEWAY_IMAGE=ruoji6/artex-gateway
+ARTEX_SANDBOX_IMAGE=ruoji6/artex-sandbox:latest
+ARTEX_TAG=latest
+ARTEX_HOST_DATA_DIR=/tmp/artex-digest-data
+ARTEX_GATEWAY_TOKEN=tok-gw
+ARTEX_DOCKER_PROXY_TOKEN=tok-dsp
+ENV
+
+  seed_image() {
+    local ref="$1" img_id="$2" local_dig="$3" remote_dig="$4"
+    local k repo
+    k="$(printf '%s' "$ref" | tr '/:' '__')"
+    repo="${ref%:*}"
+    printf '%s\n' "$img_id" > "$STATE_STUB/images/$k"
+    printf '%s@%s\n' "$repo" "$local_dig" > "$STATE_STUB/repo_digests/$k"
+    printf '%s\n' "$remote_dig" > "$STATE_STUB/remote_digests/$k"
+  }
+
+  d_pg="sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  d_artex="sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  d_artex_new="sha256:2222222222222222222222222222222222222222222222222222222222222299"
+  d_gw="sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  d_sbx="sha256:4444444444444444444444444444444444444444444444444444444444444444"
+  d_sbx_new="sha256:4444444444444444444444444444444444444444444444444444444444444499"
+  d_pg_new="sha256:1111111111111111111111111111111111111111111111111111111111111199"
+
+  # 12a. All four image digests match -> skip all pulls, still run compose up (config/compose-only upgrade)
+  seed_image "postgres:16-alpine" "sha256:idpg" "$d_pg" "$d_pg"
+  seed_image "ruoji6/artex:latest" "sha256:idartex" "$d_artex" "$d_artex"
+  seed_image "ruoji6/artex-gateway:latest" "sha256:idgw" "$d_gw" "$d_gw"
+  seed_image "ruoji6/artex-sandbox:latest" "sha256:idsbx" "$d_sbx" "$d_sbx"
+  : > "$STATE_STUB/docker.log"
+  printf 'ok\n' > "$STATE_STUB/health_mode"
+  ( cd "$DIG_DIR" && ARTEX_LANG=en ARTEX_SKIP_FIREWALL=1 bash -c '. ./scripts/deploy-lib.sh && deploy_with_rollback ""' ) >"$TMP_DIR/dig-same.out" 2>&1
+  if grep -Eq '^pull |^compose .* pull' "$STATE_STUB/docker.log"; then
+    cat "$STATE_STUB/docker.log" >&2
+    fail "unchanged digests must skip all docker pulls"
+  fi
+  assert_contains "$STATE_STUB/docker.log" "compose -f docker-compose.yml up -d --remove-orphans" \
+    "compose up must still run when images are skipped so compose/env changes recreate containers"
+  assert_contains "$TMP_DIR/dig-same.out" "skipping pull: postgres:16-alpine" "logs skip for postgres"
+  assert_contains "$TMP_DIR/dig-same.out" "skipping pull: ruoji6/artex:latest" "logs skip for artex"
+  assert_contains "$TMP_DIR/dig-same.out" "skipping pull: ruoji6/artex-gateway:latest" "logs skip for artex-gateway"
+  assert_contains "$TMP_DIR/dig-same.out" "skipping pull: ruoji6/artex-sandbox:latest" "logs skip for artex-sandbox"
+
+  # 12b. Only artex, postgres, and sandbox digests changed -> pull ONLY those three, skip artex-gateway
+  seed_image "postgres:16-alpine" "sha256:idpg" "$d_pg" "$d_pg_new"
+  seed_image "ruoji6/artex:latest" "sha256:idartex" "$d_artex" "$d_artex_new"
+  seed_image "ruoji6/artex-gateway:latest" "sha256:idgw" "$d_gw" "$d_gw"
+  seed_image "ruoji6/artex-sandbox:latest" "sha256:idsbx" "$d_sbx" "$d_sbx_new"
+  : > "$STATE_STUB/docker.log"
+  ( cd "$DIG_DIR" && ARTEX_LANG=en bash -c '. ./scripts/deploy-lib.sh && pull_docker_images' ) >"$TMP_DIR/dig-diff.out" 2>&1
+  assert_contains "$STATE_STUB/docker.log" "pull postgres:16-alpine" "changed postgres digest must pull"
+  assert_contains "$STATE_STUB/docker.log" "pull ruoji6/artex:latest" "changed artex digest must pull"
+  assert_contains "$STATE_STUB/docker.log" "pull ruoji6/artex-sandbox:latest" "changed sandbox digest must pull"
+  if grep -Fq "pull ruoji6/artex-gateway:latest" "$STATE_STUB/docker.log"; then
+    fail "unchanged artex-gateway digest must not be pulled"
+  fi
+
+  # 12c. --skip-pull (ARTEX_SKIP_PULL=1) skips remote digest inspection and pull completely
+  : > "$STATE_STUB/docker.log"
+  ( cd "$DIG_DIR" && ARTEX_LANG=en ARTEX_SKIP_PULL=1 bash -c '. ./scripts/deploy-lib.sh && pull_docker_images' ) >"$TMP_DIR/dig-skip.out" 2>&1
+  if grep -Eq 'imagetools|manifest|^pull ' "$STATE_STUB/docker.log"; then
+    cat "$STATE_STUB/docker.log" >&2
+    fail "ARTEX_SKIP_PULL=1 must skip remote digest checks and pulls"
+  fi
+
+  # 12d. Fallback to docker manifest inspect -v when buildx is unavailable
+  touch "$STATE_STUB/disable_buildx"
+  cat > "$STATE_STUB/remote_manifest/ruoji6_artex_latest" <<JSON
+[
+  {
+    "Ref": "docker.io/ruoji6/artex:latest@sha256:aaaa",
+    "Descriptor": {
+      "digest": "${d_artex}",
+      "platform": { "architecture": "amd64", "os": "linux" }
+    },
+    "SchemaV2Manifest": {
+      "config": { "digest": "sha256:idartex" }
+    }
+  }
+]
+JSON
+  seed_image "ruoji6/artex:latest" "sha256:idartex" "$d_artex" "$d_artex"
+  : > "$STATE_STUB/docker.log"
+  ( cd "$DIG_DIR" && ARTEX_LANG=en bash -c '. ./scripts/deploy-lib.sh && pull_image_if_changed ruoji6/artex:latest' ) >"$TMP_DIR/dig-fb.out" 2>&1
+  if grep -Fq "pull ruoji6/artex:latest" "$STATE_STUB/docker.log"; then
+    fail "manifest inspect fallback must skip pull when digest matches"
+  fi
+  # When remote inspection fails completely, fail-safe and pull
+  rm -f "$STATE_STUB/remote_manifest/ruoji6_artex_latest"
+  : > "$STATE_STUB/docker.log"
+  ( cd "$DIG_DIR" && ARTEX_LANG=en bash -c '. ./scripts/deploy-lib.sh && pull_image_if_changed ruoji6/artex:latest' ) >"$TMP_DIR/dig-fail.out" 2>&1
+  assert_contains "$STATE_STUB/docker.log" "pull ruoji6/artex:latest" "failed remote inspect must conservatively fall back to docker pull"
+  rm -f "$STATE_STUB/disable_buildx"
+)
+pass "digest-aware image pull skipping (same skips, changed pulls, --skip-pull, manifest fallback)"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"
