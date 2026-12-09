@@ -23,6 +23,9 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		m := map[string]any{"id": n.ID, "summary": p["summary"], "state": n.State}
+		if why, ok := p["exhausted_reason"].(string); ok && why != "" {
+			m["exhausted_reason"] = why // 试过但没跑完：告诉 planner 是步数、墙钟还是收尾打断
+		}
 		if n.Inherited {
 			m["source_task_id"] = n.SourceTaskID
 			m["inherited"] = true
