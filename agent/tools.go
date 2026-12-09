@@ -1486,11 +1486,32 @@ type goalItem struct {
 // addOneGoal 挂一条 goal 节点(open)到探索图:连到任务根(origin fact,rel spawns)。
 // origin 取 t.worker(缺省 system):goals 拆解器写入的记 "goals"、主 agent 运行时记
 // "human"。唤醒 planner 由 setGoals 在整批写完后统一做(见下),这里只负责落库。
+// normalizeGoalText folds the cosmetic differences a model introduces between two
+// calls about the same objective: extra spaces and letter case.
+func normalizeGoalText(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
 func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	text := strings.TrimSpace(it.Text)
 	if text == "" {
 		return 0, fmt.Errorf("text 不能为空")
+	}	// The same objective comes back on a retry, and a batch can carry it twice.
+	// Reuse the node we already have: every extra copy has to be proved on its
+	// own before the task may close, so duplicates silently block completion.
+	if existing, err := t.ts.ListByKind(db.KindGoal, 0); err == nil {
+		want := normalizeGoalText(text)
+		for _, n := range existing {
+			var p map[string]any
+			if json.Unmarshal(n.Payload, &p) != nil {
+				continue
+			}
+			if cur, ok := p["text"].(string); ok && normalizeGoalText(cur) == want {
+				return n.ID, nil
+			}
+		}
 	}
+
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
