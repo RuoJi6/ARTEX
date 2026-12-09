@@ -187,6 +187,26 @@ func (w *Worker) SetProxyProvider(fn func() string) { w.proxyAddrFn = fn }
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 
+// wgetRCPathFor writes a wgetrc next to the MITM CA and returns its path. wget
+// reads neither SSL_CERT_FILE nor CURL_CA_BUNDLE, so every other tool in the
+// shell verified TLS through the recording proxy while a plain `wget https://…`
+// failed with a certificate error - the asymmetry that makes the failure look
+// random. wget does honour WGETRC, so point it at a config that names the CA.
+func wgetRCPathFor(caCert string) string {
+	if caCert == "" {
+		return ""
+	}
+	path := filepath.Join(filepath.Dir(caCert), "wgetrc")
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	body := "# written by ARTEX: trust the recording proxy CA" + "\n" + "ca_certificate = " + caCert + "\n" + "check_certificate = on" + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		return ""
+	}
+	return path
+}
+
 // proxyEnv builds the Bash-subprocess env that routes child-command HTTP through
 // the egress proxy (the recording MITM when capture is on, or the global proxy
 // directly when it is off) and, only when a MITM CA is present, makes the common
@@ -215,6 +235,9 @@ func proxyEnv(proxyAddr, caCert string) []string {
 			"GIT_SSL_CAINFO="+caCert,
 			"NODE_EXTRA_CA_CERTS="+caCert,
 		)
+		if wgetRC := wgetRCPathFor(caCert); wgetRC != "" {
+			env = append(env, "WGETRC="+wgetRC)
+		}
 	}
 	return env
 }
