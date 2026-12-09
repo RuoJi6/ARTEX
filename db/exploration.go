@@ -2105,3 +2105,12 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	return s.db.AddFinding(taskID, nodeID, vulnclass, name, severity, summary, evidence, worker, assetIDs)
 }
+
+// FindingReportByNodeID returns the stored report of the finding attached to an
+// exploration node. prove_goal uses it to refuse proving a goal with a finding
+// nobody has documented: a finding with an empty report is a note, not proof.
+func (s *ExplorationStore) FindingReportByNodeID(nodeID int64) (string, error) {
+	var report string
+	err := s.db.QueryRow(`SELECT coalesce(report,'') FROM findings WHERE node_id=$1`, nodeID).Scan(&report)
+	return report, err
+}
