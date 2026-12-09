@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -19,9 +20,77 @@ import (
 const (
 	tunDeviceName = "artex-tun0"
 	tunRouteTable = "218"
-	tunRulePrio   = "218"
 	tunLinkIP     = "198.18.0.1/32"
 )
+
+// pickRulePriority returns the policy-routing priority for the sandbox rule.
+// ARTEX_GATEWAY_RULE_PRIO wins when set. Otherwise it scans the host rules and
+// returns the first free slot below the lowest priority in use, so the sandbox
+// rule is evaluated before host rules that would otherwise capture the traffic
+// (VPN clients such as Mullvad install "not from all fwmark ... lookup <table>"
+// rules above 200, and a rule placed after them never runs).
+func pickRulePriority(envValue string, hostRules string) (string, error) {
+	if v := strings.TrimSpace(envValue); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || n > 32765 {
+			return "", fmt.Errorf("ARTEX_GATEWAY_RULE_PRIO=%q is not a usable priority", v)
+		}
+		return strconv.Itoa(n), nil
+	}
+	used := map[int]bool{}
+	lowest := 0
+	for _, line := range strings.Split(hostRules, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		prio := line
+		if i := strings.IndexByte(line, ':'); i > 0 {
+			prio = line[:i]
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(prio))
+		if err != nil || n <= 0 {
+			continue
+		}
+		used[n] = true
+		if lowest == 0 || n < lowest {
+			lowest = n
+		}
+	}
+	if lowest == 0 {
+		return "218", nil
+	}
+	for cand := lowest - 1; cand > 0; cand-- {
+		if !used[cand] {
+			return strconv.Itoa(cand), nil
+		}
+	}
+	return "", fmt.Errorf("no free policy-routing priority below %d", lowest)
+}
+
+// resolveRulePriority reads the host rules once and caches the chosen priority.
+func resolveRulePriority() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_GATEWAY_RULE_PRIO")); v != "" {
+		if p, err := pickRulePriority(v, ""); err == nil {
+			return p
+		}
+	}
+	out, _ := exec.Command("ip", "rule", "show").Output()
+	p, err := pickRulePriority("", string(out))
+	if err != nil {
+		log.Printf("[gateway] warn: %v; falling back to 218", err)
+		return "218"
+	}
+	return p
+}
+
+var rulePrioOnce sync.Once
+var rulePrioValue string
+
+func rulePrio() string {
+	rulePrioOnce.Do(func() { rulePrioValue = resolveRulePriority() })
+	return rulePrioValue
+}
 
 type ifReq struct {
 	Name  [unix.IFNAMSIZ]byte
@@ -98,9 +167,9 @@ func applyTunRouting(cfg iptablesConfig) error {
 	if err := runCmd("ip", "route", "replace", "default", "dev", tunDeviceName, "table", tunRouteTable); err != nil {
 		return err
 	}
-	runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio)
-	if err := runCmd("ip", "rule", "add", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio); err != nil {
-		return err
+	runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", rulePrio())
+	if err := runCmd("ip", "rule", "add", "iif", br, "lookup", tunRouteTable, "priority", rulePrio()); err != nil {
+		return fmt.Errorf("policy rule priority %s could not be installed (another rule captures sandbox traffic first): %w", rulePrio(), err)
 	}
 
 	// 2b. Docker 28+ adds `raw PREROUTING ! -i <br> -d <container_ip> -j DROP`
@@ -277,7 +346,7 @@ func reconcileTunRouting(cfg *iptablesConfig) bool {
 	}
 
 	// 1. Ensure policy rule priority 218 and route table 218 still exist.
-	ruleOut, _ := exec.Command("ip", "rule", "show", "priority", tunRulePrio).Output()
+	ruleOut, _ := exec.Command("ip", "rule", "show", "priority", rulePrio()).Output()
 	if !strings.Contains(string(ruleOut), "iif "+br) || !strings.Contains(string(ruleOut), "lookup "+tunRouteTable) {
 		_ = runCmd("ip", "link", "set", "dev", tunDeviceName, "mtu", "1500", "up")
 		_ = runCmd("ip", "addr", "replace", tunLinkIP, "dev", tunDeviceName)
@@ -285,11 +354,11 @@ func reconcileTunRouting(cfg *iptablesConfig) bool {
 		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+br+"/rp_filter", []byte("0\n"), 0o644)
 		_ = runCmd("ip", "route", "replace", subnet, "dev", br, "table", tunRouteTable)
 		_ = runCmd("ip", "route", "replace", "default", "dev", tunDeviceName, "table", tunRouteTable)
-		runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio)
-		if err := runCmd("ip", "rule", "add", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio); err != nil {
-			log.Printf("[gateway] warn: restore ip rule %s failed: %v", tunRulePrio, err)
+		runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", rulePrio())
+		if err := runCmd("ip", "rule", "add", "iif", br, "lookup", tunRouteTable, "priority", rulePrio()); err != nil {
+			log.Printf("[gateway] warn: restore ip rule %s failed: %v", rulePrio(), err)
 		} else {
-			log.Printf("[gateway] restored missing policy routing rule priority=%s bridge=%s", tunRulePrio, br)
+			log.Printf("[gateway] restored missing policy routing rule priority=%s bridge=%s", rulePrio(), br)
 		}
 	}
 
@@ -317,7 +386,7 @@ func reconcileTunRouting(cfg *iptablesConfig) bool {
 func cleanupTunRouting(cfg iptablesConfig) {
 	br := cfg.BridgeName
 	if br != "" {
-		runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", tunRulePrio)
+		runCmdIgnoreErr("ip", "rule", "del", "iif", br, "lookup", tunRouteTable, "priority", rulePrio())
 		runCmdIgnoreErr("iptables", "-t", "filter", "-D", "DOCKER-USER", "-i", tunDeviceName, "-o", br, "-j", "ACCEPT")
 	}
 	runCmdIgnoreErr("ip", "route", "flush", "table", tunRouteTable)
