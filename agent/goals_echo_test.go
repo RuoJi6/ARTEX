@@ -39,11 +39,11 @@ func TestSetGoalsRejectsTheOperatorObjectiveVerbatim(t *testing.T) {
 	}
 
 	out := call("{\"text\":\"" + objective + "\"}")
-	if !strings.Contains(out, "原文拷贝") {
+	if !strings.Contains(out, "copied back") {
 		t.Fatalf("verbatim objective was accepted as a goal: %s", out)
 	}
 	out = call(`{"text":"  take CONTROL of market.example.net   control plane and reach billing "}`)
-	if !strings.Contains(out, "原文拷贝") {
+	if !strings.Contains(out, "copied back") {
 		t.Fatalf("objective with different spacing/case was accepted: %s", out)
 	}
 
@@ -57,7 +57,7 @@ func TestSetGoalsRejectsTheOperatorObjectiveVerbatim(t *testing.T) {
 
 	// A rewritten, checkable outcome is accepted.
 	out = call(`{"text":"document which admin endpoints answer without a session, with request and response evidence"}`)
-	if strings.Contains(out, "原文拷贝") {
+	if strings.Contains(out, "copied back") {
 		t.Fatalf("a real goal was rejected: %s", out)
 	}
 	goals, err = store.ListByKind(db.KindGoal, 0)

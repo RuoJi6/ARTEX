@@ -64,9 +64,7 @@ type ToolSet struct {
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
 	// operatorGoal/operatorDesc keep the operator wording so set_goals can refuse a goal
-	// that is just that text copied. The decomposer is told not to echo it and still
-	// does: on a live panel the objective came back three times as three goals, each
-	// one needing its own proof before the task could close.
+	// that is just that text copied back.
 	operatorGoal string
 	operatorDesc string
 	// ownerNode is the exploration node that writes attach to: assets this run
@@ -1503,14 +1501,11 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	if text == "" {
 		return 0, fmt.Errorf("text 不能为空")
 	}
-	// A goal is an outcome, not the operator objective copied back. Reject an exact
-	// copy (and the description) so the agent reformulates instead of stacking the
-	// same sentence as a goal that then has to be proved on its own.
 	if t.operatorGoal != "" && normalizeGoalText(text) == normalizeGoalText(t.operatorGoal) {
-		return 0, fmt.Errorf("text 只是操作员目标的原文拷贝：请改写成可核验的结果（做成什么、留下什么证据）")
+		return 0, fmt.Errorf("a goal cannot be the operator objective copied back: state the outcome and the evidence it leaves")
 	}
 	if t.operatorDesc != "" && normalizeGoalText(text) == normalizeGoalText(t.operatorDesc) {
-		return 0, fmt.Errorf("text 只是任务描述的原文拷贝：请改写成可核验的结果（做成什么、留下什么证据）")
+		return 0, fmt.Errorf("a goal cannot be the task description copied back: state the outcome and the evidence it leaves")
 	}
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
