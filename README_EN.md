@@ -163,7 +163,7 @@ cp config.example.json config.json   # Configure database connection
 ### Option 4: Build Single Binary from Source
 
 ```bash
-# 1) Export static frontend (BUILD_ID defaults to the current commit short hash; override with ARTEX_BUILD_ID)
+# 1) Export static frontend (BUILD_ID defaults to the current commit short hash; ARTEX_BUILD_ID may override it with letters, digits, dot, underscore, or hyphen only)
 cd web && npm ci && npm run build:static && cd ..
 # 2) Create embed directory
 mkdir -p server/webui/dist
