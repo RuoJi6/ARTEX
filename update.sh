@@ -15,22 +15,141 @@ ARTEX_ORIG_ARGS=("$@")
 # shellcheck source=scripts/deploy-lib.sh
 . ./scripts/deploy-lib.sh
 
+is_managed_deploy_file(){
+  case "$1" in
+    update.sh|install.sh|reset-password.sh|start.sh|start.bat|build.sh|dev.sh|\
+    docker-compose.yml|docker-compose.*.yml|Dockerfile|Dockerfile.*|.env.example|scripts/*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# 当 git pull --ff-only 仅因本地旧版部署脚本/配置文件（改动或未跟踪）受阻且分支未分叉时，
+# 先把冲突文件备份到 .artex-deploy/pull-backups/<ts>/，再覆盖为远端最新文件并完成快进合并。
+# 若分支已分叉或存在非部署类源码文件冲突，则绝不覆盖，返回非 0 交由调用方提示手动处理。
+recover_git_pull_conflicts(){
+  local upstream head_rev up_rev p
+  upstream="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+  [ -n "$upstream" ] && git rev-parse --verify "$upstream" >/dev/null 2>&1 || return 1
+
+  head_rev="$(git rev-parse HEAD 2>/dev/null || true)"
+  up_rev="$(git rev-parse "$upstream" 2>/dev/null || true)"
+  [ -n "$head_rev" ] && [ -n "$up_rev" ] && [ "$head_rev" != "$up_rev" ] || return 1
+  git merge-base --is-ancestor "$head_rev" "$up_rev" 2>/dev/null || return 1
+
+  local managed_conflicts=()
+  local other_conflicts=()
+  local collides
+  while IFS= read -r -d '' p; do
+    [ -n "$p" ] || continue
+    collides=0
+    if git cat-file -e "HEAD:${p}" 2>/dev/null; then
+      if ! git diff --quiet HEAD -- "$p" 2>/dev/null \
+         || ! git diff --cached --quiet HEAD -- "$p" 2>/dev/null; then
+        collides=1
+      fi
+    else
+      if [ -e "$p" ] || [ -L "$p" ] || ! git diff --cached --quiet HEAD -- "$p" 2>/dev/null; then
+        collides=1
+      fi
+    fi
+    if [ "$collides" -eq 1 ]; then
+      if is_managed_deploy_file "$p"; then
+        managed_conflicts+=("$p")
+      else
+        other_conflicts+=("$p")
+      fi
+    fi
+  done < <(git diff --no-renames --name-only -z "$head_rev" "$up_rev" 2>/dev/null)
+
+  if [ "${#other_conflicts[@]}" -gt 0 ]; then
+    warn_l "以下非部署脚本文件存在本地改动/冲突，为避免丢失改动不自动覆盖：${other_conflicts[*]}" \
+           "Refusing to auto-overwrite non-deployment local changes/conflicts: ${other_conflicts[*]}"
+    return 1
+  fi
+  [ "${#managed_conflicts[@]}" -gt 0 ] || return 1
+
+  local ts backup_dir suffix=0 backed_up=0 compose_backed_up=0 dst_dir
+  ts="$(date +%Y%m%d-%H%M%S)"
+  backup_dir="${DEPLOY_STATE_DIR}/pull-backups/${ts}"
+  while [ -e "$backup_dir" ]; do
+    suffix=$((suffix + 1))
+    backup_dir="${DEPLOY_STATE_DIR}/pull-backups/${ts}-${suffix}"
+  done
+
+  info_l "检测到本地旧版部署脚本/配置阻塞 git pull，自动备份并覆盖更新…" \
+         "Local deployment scripts/configs are blocking git pull; backing up and overwriting with upstream..."
+
+  for p in "${managed_conflicts[@]}"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      dst_dir="${backup_dir}/$(dirname "$p")"
+      ( umask 077; mkdir -p "$dst_dir" && cp -Rp "$p" "${backup_dir}/${p}" )
+      backed_up=1
+      case "$p" in
+        docker-compose.yml|docker-compose.*.yml) compose_backed_up=1 ;;
+      esac
+    fi
+  done
+
+  for p in "${managed_conflicts[@]}"; do
+    git reset -q HEAD -- "$p" 2>/dev/null || true
+    if git cat-file -e "HEAD:${p}" 2>/dev/null; then
+      git checkout -f HEAD -- "$p"
+    else
+      rm -rf -- "$p"
+    fi
+  done
+
+  if ! git merge --ff-only "$upstream"; then
+    if [ "$backed_up" -eq 1 ]; then
+      for p in "${managed_conflicts[@]}"; do
+        if [ -e "${backup_dir}/${p}" ] || [ -L "${backup_dir}/${p}" ]; then
+          mkdir -p "$(dirname "$p")"
+          rm -rf -- "$p"
+          cp -Rp "${backup_dir}/${p}" "$p"
+        fi
+      done
+    fi
+    return 1
+  fi
+
+  if [ "$backed_up" -eq 1 ]; then
+    ok_l "已备份旧文件至 ${backup_dir} 并完成更新：${managed_conflicts[*]}" \
+         "Backed up overwritten files to ${backup_dir} and updated: ${managed_conflicts[*]}"
+  else
+    ok_l "已覆盖旧版部署脚本并完成更新：${managed_conflicts[*]}" \
+         "Overwrote old deployment scripts and updated: ${managed_conflicts[*]}"
+  fi
+  if [ "$compose_backed_up" -eq 1 ]; then
+    warn_l "如你曾在旧 docker-compose.yml 中自定义过宿主机端口或挂载，请对照 ${backup_dir}/docker-compose.yml 按需恢复" \
+           "If you customized host ports or mounts in docker-compose.yml, review ${backup_dir}/docker-compose.yml"
+  fi
+  return 0
+}
+
 sync_repo(){
   [ "${ARTEX_SKIP_GIT_PULL:-0}" = "1" ] && return 0
   [ -d .git ] && command -v git >/dev/null 2>&1 || { warn_l "非 git 工作副本，跳过 git pull" "Not a git working tree; skipping git pull"; return 0; }
   is_yes "$(ask_l '拉取最新代码 (git pull --ff-only)? (y/n)' 'Pull latest code (git pull --ff-only)? (y/n)' y)" || return 0
-  local before after
+  local before after recovered=0
   before="$(git rev-parse HEAD 2>/dev/null || true)"
   if ! git pull --ff-only; then
-    warn_l "git pull 未能快进（本地有改动或分支分叉）——请手动处理后重试，本次沿用当前代码" \
-           "git pull could not fast-forward (local changes or diverged branch) -- continuing with current files"
-    return 0
+    if recover_git_pull_conflicts; then
+      recovered=1
+    else
+      warn_l "git pull 未能快进（本地有改动或分支分叉）——请手动处理后重试，本次沿用当前代码" \
+             "git pull could not fast-forward (local changes or diverged branch) -- continuing with current files"
+      return 0
+    fi
   fi
   after="$(git rev-parse HEAD 2>/dev/null || true)"
   # 本脚本与 scripts/deploy-lib.sh 已在拉取前读入内存；若拉取后它们有变化，
   # 用新脚本重新执行一次，确保本次升级用的就是新版逻辑（仅重启一次，避免循环）。
   if [ -n "$before" ] && [ "$before" != "$after" ] && [ "${ARTEX_UPDATE_REEXEC:-0}" != "1" ] \
-     && ! git diff --quiet "$before" "$after" -- update.sh scripts/deploy-lib.sh 2>/dev/null; then
+     && { [ "$recovered" -eq 1 ] || ! git diff --quiet "$before" "$after" -- update.sh scripts/deploy-lib.sh 2>/dev/null; }; then
     info_l "升级脚本已更新，使用新版脚本重新执行…" "Upgrade scripts changed; re-running with the updated version..."
     local reexec_args=("${ARTEX_ORIG_ARGS[@]+"${ARTEX_ORIG_ARGS[@]}"}")
     # 交互菜单进入时没有动作参数，补上对应动作，避免重新执行后再次弹出菜单。

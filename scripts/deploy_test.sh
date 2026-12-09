@@ -872,4 +872,80 @@ JSON
 )
 pass "digest-aware image pull skipping (same skips, changed pulls, --skip-pull, manifest fallback)"
 
+# 13. git pull conflict auto-backup & overwrite for managed deploy scripts/compose only
+(
+  # 13a. Managed tracked edits (docker-compose.yml, update.sh) + untracked collisions (scripts/*)
+  UP13="$TMP_DIR/up13"; CL13="$TMP_DIR/cl13"
+  mkdir -p "$UP13/server"
+  cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$REPO_ROOT/.env.example" "$REPO_ROOT/docker-compose.yml" "$UP13/"
+  printf 'package server\n// base\n' > "$UP13/server/foo.go"
+  (
+    cd "$UP13" && git init -q -b main && git config user.email t@t && git config user.name t
+    git add -A && git commit -qm "legacy base without scripts/"
+  )
+  git clone -q "$UP13" "$CL13"
+  cat > "$CL13/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.32
+POSTGRES_PASSWORD=pw
+ENV
+  mkdir -p "$CL13/data" "$CL13/scripts"
+  # Upstream adds scripts/deploy-lib.sh & scripts/artex-sandbox-firewall.sh and updates compose + update.sh
+  mkdir -p "$UP13/scripts"
+  cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$UP13/scripts/"
+  printf '\nprintf "RECOVERED_NEW_LIB_LOADED\\n" >&2\n' >> "$UP13/scripts/deploy-lib.sh"
+  printf '\n# upstream-compose-update\n' >> "$UP13/docker-compose.yml"
+  printf '\n# upstream-update-script\n' >> "$UP13/update.sh"
+  ( cd "$UP13" && git add -A && git commit -qm "add scripts and update compose/update.sh" )
+
+  # Clone has local edits on tracked docker-compose.yml & update.sh, plus untracked scripts/*
+  printf '\n# custom-port-marker\n' >> "$CL13/docker-compose.yml"
+  printf '\n# local-update-edit\n' >> "$CL13/update.sh"
+  cp "$REPO_ROOT/scripts/deploy-lib.sh" "$CL13/scripts/deploy-lib.sh"
+  printf '\n# stale-untracked-lib\n' >> "$CL13/scripts/deploy-lib.sh"
+  printf '#!/bin/sh\n# stale-untracked-fw\n' > "$CL13/scripts/artex-sandbox-firewall.sh"
+
+  printf 'ok\n' > "$STATE_STUB/health_mode"
+  ( cd "$CL13" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.39 --yes ) >"$TMP_DIR/rec13a.out" 2>&1 \
+    || { cat "$TMP_DIR/rec13a.out"; fail "13a: update.sh conflict recovery failed"; }
+
+  assert_eq "$(cd "$CL13" && git rev-parse HEAD)" "$(cd "$UP13" && git rev-parse HEAD)" \
+    "13a: HEAD must fast-forward to upstream after overwriting managed conflicts"
+  assert_eq "$(cd "$CL13" && git status --porcelain --untracked-files=no)" "" \
+    "13a: tracked working tree must be clean after recovery"
+  assert_contains "$TMP_DIR/rec13a.out" "RECOVERED_NEW_LIB_LOADED" "13a: must re-exec with new deploy-lib"
+  assert_contains "$TMP_DIR/rec13a.out" "Backed up overwritten files to .artex-deploy/pull-backups/" "13a: logs backup path"
+  assert_contains "$TMP_DIR/rec13a.out" "If you customized host ports or mounts in docker-compose.yml" "13a: reminds user about compose backup"
+  bak_dir="$(ls -1dt "$CL13/.artex-deploy/pull-backups"/*/ | head -n 1)"
+  assert_contains "${bak_dir}/docker-compose.yml" "# custom-port-marker" "13a: backed up local docker-compose.yml"
+  assert_contains "${bak_dir}/update.sh" "# local-update-edit" "13a: backed up local update.sh"
+  assert_contains "${bak_dir}/scripts/deploy-lib.sh" "# stale-untracked-lib" "13a: backed up untracked deploy-lib.sh"
+  assert_contains "${bak_dir}/scripts/artex-sandbox-firewall.sh" "# stale-untracked-fw" "13a: backed up untracked firewall script"
+
+  # 13b. Non-deployment source file conflict must NOT be auto-overwritten
+  printf 'package server\n// upstream-change\n' > "$UP13/server/foo.go"
+  printf '\n# upstream-update-2\n' >> "$UP13/update.sh"
+  ( cd "$UP13" && git commit -qam "upstream source + update.sh change" )
+  before_13b="$(cd "$CL13" && git rev-parse HEAD)"
+  printf 'package server\n// local-dev-change\n' > "$CL13/server/foo.go"
+  printf '\n# local-update-edit-2\n' >> "$CL13/update.sh"
+  ( cd "$CL13" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.39 --yes ) >"$TMP_DIR/rec13b.out" 2>&1 \
+    || { cat "$TMP_DIR/rec13b.out"; fail "13b: update.sh should still continue with warning on non-deploy conflict"; }
+  assert_eq "$(cd "$CL13" && git rev-parse HEAD)" "$before_13b" "13b: HEAD must not move when source file conflicts"
+  assert_contains "$CL13/server/foo.go" "// local-dev-change" "13b: local source file edit must be preserved"
+  assert_contains "$TMP_DIR/rec13b.out" "Refusing to auto-overwrite non-deployment local changes/conflicts: server/foo.go" \
+    "13b: warns about refused non-deployment file"
+
+  # 13c. Diverged local commit must NOT be reset
+  ( cd "$CL13" && git checkout -- server/foo.go update.sh && git pull -q --ff-only )
+  ( cd "$CL13" && printf '\n# local-commit\n' >> update.sh && git commit -qam "local diverged commit" )
+  local_commit_13c="$(cd "$CL13" && git rev-parse HEAD)"
+  ( cd "$UP13" && printf '\n# upstream-diverged\n' >> update.sh && git commit -qam "upstream diverged commit" )
+  ( cd "$CL13" && ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.39 --yes ) >"$TMP_DIR/rec13c.out" 2>&1 \
+    || { cat "$TMP_DIR/rec13c.out"; fail "13c: update.sh should continue with warning on diverged branch"; }
+  assert_eq "$(cd "$CL13" && git rev-parse HEAD)" "$local_commit_13c" "13c: diverged local commit must not be reset"
+  assert_contains "$TMP_DIR/rec13c.out" "git pull could not fast-forward" "13c: warns about diverged branch"
+)
+pass "git pull conflict auto-backup and overwrite for managed deploy scripts (preserving source & diverged commits)"
+
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"
