@@ -208,7 +208,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		if len(want) == 0 {
 			continue
 		}
-		msgCtx := fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
+		msgCtx := goalFireContext(e)
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("目标触发 · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
@@ -216,6 +216,17 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 	if changed {
 		sc.saveFiredGoalSet(fired)
 	}
+}
+
+// goalFireContext tells the agent what kind of goal event this is. When the goal
+// that was just met is the one that finished the task, the agent is asked for a
+// closing report instead of another per-goal note: otherwise a task can end with
+// no summary of what was found, what was verified and what was left undone.
+func goalFireContext(e db.TaskEvent) string {
+	if e.TaskStatus == "done" {
+		return fmt.Sprintf("\n\n【本次由任务完成触发】任务已结束（所有目标均已达成）。请写收尾报告：结论、已核实的证据、未能核实的内容和后续建议。\n最后达成的目标: %s", e.Summary)
+	}
+	return fmt.Sprintf("\n\n【本次由任务完成目标触发】\n达成目标: %s", e.Summary)
 }
 
 // fireTaskTimeouts fires on_task_timeout triggers for tasks that newly reached
