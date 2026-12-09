@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -21,7 +23,7 @@ const (
 )
 
 func (s *Server) loadCustomEgressBlacklist() []traffic.EgressBlacklistRule {
-	if s.m.pg == nil {
+	if s == nil || s.m == nil || s.m.pg == nil {
 		return []traffic.EgressBlacklistRule{}
 	}
 	raw, ok, err := s.m.pg.GetSetting(settingEgressBlacklistRules)
@@ -56,7 +58,7 @@ func (s *Server) saveCustomEgressBlacklist(rules []traffic.EgressBlacklistRule) 
 }
 
 func (s *Server) egressBlacklistSyncAssetEnabled() bool {
-	if s.m.pg == nil {
+	if s == nil || s.m == nil || s.m.pg == nil {
 		return false
 	}
 	return s.m.pg.GetBool(settingEgressBlacklistSync, false)
@@ -135,6 +137,16 @@ func (s *Server) syncEgressBlacklist() {
 	if s.m.traffic == nil {
 		return
 	}
+	s.m.traffic.SetEgressBlacklist(s.effectiveEgressBlacklist())
+}
+
+// effectiveEgressBlacklist returns the rule set the recording proxy compiles:
+// the operator's custom blacklist plus, when the sync switch is on, the global
+// asset_intercept_rules translated into host/IP/CIDR form.
+func (s *Server) effectiveEgressBlacklist() []traffic.EgressBlacklistRule {
+	if s == nil || s.m == nil {
+		return nil
+	}
 	custom := s.loadCustomEgressBlacklist()
 	effective := make([]traffic.EgressBlacklistRule, 0, len(custom))
 	effective = append(effective, custom...)
@@ -143,7 +155,80 @@ func (s *Server) syncEgressBlacklist() {
 			effective = append(effective, translateAssetInterceptRules(assetRules)...)
 		}
 	}
-	s.m.traffic.SetEgressBlacklist(effective)
+	return effective
+}
+
+// customToolTarget extracts the destination host:port and lower-case scheme
+// from a rendered URL. The host keeps its port so port-scoped rules apply.
+func customToolTarget(rawURL string) (host, scheme string, err error) {
+	u, parseErr := url.Parse(strings.TrimSpace(rawURL))
+	if parseErr != nil {
+		return "", "", fmt.Errorf("http url 无法解析: %v", parseErr)
+	}
+	host = strings.TrimSpace(u.Host)
+	if host == "" {
+		return "", "", fmt.Errorf("http url 缺少主机名")
+	}
+	return host, strings.ToLower(u.Scheme), nil
+}
+
+// customToolEgressReason is the policy decision for one outbound destination.
+// It is split from the Server so tests can drive it with an in-memory rule set.
+//
+// Only operator-configured rules are applied. The tool is deliberately not
+// blocked from private or loopback ranges here: reaching internal targets on
+// purpose is a legitimate use of the product, and the rules are the operator's
+// way of saying which destinations are off limits.
+func customToolEgressReason(rules []traffic.EgressBlacklistRule, taskCheck traffic.TaskBlacklistChecker, taskID, host, scheme string) string {
+	if reason, pattern := traffic.MatchEgressRules(rules, host, scheme); reason != "" {
+		if pattern != "" {
+			return fmt.Sprintf("目标 %s 被出站黑名单拦截: %s（规则 %s）", host, reason, pattern)
+		}
+		return fmt.Sprintf("目标 %s 被出站黑名单拦截: %s", host, reason)
+	}
+	if taskCheck != nil && strings.TrimSpace(taskID) != "" {
+		if reason, _ := taskCheck(taskID, host, scheme); reason != "" {
+			return fmt.Sprintf("目标 %s 被任务拦截规则阻止: %s", host, reason)
+		}
+	}
+	return ""
+}
+
+// maxCustomToolRedirects bounds how many redirects a custom HTTP tool may
+// follow. It matches net/http's default so destinations the policy allows keep
+// behaving exactly as before.
+const maxCustomToolRedirects = 10
+
+// customToolRedirectGuard re-checks the policy on every redirect hop. The
+// pre-flight check only sees the first destination, so without this a URL the
+// policy allows could redirect to a host it blocks.
+func customToolRedirectGuard(check func(rawURL string) string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxCustomToolRedirects {
+			return fmt.Errorf("重定向次数过多（上限 %d）", maxCustomToolRedirects)
+		}
+		if req != nil && req.URL != nil {
+			if reason := check(req.URL.String()); reason != "" {
+				return fmt.Errorf("重定向目标被拦截: %s", reason)
+			}
+		}
+		return nil
+	}
+}
+
+// checkEgressTarget enforces the operator's egress policy for one outbound URL,
+// returning a non-empty reason when the destination is off limits.
+//
+// The recording proxy enforces this policy at its dial boundary, but tools that
+// build their own HTTP clients do not always travel through it. On those paths a
+// URL the model rendered reached the network unchecked, bypassing the blacklist
+// and the task rules.
+func (s *Server) checkEgressTarget(ctx context.Context, rawURL string) string {
+	host, scheme, err := customToolTarget(rawURL)
+	if err != nil {
+		return err.Error()
+	}
+	return customToolEgressReason(s.effectiveEgressBlacklist(), s.checkTaskEgressBlacklist, llmrec.TaskIDFrom(ctx), host, scheme)
 }
 
 // GET /api/proxy/blacklist
