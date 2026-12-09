@@ -60,6 +60,7 @@ type Conversation struct {
 	PinnedAt       *time.Time `json:"pinned_at,omitempty"`
 	SandboxScope   string     `json:"sandbox_scope"`
 	SandboxOwnerID string     `json:"sandbox_owner_id"`
+	TaskID         int64      `json:"task_id"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
@@ -70,15 +71,21 @@ type ConversationPatch struct {
 	Pinned *bool
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, sandbox_scope, sandbox_owner_id`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, sandbox_scope, sandbox_owner_id, task_id`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
 	var pinnedAt sql.NullTime
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.SandboxScope, &c.SandboxOwnerID)
+	// task_id is NULL for chat threads and for any conversation created before the
+	// column existed.
+	var taskID sql.NullInt64
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.SandboxScope, &c.SandboxOwnerID, &taskID)
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
+	}
+	if taskID.Valid {
+		c.TaskID = taskID.Int64
 	}
 	return c, err
 }
@@ -437,4 +444,30 @@ func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
 		return "", nil
 	}
 	return s.String, err
+}
+
+// SetConversationTask records which task a triggered conversation belongs to, so
+// the panel can list the supervisor, verifier and reporter runs of one task
+// instead of showing them only in the global chat list.
+func (d *DB) SetConversationTask(id, taskID int64) error {
+	_, err := d.Exec(`UPDATE conversations SET task_id=$2 WHERE id=$1`, id, taskID)
+	return err
+}
+
+// ListConversationsByTask returns the conversations bound to one task, newest first.
+func (d *DB) ListConversationsByTask(taskID int64) ([]*Conversation, error) {
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations WHERE task_id=$1 ORDER BY id DESC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Conversation{}
+	for rows.Next() {
+		c, err := scanConv(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &c)
+	}
+	return out, rows.Err()
 }
