@@ -193,6 +193,8 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     )
 );
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS blocked_reason TEXT;
+-- Fence delayed settlements from an older execution of the same intent.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS run_generation BIGINT NOT NULL DEFAULT 0;
 -- 意图假删除(soft delete):state='deleted' 时,delete_reason 记用户填写的删除原因。
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS delete_reason TEXT;
 -- cold-digest (§2.3/§5.3): content_version bumps on any change that could alter a
