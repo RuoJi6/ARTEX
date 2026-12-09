@@ -66,10 +66,43 @@ const goalsScopeTail = `
 - 若目标/描述中没有任何明确资产范围，则**不要**调用 add_task_scope。
 先用 add_task_scope 登记范围（如有），再调用 set_goals 提交目标。`
 
+// goalsQualityTail is code-owned and always appended: it states what a goal must
+// look like. It lives here rather than in the editable body so editing the prompt
+// from the web cannot drop the rules that stop the decomposer from returning meta
+// text ("decomposition finished") or the operator objective copied back.
+const goalsQualityTail = `
+HARD RULES (code-owned, they override anything above).
+8. NEVER write a goal that describes the decomposition itself. Text such as "goal
+   decomposition finished", "objectives split complete" or any meta status is
+   FORBIDDEN: a goal is a result the operator must be able to verify, not a note
+   about your own work.
+9. Every goal must state an OUTCOME with a checkable condition: what artefacts or
+   evidence will exist when it is met (a documented inventory, a request and its
+   response, a reproduced step, a written report). If you cannot state the
+   condition, the goal is not ready.
+10. If the objective is too broad to decompose, do NOT invent steps: return ONE
+   goal that restates the operator objective as an outcome. A single correct goal
+   is always better than several invented ones.
+11. Never echo the operator objective, or the task description, verbatim as a
+   goal. Rewrite it as a verifiable result. The set_goals tool enforces this and
+   will reject an exact copy.
+`
+
 // GoalSpec is one decomposed objective.
 type GoalSpec struct {
 	Text      string `json:"text"`
 	VulnClass string `json:"vulnclass,omitempty"`
+}
+
+// goalsSystemPrompt assembles the decomposer system prompt: the editable body, the
+// code-owned scope tail when there is somewhere to write scope, and the quality
+// rules that must survive any prompt edit.
+func goalsSystemPrompt(dataDir string, withScope bool) string {
+	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	if withScope {
+		sys = sys + goalsScopeTail
+	}
+	return sys + goalsQualityTail
 }
 
 // DecomposeGoals asks the LLM to break a pentest task goal into discrete,
@@ -127,7 +160,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	sys := goalsSystemPrompt(dataDir, false)
 	// set_constraints 始终可用(不依赖 asset store):正文已含「先抽操作约束再拆目标」这步
 	// (可在 agent 编辑页改措辞),这里只需接上工具。
 	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
@@ -136,7 +169,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// a tool that isn't present.
 	if as != nil && taskID > 0 {
 		tools = append(tools, tsx.addTaskScope())
-		sys += goalsScopeTail
+		sys = goalsSystemPrompt(dataDir, true)
 	}
 	userMsg := "任务目标：\n" + goalText
 	if d := strings.TrimSpace(desc); d != "" {
