@@ -811,6 +811,16 @@ WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhaus
 // CountOpenIntents counts this exploration's open intents — graph_overview's
 // frontier_open, so the planner knows open_intents (capped at the top-N by
 // priority) is a truncated view and there may be more claimable work.
+// HasAnyIntent reports whether the exploration ever had an intent, in any state.
+// It separates a task that ran and drained its frontier (safe to close) from one
+// that never planned at all - goals agent not finished, or the operator abandoned
+// every goal - which must not be closed as if it were done.
+func (s *ExplorationStore) HasAnyIntent() (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`, s.expID, KindIntent).Scan(&n)
+	return n > 0, err
+}
+
 func (s *ExplorationStore) CountOpenIntents() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
