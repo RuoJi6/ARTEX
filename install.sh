@@ -107,6 +107,7 @@ JSON
   if command -v npm >/dev/null 2>&1; then
     info_l "构建前端静态产物…" "Building static frontend assets..."
     ( cd web && npm ci && npm run build:static )
+    mkdir -p server/webui
     rm -rf server/webui/dist && cp -r web/out server/webui/dist
     info_l "编译内嵌单二进制…" "Building embedded single binary..."
     CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
