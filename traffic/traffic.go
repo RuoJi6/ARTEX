@@ -270,6 +270,10 @@ func Open(dir, addr string) (*Traffic, error) {
 			return nil, err
 		}
 		if req != nil {
+			// Route RFC1918 literals locally after the destination guard has accepted them.
+			if req.URL != nil && privateIPDestination(req.URL.Hostname()) {
+				return nil, nil
+			}
 			src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
 			return t.resolveUpstreamForSource(src), nil
 		}
