@@ -225,8 +225,14 @@ func resolveExportScreenshot(workspaceDir, raw string) (string, bool) {
 	if rel == "." || !strings.HasPrefix(rel, prefix) || strings.Contains(rel, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
-	matches, err := filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "sessions", "*", rel))
-	if err != nil || len(matches) == 0 {
+	var matches []string
+	for _, root := range []string{"sessions", "tasks"} {
+		found, err := filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), root, "*", rel))
+		if err == nil {
+			matches = append(matches, found...)
+		}
+	}
+	if len(matches) == 0 {
 		return "", false
 	}
 	var newest string
