@@ -12,12 +12,22 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-const dockerAPIVersion = "/v1.43"
+// dockerAPIVersion is the Engine API path prefix used for every request. It is
+// configurable through ARTEX_DOCKER_API_VERSION (accepts "1.44" or "v1.44")
+// so the same build can talk to daemons that reject older clients. Default
+// is 1.44 because Docker 25+ refuses anything below 1.44.
+var dockerAPIVersion = func() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_DOCKER_API_VERSION")); v != "" {
+		return "/v" + strings.TrimPrefix(v, "v")
+	}
+	return "/v1.44"
+}()
 
 // dockerClient is a minimal, zero-dependency Docker Engine HTTP client supporting
 // both Unix domain sockets (unix:///var/run/docker.sock) and TCP endpoints
