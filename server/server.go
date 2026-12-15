@@ -188,6 +188,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1), credentialWake: make(chan struct{}, 1)}
 	m.SetTaskControlMutex(&s.concMu)
+	// Install the WebFetch destination guard once, before any session starts, so
+	// WebFetch honors the operator's egress policy on its direct path too.
+	agent.WebFetchTargetGuard = func(gctx context.Context, rawURL string) string {
+		return s.checkEgressTarget(gctx, rawURL)
+	}
 	s.initSideQuestions()
 	if m.pg != nil {
 		if err := s.basicAuth.load(m.pg); err != nil {

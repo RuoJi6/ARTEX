@@ -528,6 +528,13 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url 为空"), nil
 	}
+	// A custom HTTP tool reaches the recording proxy only when
+	// use_recording_proxy is set. Enforce the operator's egress policy here so
+	// the direct path cannot reach a blocked destination with a URL the model
+	// rendered.
+	if reason := s.checkEgressTarget(ctx, rawURL); reason != "" {
+		return actool.Errorf(reason), nil
+	}
 	var bodyReader io.Reader
 	if spec.Body != "" {
 		bodyReader = strings.NewReader(renderTemplate(spec.Body, params, identity))
@@ -542,7 +549,14 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	for k, v := range spec.Headers {
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
-	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
+	client := &http.Client{
+		Timeout: timeoutOr(spec.TimeoutMs, 30000),
+		// Re-check each redirect hop: the pre-flight check only saw the first
+		// destination, so an allowed URL could otherwise bounce to a blocked one.
+		CheckRedirect: customToolRedirectGuard(func(u string) string {
+			return s.checkEgressTarget(ctx, u)
+		}),
+	}
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
 	}
