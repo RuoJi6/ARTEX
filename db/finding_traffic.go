@@ -457,10 +457,19 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		if err := tx.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
 			}
-			return err
+			// The caller may have passed the findings row id (the number the panel shows)
+			// instead of the exploration node id. Accept it instead of dropping the report
+			// silently, and say so when neither matches: a report that vanishes without an
+			// error leaves a finding undocumented and nobody notices.
+			if err := tx.QueryRow(`SELECT id FROM findings WHERE id=$1`, nodeID).Scan(&id); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return fmt.Errorf("no finding matches node_id or id %d", nodeID)
+				}
+				return err
+			}
 		}
 		if err := LockFindingEvidenceTx(tx, id, version); err != nil {
 			return err
