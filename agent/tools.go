@@ -1510,6 +1510,21 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	if t.operatorDesc != "" && normalizeGoalText(text) == normalizeGoalText(t.operatorDesc) {
 		return 0, fmt.Errorf("a goal cannot be the task description copied back: state the outcome and the evidence it leaves")
 	}
+	// The same objective comes back on a retry, and a batch can carry it twice.
+	// Reuse the node we already have: every extra copy has to be proved on its
+	// own before the task may close, so duplicates silently block completion.
+	if existing, err := t.ts.ListByKind(db.KindGoal, 0); err == nil {
+		want := normalizeGoalText(text)
+		for _, n := range existing {
+			var p map[string]any
+			if json.Unmarshal(n.Payload, &p) != nil {
+				continue
+			}
+			if cur, ok := p["text"].(string); ok && normalizeGoalText(cur) == want {
+				return n.ID, nil
+			}
+		}
+	}
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
 		payload["vulnclass"] = vc
