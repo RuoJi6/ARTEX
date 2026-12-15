@@ -289,12 +289,24 @@ func ensureTmpDir(root string) string {
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
-func workerSystem(proxyAddr, caCert, dataDir, runDir string) string {
+// workerBudgetBlock tells the worker how much wall clock this run has. The budget is
+// enforced by the SDK (MaxDuration) whether the model knows it or not: when it hits,
+// the run is cut and the intent ends exhausted. Workers that never see the number
+// spend their last turns on a long tool and reach the cut with nothing written back,
+// which is how half the intents of a task ended as "exhausted" with no usable result.
+func workerBudgetBlock(budget time.Duration) string {
+	if budget <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n\nRUN BUDGET\nThis run has %d seconds of wall clock. Write a fact as soon as you confirm something: when the budget ends the run is cut mid-tool and anything not written is lost. Do not start a scan you cannot finish in that time.\n", int(budget.Seconds()))
+}
+
+func workerSystem(proxyAddr, caCert, dataDir, runDir string, runBudget time.Duration) string {
 	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.
-	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir)
+	return body + workerTrafficBlock(caCert != "") + workerArtifactSpec(runDir) + workerBudgetBlock(runBudget)
 }
 
 // renderIntentTask formats the claimed intent for the worker's launch USER message:
@@ -437,7 +449,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	} else if tmpDir != "" {
 		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
-	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir)
+	sysBody := workerSystem(sysProxyAddr, sysCACert, sysDataDir, displayRunDir, w.runTimeout)
 	if w.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
 	}
