@@ -472,9 +472,11 @@ export default function TasksPage() {
   // re-render the whole page for nothing. Bail out when it matches.
   const lastRef = React.useRef<string>("");
   const loadSeqRef = React.useRef(0);
+  const loadPendingRef = React.useRef(0);
 
   const load = React.useCallback(() => {
     const seq = ++loadSeqRef.current;
+    loadPendingRef.current++;
     api
       .tasksPage({
         page,
@@ -501,6 +503,9 @@ export default function TasksPage() {
       })
       .catch(() => {
         // Polling is best-effort; the next interval retries automatically.
+      })
+      .finally(() => {
+        loadPendingRef.current--;
       });
   }, [page, pageSize, debouncedQuery, statusFilter, categoryFilter, sortField, sortDirection]);
   const loadCategories = React.useCallback(() => {
@@ -518,8 +523,15 @@ export default function TasksPage() {
   React.useEffect(() => {
     load();
     loadCategories();
-    const i = setInterval(load, POLL_MS);
-    return () => clearInterval(i);
+    const poll = () => {
+      if (!document.hidden && loadPendingRef.current === 0) load();
+    };
+    const i = setInterval(poll, POLL_MS);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(i);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [load, loadCategories]);
 
   const refreshCategoriesAndTasks = React.useCallback(() => {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 )
 
 // =====================================================================
@@ -1444,14 +1445,28 @@ func (s *AssetStore) DeleteByIDs(ids []int64) (int64, error) {
 	return res.RowsAffected()
 }
 
-// CountsByType returns asset counts per type.
+// CountsByType coalesces dashboard scans for five seconds.
 func (s *AssetStore) CountsByType() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets GROUP BY type`)
-	if err != nil {
-		return nil, err
+	s.db.typeCountsMu.Lock()
+	defer s.db.typeCountsMu.Unlock()
+	if !time.Now().Before(s.db.typeCountsUntil) {
+		rows, err := s.db.Query(`SELECT type, COUNT(*) FROM assets GROUP BY type`)
+		if err != nil {
+			return nil, err
+		}
+		counts, err := scanTypeCounts(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		s.db.typeCounts = counts
+		s.db.typeCountsUntil = time.Now().Add(5 * time.Second)
 	}
-	defer rows.Close()
-	return scanTypeCounts(rows)
+	counts := make(map[string]int, len(s.db.typeCounts))
+	for kind, count := range s.db.typeCounts {
+		counts[kind] = count
+	}
+	return counts, nil
 }
 
 func scanTypeCounts(rows *sql.Rows) (map[string]int, error) {
