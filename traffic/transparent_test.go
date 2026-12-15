@@ -39,11 +39,11 @@ func buildTestClientHello(sni string) []byte {
 	}
 
 	var body bytes.Buffer
-	body.Write([]byte{0x03, 0x03})            // TLS 1.2
-	body.Write(make([]byte, 32))              // random
-	body.WriteByte(0x00)                      // session id len
+	body.Write([]byte{0x03, 0x03})             // TLS 1.2
+	body.Write(make([]byte, 32))               // random
+	body.WriteByte(0x00)                       // session id len
 	body.Write([]byte{0x00, 0x02, 0x13, 0x01}) // cipher suites
-	body.Write([]byte{0x01, 0x00})            // compression methods
+	body.Write([]byte{0x01, 0x00})             // compression methods
 	var extLen [2]byte
 	binary.BigEndian.PutUint16(extLen[:], uint16(len(ext)))
 	body.Write(extLen[:])

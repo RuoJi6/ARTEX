@@ -46,6 +46,7 @@ func (c *PeekConn) CloseWrite() error {
 	}
 	return nil
 }
+
 // SniffProtocol inspects the first bytes of a newly accepted TCP connection
 // without consuming them from the returned net.Conn.
 //

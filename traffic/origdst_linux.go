@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	soOriginalDst    = 80 // linux/netfilter_ipv4.h SO_ORIGINAL_DST
-	ip6tOriginalDst  = 80 // linux/netfilter_ipv6/ip6_tables.h IP6T_SO_ORIGINAL_DST
+	soOriginalDst   = 80 // linux/netfilter_ipv4.h SO_ORIGINAL_DST
+	ip6tOriginalDst = 80 // linux/netfilter_ipv6/ip6_tables.h IP6T_SO_ORIGINAL_DST
 )
 
 // originalDstTCP retrieves the pre-REDIRECT destination address of a netfilter-

@@ -15,11 +15,11 @@ import (
 type EgressBlacklistRule struct {
 	ID        string `json:"id"`
 	Enabled   bool   `json:"enabled"`
-	Kind      string `json:"kind"`              // domain | suffix | ip | cidr
-	Pattern   string `json:"pattern"`           // exact domain, suffix (*.example.com / .example.com), IP, or CIDR
-	Port      int    `json:"port,omitempty"`    // optional; 0 matches all ports
+	Kind      string `json:"kind"`           // domain | suffix | ip | cidr
+	Pattern   string `json:"pattern"`        // exact domain, suffix (*.example.com / .example.com), IP, or CIDR
+	Port      int    `json:"port,omitempty"` // optional; 0 matches all ports
 	Note      string `json:"note,omitempty"`
-	Source    string `json:"source,omitempty"`  // custom | asset_intercept
+	Source    string `json:"source,omitempty"` // custom | asset_intercept
 	CreatedAt string `json:"created_at,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
