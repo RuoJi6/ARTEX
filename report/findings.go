@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -130,6 +131,26 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
 
+// truncateUTF8Bytes 按字节上限截断字符串，并始终对齐到完整的 UTF-8 字符边界，
+// 避免截断多字节字符产生非法 UTF-8（会导致 archive/zip 取消 UTF-8 标志位从而引发解压文件名乱码）。
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := 0
+	for end < len(s) {
+		_, size := utf8.DecodeRuneInString(s[end:])
+		if end+size > maxBytes {
+			break
+		}
+		end += size
+	}
+	return s[:end]
+}
+
 // FindingFilename 为「一漏洞一文件」生成安全的 .md 文件名,形如
 // `critical_SQL注入_#123.md`。去掉路径分隔符与控制字符,避免 zip 内非法路径。
 func FindingFilename(f *db.DBFinding) string {
@@ -141,14 +162,15 @@ func FindingFilename(f *db.DBFinding) string {
 	}
 	name = unsafeFilenameChars.ReplaceAllString(name, "_")
 	name = strings.Trim(name, "._")
+	if len(name) > 120 {
+		name = truncateUTF8Bytes(name, 120)
+		name = strings.Trim(name, "._")
+	}
 	if name == "" {
 		name = fmt.Sprintf("finding_%d", f.ID)
 	}
 	// 防御性:再剥一层路径,杜绝 zip slip。
 	name = path.Base(name)
-	if len(name) > 120 {
-		name = name[:120]
-	}
 	return name + ".md"
 }
 
