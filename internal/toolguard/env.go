@@ -100,3 +100,31 @@ func EnsureTempEnv(workDir string, extra []string) []string {
 	out = append(out, TempEnvForDir(tmpDir)...)
 	return out
 }
+
+// controlPlaneSecretEnv are infrastructure credentials the ARTEX control plane
+// holds but that no agent-launched child process (local Bash, local MCP stdio
+// servers, custom command tools) ever needs. Leaking them hands an agent the
+// database, the Docker API proxy or the gateway API.
+var controlPlaneSecretEnv = map[string]bool{
+	"ARTEX_PG_DSN":             true,
+	"ARTEX_DOCKER_PROXY_TOKEN": true,
+	"ARTEX_GATEWAY_TOKEN":      true,
+	"POSTGRES_PASSWORD":        true,
+	"ARTEX_PG_APP_PASSWORD":    true,
+}
+
+// ScrubSecrets returns env without control-plane infrastructure credentials.
+func ScrubSecrets(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if runtime.GOOS == "windows" {
+			k = strings.ToUpper(k)
+		}
+		if controlPlaneSecretEnv[k] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}

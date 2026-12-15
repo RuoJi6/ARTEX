@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Autumn-27/artex/internal/netguard"
 	actool "github.com/Autumn-27/norma/tool"
 	"golang.org/x/net/html"
 )
@@ -39,6 +40,11 @@ const maxFetchBytes = 2 << 20 // 2 MiB
 // newFetchClient returns an HTTP client honoring the proxy / TLS config.
 func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 	tr := &http.Transport{}
+	if cfg.Proxy == "" {
+		// Direct dial from the control plane: enforce the SSRF policy per
+		// connection (covers redirects and DNS rebinding).
+		tr.DialContext = netguard.DialContext
+	}
 	if cfg.Proxy != "" {
 		if pu, err := url.Parse(cfg.Proxy); err == nil {
 			tr.Proxy = http.ProxyURL(pu)

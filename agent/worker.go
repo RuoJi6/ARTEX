@@ -510,6 +510,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DynamicBoundary: boundary,
 		Tools:           append(tools, deepSeekTools(w.webSearch)...),
 		DeferredTools:   def.Deferred,
+		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		// WebFetch 走记录代理，其 HTTP 与 curl 一样被留痕；载入代理 CA 让经 MITM

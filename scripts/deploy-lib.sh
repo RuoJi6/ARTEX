@@ -427,6 +427,14 @@ prepare_env_for_docker(){
     ok_l "已自动生成 ARTEX_DOCKER_PROXY_TOKEN" "Auto-generated ARTEX_DOCKER_PROXY_TOKEN"
   fi
 
+  # 控制面使用的非超级用户 Postgres 账号口令（由 compose 的 postgres-roles 创建/同步）。
+  local cur_pg_app_pw
+  cur_pg_app_pw="$(env_get ARTEX_PG_APP_PASSWORD "$file")"
+  if [ -z "$cur_pg_app_pw" ]; then
+    env_set ARTEX_PG_APP_PASSWORD "$(rand 32)" "$file"
+    ok_l "已自动生成 ARTEX_PG_APP_PASSWORD" "Auto-generated ARTEX_PG_APP_PASSWORD"
+  fi
+
   local compose_uses_builtin_proxy=0
   if [ -f "$COMPOSE_FILE" ] && grep -Eq 'docker-proxy' "$COMPOSE_FILE" 2>/dev/null; then
     compose_uses_builtin_proxy=1
@@ -759,7 +767,7 @@ create_deploy_snapshot(){
         local pg_user pg_db
         pg_user="$(env_get POSTGRES_USER .env)"; [ -n "$pg_user" ] || pg_user="artex"
         pg_db="$(env_get POSTGRES_DB .env)"; [ -n "$pg_db" ] || pg_db="artex"
-        if docker exec "$pg_cid" pg_dump -U "$pg_user" -d "$pg_db" 2>/dev/null | gzip > "${snap_dir}/postgres.sql.gz"; then
+        if docker exec "$pg_cid" pg_dump --no-owner --no-privileges -U "$pg_user" -d "$pg_db" 2>/dev/null | gzip > "${snap_dir}/postgres.sql.gz"; then
           if [ -s "${snap_dir}/postgres.sql.gz" ]; then
             has_pg_dump="1"
           else
@@ -955,6 +963,9 @@ rollback_to_snapshot(){
   env_set ARTEX_SANDBOX_MODE "docker" .env
   if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_DOCKER_PROXY_TOKEN' "$COMPOSE_FILE"; then
     env_ensure ARTEX_DOCKER_PROXY_TOKEN "$(rand 32)" .env
+  fi
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_PG_APP_PASSWORD' "$COMPOSE_FILE"; then
+    env_ensure ARTEX_PG_APP_PASSWORD "$(rand 32)" .env
   fi
   restore_snapshot_images "$meta"
 

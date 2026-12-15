@@ -69,7 +69,15 @@ func (s *sandboxFileTool) Call(ctx context.Context, in json.RawMessage, tc *acto
 		}
 		subTC = &cp
 	}
-	res, err := s.CoreTool.Call(ctx, rewritten, subTC)
+	// Never hand the host path to norma's os.*-based tools: run the operation
+	// through an os.Root on the workspace so a sandbox-planted (or raced-in)
+	// symlink can't redirect the control plane outside it.
+	cfs, oerr := openConfinedFS(s.hostRoot)
+	if oerr != nil {
+		return actool.Errorf("Error: workspace unavailable: " + oerr.Error()), nil
+	}
+	defer cfs.Close()
+	res, err := cfs.call(s.Name(), rewritten, subTC)
 	if err != nil {
 		return res, err
 	}
@@ -150,4 +158,17 @@ func (s *sandboxFileTool) rewriteResult(res actool.Result) actool.Result {
 		}
 	}
 	return res
+}
+
+// sandboxDisallowedTools lists SDK-injected tools that execute in the ARTEX
+// control-plane process instead of the per-task sandbox container. With Docker
+// sandboxing on they would hand the agent a shell next to jwt.key, the PG DSN
+// and the docker-proxy token, so they are denied by policy (the deny stage runs
+// before bypass mode). Monitor is added by agentcore itself after ToolResolve,
+// so it can only be blocked here; shell_* are listed as defense in depth.
+func sandboxDisallowedTools() []string {
+	if !sandbox.Default().Enabled() {
+		return nil
+	}
+	return []string{"Monitor", "shell_open", "shell_send", "shell_read", "shell_close", "shell_list"}
 }

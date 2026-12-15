@@ -216,6 +216,16 @@ func (t *Traffic) EnableSSRFGuard(cfg SSRFGuardConfig) {
 	t.ssrf.Store(newSSRFGuard(cfg))
 }
 
+// CheckDestination returns a non-empty reason when the active SSRF guard would
+// refuse host[:port]. Empty when the guard is off. Used to apply the same policy
+// to connections the control plane dials directly (see internal/netguard).
+func (t *Traffic) CheckDestination(hostport string) string {
+	if t == nil {
+		return ""
+	}
+	return t.ssrf.Load().Check(hostport)
+}
+
 // Open initializes the traffic tree, blob store and SQLite index under dir.
 func Open(dir, addr string) (*Traffic, error) {
 	for _, d := range []string{dir, filepath.Join(dir, "_index"), filepath.Join(dir, "_blobs"), filepath.Join(dir, "_ca")} {

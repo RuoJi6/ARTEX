@@ -151,7 +151,7 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 		extraEnv = append(extraEnv, k+"="+v)
 	}
 	if len(extraEnv) > 0 {
-		cmd.Env = toolguard.MergeEnv(os.Environ(), extraEnv)
+		cmd.Env = toolguard.MergeEnv(toolguard.ScrubSecrets(os.Environ()), extraEnv)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

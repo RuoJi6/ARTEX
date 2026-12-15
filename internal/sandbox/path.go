@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,62 +132,110 @@ func (c Config) LocalRootFor(t Target) string {
 // CopyRegularFileSafe copies a regular file (refusing symlinks, sockets, FIFOs,
 // and directories) from srcPath (confined to srcRoot) into dstDir under dstRoot,
 // choosing a unique non-clobbering filename. Returns the relative path inside dstRoot.
+//
+// Both sides go through os.Root, so a sandbox that can write under srcRoot or
+// dstRoot (e.g. replacing "uploads" with a symlink) cannot redirect the
+// control plane's read or write outside those roots, even by racing the checks.
 func CopyRegularFileSafe(srcRoot, srcPath, dstRoot, dstSubdir string) (string, error) {
 	resolvedSrc, ok := ResolveConfined(srcRoot, "", srcPath)
 	if !ok {
 		return "", errors.New("source path escapes allowed root")
 	}
-	lfi, err := os.Lstat(resolvedSrc)
+	in, err := OpenRegularInRoot(srcRoot, resolvedSrc)
 	if err != nil {
 		return "", err
 	}
-	if !lfi.Mode().IsRegular() {
-		return "", fmt.Errorf("refusing non-regular file: %s", filepath.Base(resolvedSrc))
-	}
+	defer in.Close()
 
-	dstDir := filepath.Join(filepath.Clean(dstRoot), dstSubdir)
-	if err := os.MkdirAll(dstDir, 0o777); err != nil {
+	// dstRoot itself is a control-plane path (e.g. data/tasks/<id>) that may not
+	// exist yet for a just-created task; everything below it goes through os.Root.
+	if err := os.MkdirAll(filepath.Clean(dstRoot), 0o777); err != nil {
 		return "", err
 	}
-	if _, ok := CheckPathWithinRoot(dstRoot, dstDir); !ok {
+	dst, err := os.OpenRoot(filepath.Clean(dstRoot))
+	if err != nil {
+		return "", err
+	}
+	defer dst.Close()
+	sub := filepath.Clean(dstSubdir)
+	if sub == "." || sub == "" || filepath.IsAbs(sub) || sub == ".." || strings.HasPrefix(sub, ".."+string(filepath.Separator)) {
+		return "", errors.New("destination escapes allowed root")
+	}
+	if err := dst.MkdirAll(sub, 0o777); err != nil {
+		return "", err
+	}
+	if fi, err := dst.Lstat(sub); err != nil || !fi.IsDir() {
 		return "", errors.New("destination escapes allowed root")
 	}
 
 	base := filepath.Base(resolvedSrc)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	dstPath := filepath.Join(dstDir, base)
-	for i := 1; ; i++ {
-		if _, err := os.Lstat(dstPath); os.IsNotExist(err) {
+	name := base
+	var out *os.File
+	for i := 1; i < 10000; i++ {
+		out, err = dst.OpenFile(filepath.Join(sub, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+		if err == nil || !errors.Is(err, fs.ErrExist) {
 			break
 		}
-		dstPath = filepath.Join(dstDir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		name = fmt.Sprintf("%s-%d%s", stem, i, ext)
 	}
-
-	in, err := os.Open(resolvedSrc)
 	if err != nil {
 		return "", err
 	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
-	if err != nil {
-		return "", err
-	}
+	relDst := filepath.Join(sub, name)
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		_ = os.Remove(dstPath)
+		_ = dst.Remove(relDst)
 		return "", err
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(dstPath)
+		_ = dst.Remove(relDst)
 		return "", err
 	}
-	rel, err := filepath.Rel(filepath.Clean(dstRoot), dstPath)
+	return filepath.ToSlash(relDst), nil
+}
+
+// OpenRegularInRoot opens absPath (which must lie under root) through os.Root,
+// refusing anything that is not a regular file. Symlinks are only followed if
+// they stay inside root; the check is done on the opened descriptor, so it is
+// not subject to a check-then-open race.
+func OpenRegularInRoot(root, absPath string) (*os.File, error) {
+	rootReal, err := filepath.EvalSymlinks(filepath.Clean(root))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return filepath.ToSlash(rel), nil
+	rel := ""
+	for _, base := range []string{rootReal, filepath.Clean(root)} {
+		if r, err := filepath.Rel(base, filepath.Clean(absPath)); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			rel = r
+			break
+		}
+	}
+	if rel == "" {
+		return nil, errors.New("path escapes allowed root")
+	}
+	r, err := os.OpenRoot(rootReal)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	if fi, err := r.Lstat(rel); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		// Refuse symlinks/FIFOs/devices before open (opening a FIFO would block).
+		return nil, fmt.Errorf("refusing non-regular file: %s", filepath.Base(rel))
+	}
+	f, err := r.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("refusing non-regular file: %s", filepath.Base(rel))
+	}
+	return f, nil
 }
 
 // evalDeepest resolves symlinks for the deepest existing ancestor of p and

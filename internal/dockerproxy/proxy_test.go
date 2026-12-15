@@ -357,7 +357,38 @@ func doProxyReq(t *testing.T, srvURL, token, method, path string, body any) *htt
 	return resp
 }
 
+// newHostDataDir builds a real ARTEX_HOST_DATA_DIR layout so bind validation
+// (which Lstat-walks every component) sees legitimate paths plus the symlink
+// traps used in the task #13 escape.
+func newHostDataDir(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"tasks/42", "tasks/1", "traffic/_ca"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"traffic/_ca/mitmproxy-ca-cert.pem", "traffic/_ca/ca-certificates.crt"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/", filepath.Join(root, "tasks/pwnroot")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "tasks"), filepath.Join(root, "ephemeral")); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestProxyFailsClosedOnBadConfig(t *testing.T) {
+	if _, err := New(Config{Token: "tok", HostDataDir: "/srv/artex/data", SandboxUser: "0:0"}); err == nil {
+		t.Fatal("expected error when SandboxUser is root")
+	}
+	if _, err := New(Config{Token: "tok", HostDataDir: "/srv/artex/data", SandboxUser: "1000"}); err == nil {
+		t.Fatal("expected error when SandboxUser has no gid")
+	}
 	if _, err := New(Config{HostDataDir: "/srv/artex/data"}); err == nil {
 		t.Fatal("expected error when Token is empty")
 	}
@@ -374,7 +405,7 @@ func TestProxyFailsClosedOnBadConfig(t *testing.T) {
 
 func TestProxyAuthAndEndpointAllowlist(t *testing.T) {
 	daemon := startFakeDockerDaemon(t)
-	hostData := "/srv/artex/data"
+	hostData := newHostDataDir(t)
 	const tok = "secret-proxy-token-32bytes"
 	p, err := New(Config{
 		SocketPath:     daemon.socketPath,
@@ -451,7 +482,7 @@ func TestProxyAuthAndEndpointAllowlist(t *testing.T) {
 
 func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 	daemon := startFakeDockerDaemon(t)
-	hostData := "/srv/artex/data"
+	hostData := newHostDataDir(t)
 	const tok = "secret-proxy-token-32bytes"
 
 	p, err := New(Config{
@@ -504,6 +535,18 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 		{"Tmpfs suid", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Tmpfs"] = map[string]string{"/tmp": "rw,suid,nodev"} })},
 		{"missing managed label", "artex-sbx-1", mutate(func(s map[string]any, _ map[string]any) { delete(s["Labels"].(map[string]string), "artex.managed") })},
 		{"bad runtime", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) { hc["Runtime"] = "evil-runtime" })},
+		// Regression (task #13 escape): lexically-valid binds that resolve outside the data dir.
+		{"bind symlinked workspace to host root", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/pwnroot:/workspace:rw"}
+		})},
+		{"bind workspace under symlinked scope dir", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/ephemeral/42:/workspace:rw"}
+		})},
+		{"bind missing workspace", "artex-sbx-1", mutate(func(_ map[string]any, hc map[string]any) {
+			hc["Binds"] = []string{hostData + "/tasks/does-not-exist:/workspace:rw"}
+		})},
+		{"User docker group gid", "artex-sbx-1", mutate(func(s map[string]any, _ map[string]any) { s["User"] = "1000:988" })},
+		{"User other uid", "artex-sbx-1", mutate(func(s map[string]any, _ map[string]any) { s["User"] = "1001:1000" })},
 	}
 
 	for _, tc := range badCases {
@@ -543,7 +586,7 @@ func TestProxyBlocksDangerousContainerCreatePayloads(t *testing.T) {
 
 func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 	daemon := startFakeDockerDaemon(t)
-	hostData := "/srv/artex/data"
+	hostData := newHostDataDir(t)
 	const tok = "secret-proxy-token-32bytes"
 
 	p, err := New(Config{
@@ -620,6 +663,18 @@ func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("privileged exec create got %d, want 403", resp.StatusCode)
+	}
+
+	// ExecCreate: reject any uid:gid other than the configured sandbox user
+	// (regression: exec as 1000:<docker gid> reached a bind-mounted docker.sock).
+	for _, u := range []string{"1000:988", "1000", "1001:1001"} {
+		resp = doProxyReq(t, ts.URL, tok, http.MethodPost, "/v1.43/containers/"+created.ID+"/exec", map[string]any{
+			"AttachStdout": true, "Cmd": []string{"id"}, "User": u,
+		})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("exec create as %q got %d, want 403", u, resp.StatusCode)
+		}
 	}
 
 	// ExecCreate + hijacked ExecStart (no stdin)
@@ -729,4 +784,33 @@ func TestProxyLegitimateLifecycleAndHijackedExec(t *testing.T) {
 		t.Fatalf("evil network create got %d, want 403", resp.StatusCode)
 	}
 	_ = context.Background()
+}
+
+func TestCheckNoSymlinkPath(t *testing.T) {
+	root := newHostDataDir(t)
+	if err := os.Symlink("/etc/shadow", filepath.Join(root, "traffic/_ca/evil.pem")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rel     string
+		wantDir bool
+		ok      bool
+	}{
+		{"tasks/42", true, true},
+		{"traffic/_ca/ca-certificates.crt", false, true},
+		{"traffic/_ca/evil.pem", false, false}, // symlinked file
+		{"tasks/pwnroot", true, false},         // symlink to /
+		{"ephemeral/42", true, false},          // symlinked parent
+		{"tasks/missing", true, false},         // docker would create it
+		{"traffic/_ca", false, false},          // dir where file expected
+		{"traffic/_ca/ca-certificates.crt", true, false},
+	} {
+		err := checkNoSymlinkPath(root, tc.rel, tc.wantDir)
+		if (err == nil) != tc.ok {
+			t.Errorf("checkNoSymlinkPath(%q, dir=%v) err=%v, want ok=%v", tc.rel, tc.wantDir, err, tc.ok)
+		}
+	}
+	if err := checkNoSymlinkPath(filepath.Join(root, "not-mounted"), "tasks/42", true); err == nil {
+		t.Error("expected failure when the data dir is not visible to the proxy")
+	}
 }

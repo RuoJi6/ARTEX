@@ -32,8 +32,12 @@ services:
       ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
       ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
       ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
+      # 必须与 artex 服务的 ARTEX_SANDBOX_USER 一致；proxy 只放行这一个 uid:gid。
+      ARTEX_SANDBOX_USER: ${ARTEX_SANDBOX_USER:-1000:1000}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # 只读挂入宿主机数据目录（同路径），供 proxy 逐级 Lstat 校验 bind 源，拒绝符号链接逃逸。
+      - ${ARTEX_HOST_DATA_DIR}:${ARTEX_HOST_DATA_DIR}:ro
     networks:
       artex-internal:
         aliases:
@@ -45,6 +49,9 @@ services:
       retries: 10
     cap_drop:
       - ALL
+    # 只读遍历能力：逐级 Lstat 校验 bind 源时需要穿过宿主机上可能是 0750 的父目录（如 /home/ubuntu）。
+    cap_add:
+      - DAC_READ_SEARCH
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -52,17 +59,94 @@ services:
     pids_limit: 64
     restart: unless-stopped
 
+  # 一次性：把 Postgres 的应用账号拆成非超级用户（artex 只拿这个账号的 DSN）。
+  # 超级用户口令只存在于 postgres 与本容器；控制面即使被攻破也无法 COPY ... FROM PROGRAM。
+  # 幂等：每次 up 都会确保角色存在、口令一致，并把 public 下的对象属主转给应用账号。
+  postgres-roles:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-artex}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-artex}
+      APP_USER: ${ARTEX_PG_APP_USER:-artex_app}
+      APP_PASSWORD: ${ARTEX_PG_APP_PASSWORD:?新版配置尚未补全，请再运行一次 ./update.sh --upgrade（会自动补全 .env）/ New config not initialized - run ./update.sh --upgrade again (it fills in .env automatically)}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ "$$APP_USER" = "$$PGUSER" ]; then
+          echo "ARTEX_PG_APP_USER must differ from POSTGRES_USER" >&2; exit 1
+        fi
+        psql -v ON_ERROR_STOP=1 -v app="$$APP_USER" -v pw="$$APP_PASSWORD" <<'SQL'
+        SET lock_timeout = '60s';
+        SELECT format('CREATE ROLE %I LOGIN', :'app') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app') \gexec
+        SELECT format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'app', :'pw') \gexec
+        SELECT format('ALTER DATABASE %I OWNER TO %I', current_database(), :'app') \gexec
+        SELECT format('ALTER SCHEMA public OWNER TO %I', :'app') \gexec
+        SELECT format('ALTER TABLE %I.%I OWNER TO %I', schemaname, tablename, :'app') FROM pg_tables WHERE schemaname = 'public' \gexec
+        SELECT format('ALTER VIEW %I.%I OWNER TO %I', schemaname, viewname, :'app') FROM pg_views WHERE schemaname = 'public' \gexec
+        SELECT format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', schemaname, matviewname, :'app') FROM pg_matviews WHERE schemaname = 'public' \gexec
+        SELECT format('ALTER SEQUENCE %s OWNER TO %I', c.oid::regclass, :'app') FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'S' AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('a', 'i')) \gexec
+        SELECT format('ALTER ROUTINE %s OWNER TO %I', p.oid::regprocedure, :'app') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p') \gexec
+        SELECT format('ALTER TYPE %s OWNER TO %I', t.oid::regtype, :'app') FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typtype IN ('e', 'd', 'r', 'm') \gexec
+        SQL
+    networks:
+      - artex-internal
+    restart: "no"
+
+  # 一次性：把 ./data 与 ./skills 的属主迁移到 ARTEX_RUN_AS（控制面以该非 root 身份运行）。
+  # GNU chown -R 默认不跟随符号链接、基于 fd 遍历，沙箱预置的符号链接无法把 chown 引到数据目录之外。
+  # 数据目录只在属主变化时整体迁移一次（.artex-owner 记录），skills 很小每次都校正。
+  artex-perms:
+    image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$ARTEX_RUN_AS" in
+          0|0:*|*:0|"") echo "ARTEX_RUN_AS must be a non-root uid:gid" >&2; exit 1 ;;
+        esac
+        if [ "$$(cat /app/data/.artex-owner 2>/dev/null || true)" != "$$ARTEX_RUN_AS" ]; then
+          chown -R "$$ARTEX_RUN_AS" /app/data
+          echo "$$ARTEX_RUN_AS" > /app/data/.artex-owner
+        fi
+        chown "$$ARTEX_RUN_AS" /app/data /app/data/.artex-owner
+        chown -R "$$ARTEX_RUN_AS" /app/skills
+    environment:
+      ARTEX_RUN_AS: ${ARTEX_RUN_AS:-1000:1000}
+    volumes:
+      - ./data:/app/data
+      - ./skills:/app/skills
+    network_mode: none
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+    restart: "no"
+
   artex:
     image: ${ARTEX_IMAGE:-ruoji6/artex}:${ARTEX_TAG:-latest}
+    # 控制面不以 root 运行（必须与 ARTEX_SANDBOX_USER 一致，才能读写沙箱产生的工作区文件）。
+    user: ${ARTEX_RUN_AS:-1000:1000}
     depends_on:
       postgres:
         condition: service_healthy
       docker-socket-proxy:
         condition: service_healthy
+      postgres-roles:
+        condition: service_completed_successfully
+      artex-perms:
+        condition: service_completed_successfully
     environment:
       TZ: Asia/Shanghai
       ARTEX_TAG: ${ARTEX_TAG:-}
-      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      # 非超级用户应用账号（由 postgres-roles 创建）；超级用户口令不进入控制面容器。
+      ARTEX_PG_DSN: postgres://${ARTEX_PG_APP_USER:-artex_app}:${ARTEX_PG_APP_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      HOME: /tmp
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -83,6 +167,7 @@ services:
       ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-ruoji6/artex-sandbox:latest}
       ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
       ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
+      ARTEX_SANDBOX_USER: ${ARTEX_SANDBOX_USER:-1000:1000}
       # auto 自动探测 artex-sandbox 网桥网关地址（如 http://172.30.0.1:8788），兼容 enable_icc=false
       ARTEX_SANDBOX_PROXY_URL: ${ARTEX_SANDBOX_PROXY_URL:-auto}
       ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR:?新版配置尚未补全，请再运行一次 ./update.sh --upgrade（会自动补全 .env）/ New config not initialized - run ./update.sh --upgrade again (it fills in .env automatically)}
@@ -118,6 +203,10 @@ services:
       # 需配合 scripts/artex-sandbox-firewall.sh 仅放行沙箱网桥到本容器 :8788，并阻断 :8787 管理口。
       - artex-sandbox
     # 主服务已剥离重工具链，资源上限主要用于控制面进程
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     mem_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     memswap_limit: ${ARTEX_MEMORY_LIMIT:-2g}
     pids_limit: ${ARTEX_PIDS_LIMIT:-512}

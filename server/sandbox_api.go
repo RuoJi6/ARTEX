@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/netguard"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -119,6 +120,9 @@ func (s *Server) initSandbox() {
 			BlockedCIDRs: blockedCIDRs,
 			InfraIPs:     infraIPs,
 		})
+		// Same policy for requests the control plane dials directly for an agent
+		// (WebFetch without/after the proxy, custom HTTP tools without a proxy).
+		netguard.SetCheck(s.m.traffic.CheckDestination)
 		s.m.traffic.SetSourceResolver(func(srcIP string) (traffic.SourceIdentity, bool) {
 			id, ok := mgr.ResolveContainerByIP(srcIP)
 			if !ok {
@@ -405,6 +409,7 @@ func (s *Server) pruneSandboxContainers(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, 200, map[string]any{"removed": removed})
 }
+
 // GET /api/sandbox/containers/{scope}/{id}
 func (s *Server) getSandboxContainer(w http.ResponseWriter, r *http.Request) {
 	target := sandbox.Target{Scope: sandbox.Scope(r.PathValue("scope")), OwnerID: r.PathValue("id")}

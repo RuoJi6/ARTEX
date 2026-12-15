@@ -20,6 +20,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/httpidentity"
+	"github.com/Autumn-27/artex/internal/netguard"
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/permission"
@@ -431,7 +432,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 			extraEnv = append(extraEnv, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}
 	}
-	c.Env = toolguard.MergeEnv(os.Environ(), extraEnv) // 会话代理 + 任务临时目录 + 参数 env
+	c.Env = toolguard.MergeEnv(toolguard.ScrubSecrets(os.Environ()), extraEnv) // 会话代理 + 任务临时目录 + 参数 env
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // 参数 JSON 走 stdin
 	res := toolguard.Run(runCtx, toolguard.FromEnv(), c)
@@ -545,6 +546,8 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
+	} else {
+		client.Transport = netguard.Transport()
 	}
 	resp, err := client.Do(req)
 	if err != nil {

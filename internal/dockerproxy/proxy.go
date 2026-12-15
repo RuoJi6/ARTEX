@@ -30,6 +30,7 @@ const (
 	defaultListenAddr     = ":2375"
 	defaultSocketPath     = "/var/run/docker.sock"
 	defaultSandboxNetwork = "artex-sandbox"
+	defaultSandboxUser    = "1000:1000"
 	maxJSONBodyBytes      = 256 << 10 // 256 KiB
 	maxUpstreamRespBytes  = 8 << 20   // 8 MiB
 	managedLabelKey       = "artex.managed"
@@ -73,6 +74,11 @@ type Config struct {
 	SandboxNetwork string
 	AllowNetRaw    bool
 	AllowedRuntime string
+	// SandboxUser is the ONLY uid:gid allowed for container create and exec
+	// (default "1000:1000", must match ARTEX_SANDBOX_USER on the artex side).
+	// Accepting any non-root uid/gid let a caller pick the host docker group
+	// GID and talk to a bind-mounted docker.sock.
+	SandboxUser string
 }
 
 // Proxy is an authenticating, policy-enforcing Docker Engine HTTP proxy that
@@ -113,6 +119,13 @@ func New(cfg Config) (*Proxy, error) {
 		cfg.SandboxNetwork = defaultSandboxNetwork
 	}
 	cfg.AllowedRuntime = strings.TrimSpace(cfg.AllowedRuntime)
+	cfg.SandboxUser = strings.TrimSpace(cfg.SandboxUser)
+	if cfg.SandboxUser == "" {
+		cfg.SandboxUser = defaultSandboxUser
+	}
+	if !isNonRootNumericUser(cfg.SandboxUser) || !strings.Contains(cfg.SandboxUser, ":") {
+		return nil, fmt.Errorf("dockerproxy: ARTEX_SANDBOX_USER must be a non-root numeric uid:gid (got %q)", cfg.SandboxUser)
+	}
 
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -160,6 +173,7 @@ func Run(_ []string) int {
 		SandboxNetwork: os.Getenv("ARTEX_SANDBOX_NETWORK"),
 		AllowNetRaw:    allowNetRaw,
 		AllowedRuntime: os.Getenv("ARTEX_SANDBOX_RUNTIME"),
+		SandboxUser:    os.Getenv("ARTEX_SANDBOX_USER"),
 	})
 	if err != nil {
 		log.Printf("[docker-proxy] startup error: %v", err)
@@ -482,8 +496,8 @@ func (p *Proxy) validateContainerCreate(spec *containerCreateSpec) error {
 	if strings.TrimSpace(spec.Image) == "" {
 		return errors.New("image is required")
 	}
-	if !isNonRootNumericUser(spec.User) {
-		return fmt.Errorf("user %q must be a non-root numeric uid[:gid]", spec.User)
+	if !p.isSandboxUser(spec.User) {
+		return fmt.Errorf("user %q must be the configured sandbox user %q", spec.User, p.cfg.SandboxUser)
 	}
 	if spec.Tty {
 		return errors.New("tty must be false")
@@ -585,6 +599,15 @@ func (p *Proxy) validateBinds(binds []string) error {
 			return fmt.Errorf("host bind path %q escapes ARTEX_HOST_DATA_DIR", hostPath)
 		}
 		relSlash := filepath.ToSlash(rel)
+		// The Docker daemon resolves the bind source on the HOST and follows
+		// symlinks, so a lexical prefix check alone lets `tasks/x -> /` mount
+		// the host root. Walk every component under ARTEX_HOST_DATA_DIR with
+		// Lstat (this requires the data dir mounted read-only into the proxy at
+		// the same path) and refuse missing paths, symlinks, and wrong types.
+		wantDir := containerPath == "/workspace"
+		if err := checkNoSymlinkPath(p.hostData, rel, wantDir); err != nil {
+			return fmt.Errorf("host bind path %q rejected: %w", hostPath, err)
+		}
 
 		switch containerPath {
 		case "/workspace":
@@ -827,8 +850,8 @@ func (p *Proxy) handleExecCreate(w http.ResponseWriter, r *http.Request, verPref
 		writeDockerErr(w, http.StatusForbidden, "exec Tty must be false")
 		return
 	}
-	if !isNonRootNumericUser(spec.User) {
-		writeDockerErr(w, http.StatusForbidden, fmt.Sprintf("exec user %q must be non-root numeric uid[:gid]", spec.User))
+	if !p.isSandboxUser(spec.User) {
+		writeDockerErr(w, http.StatusForbidden, fmt.Sprintf("exec user %q must be the configured sandbox user %q", spec.User, p.cfg.SandboxUser))
 		return
 	}
 	cleanBody, err := json.Marshal(&spec)
@@ -1022,6 +1045,44 @@ func decodeStrictJSON(body io.Reader, dst any) error {
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		return errors.New("unexpected trailing JSON data")
+	}
+	return nil
+}
+
+// isSandboxUser reports whether u is exactly the configured sandbox uid:gid.
+func (p *Proxy) isSandboxUser(u string) bool {
+	u = strings.TrimSpace(u)
+	return u != "" && u == p.cfg.SandboxUser
+}
+
+// checkNoSymlinkPath verifies that root/rel exists, that no component below
+// root is a symlink, and that the final component is a directory (wantDir) or
+// a regular file (!wantDir). Missing paths are refused because the Docker
+// daemon would create them itself, following any symlinked parent.
+func checkNoSymlinkPath(root, rel string, wantDir bool) error {
+	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		return fmt.Errorf("ARTEX_HOST_DATA_DIR %q is not visible to docker-socket-proxy (mount it read-only at the same path)", root)
+	}
+	cur := root
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	for i, seg := range segs {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("%q does not exist", cur)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%q is a symlink", cur)
+		}
+		last := i == len(segs)-1
+		switch {
+		case !last && !fi.IsDir():
+			return fmt.Errorf("%q is not a directory", cur)
+		case last && wantDir && !fi.IsDir():
+			return fmt.Errorf("%q is not a directory", cur)
+		case last && !wantDir && !fi.Mode().IsRegular():
+			return fmt.Errorf("%q is not a regular file", cur)
+		}
 	}
 	return nil
 }

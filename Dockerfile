@@ -27,6 +27,10 @@ COPY dist/${TARGETARCH}/artex /app/artex
 COPY start.sh /app/start.sh
 RUN chmod +x /app/artex /app/start.sh
 COPY skills/ /app/skills/
+# 控制面以非 root（compose 默认 ARTEX_RUN_AS=1000:1000）运行；/app 归该用户所有，
+# 页面「一键更新」才能在容器可写层里换装二进制。整个容器内不再有 root 进程，
+# 因此即便控制面被攻破、改写了 /app/artex，也拿不回 root。
+RUN mkdir -p /app/data && chown -R 1000:1000 /app
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]
 EXPOSE 8787 8788

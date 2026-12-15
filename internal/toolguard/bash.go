@@ -121,7 +121,7 @@ func mergedEnv(extra []string) []string {
 	if len(extra) == 0 {
 		return nil
 	}
-	return MergeEnv(os.Environ(), extra)
+	return MergeEnv(ScrubSecrets(os.Environ()), extra)
 }
 
 func timeoutNote(limit time.Duration) string {

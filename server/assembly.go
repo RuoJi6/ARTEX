@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -344,7 +345,15 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// web_search), NOT by tools-table binding. When on, inject the 5 shell_* tools
 		// and COUPLE the Bash description addendum so it points at shell_open — and never
 		// dangles when off. See docs/交互式shell设计.md §14.2.
-		if !actool.InteractiveShellDisabled() {
+		//
+		// SECURITY: norma's shell_* tools spawn a PTY in THIS process (the control
+		// plane), not in the per-task sandbox container. With Docker sandboxing on,
+		// injecting them hands the agent a root shell next to jwt.key, the PG DSN and
+		// the docker-proxy token (task #13 escape). Until shell sessions run inside the
+		// sandbox via exec, never expose them — and strip any that arrive another way.
+		if sandbox.Default().Enabled() {
+			out = dropShellSessionTools(out)
+		} else if !actool.InteractiveShellDisabled() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
@@ -357,6 +366,21 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		}
 		return out
 	}
+}
+
+// dropShellSessionTools removes norma's host-side interactive shell tools.
+func dropShellSessionTools(tools []actool.CoreTool) []actool.CoreTool {
+	names := make(map[string]bool)
+	for _, t := range actool.ShellSessionTools() {
+		names[t.Name()] = true
+	}
+	out := tools[:0:0]
+	for _, t := range tools {
+		if !names[t.Name()] {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func contains(ss []string, v string) bool {

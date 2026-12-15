@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -177,17 +176,12 @@ func (s *Server) toolReadTaskFile() actool.CoreTool {
 			if !allowed {
 				return actool.Errorf("非法路径：不允许越出任务工作目录"), nil
 			}
-			lfi, err := os.Lstat(resolved)
-			if err != nil {
-				return actool.Errorf("文件不存在或无法读取: " + err.Error()), nil
-			}
-			if !lfi.Mode().IsRegular() {
-				return actool.Errorf("仅支持读取普通文件"), nil
-			}
 			const maxRead = 64 << 10
-			f, err := os.Open(resolved)
+			// os.Root-confined open: a symlink swapped in by the task's sandbox
+			// after ResolveConfined cannot redirect this read out of taskRoot.
+			f, err := sandbox.OpenRegularInRoot(taskRoot, resolved)
 			if err != nil {
-				return actool.Errorf("打开文件失败: " + err.Error()), nil
+				return actool.Errorf("文件不存在、不是普通文件或无法读取: " + err.Error()), nil
 			}
 			defer f.Close()
 			buf := make([]byte, maxRead+1)

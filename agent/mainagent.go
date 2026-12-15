@@ -185,6 +185,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		DynamicBoundary: boundary,
 		Tools:           append(tools, deepSeekTools(m.webSearch)...),
 		DeferredTools:   def.Deferred,
+		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
 		EnableWebFetch:  true, // 走记录代理留痕；载入代理 CA 验证 MITM 重签的 HTTPS 证书
