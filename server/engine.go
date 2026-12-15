@@ -886,6 +886,15 @@ func resetPlannerTimer(timer *time.Timer, d time.Duration) {
 	timer.Reset(d)
 }
 
+// goallessDone decides whether a task with no open goal and no active intent may
+// be completed. It must also have run at least one intent: a task that never
+// planned - the goals agent has not written yet, or the operator abandoned every
+// goal - looks exactly the same from the outside and used to be closed as
+// finished right after a reload, without having done anything.
+func goallessDone(hasOpenGoal, hasActiveIntent, everHadIntent bool) bool {
+	return !hasOpenGoal && !hasActiveIntent && everHadIntent
+}
+
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	interval := plannerHeartbeatInterval(t)
 	// 心跳定时器在 loop 入口臂 = 从任务 start 计时:即使是跳过首轮 planner 的 seed 任务
@@ -933,7 +942,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// 整段纯 Go、不触发任何 LLM 调用，也不打规划轮 marker。
 		if open, err := t.Store.HasOpenGoal(); err == nil && !open {
 			t.drainTriggers() // 丢弃累积的 done/finding 触发，避免 goalless 长会话里无界增长
-			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
+			active, aerr := t.Store.HasActiveIntent()
+			started, serr := t.Store.HasAnyIntent()
+			if aerr != nil || serr != nil {
+				log.Printf("[goalless] task %s 读取意图失败: %v / %v", t.ID, aerr, serr)
+			} else if goallessDone(open, active, started) {
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 				// pause/delete/超时收尾的状态转换。
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
