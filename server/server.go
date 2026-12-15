@@ -2401,13 +2401,43 @@ func (s *Server) seed(t *Task, text string) {
 	// 消费掉而绕过 Run 的门控 → 种子任务仍误触发首轮。
 }
 
+// seedIntentSummary builds the text of the seed intent. The seed exists to start a
+// worker without waiting for a planner round, so it has to describe the FIRST
+// step, not the objective. With the objective as the task text a worker tries to
+// do everything in one run - it scans, downloads, pokes and reports nothing,
+// because no step was ever defined. The objective goes in as context, clearly
+// marked as such.
+func seedIntentSummary(goal, description string) string {
+	target := seedTargetHint(goal)
+	msg := "起始侦察：先盘点 " + target + " 的攻击面（域名解析、开放端口、HTTP 指纹与技术栈、可见入口），把发现逐条记录为事实，并给出下一步建议。不要试图在这一步完成整个目标。" + "\n" +
+		"任务目标（供参考，不要整体执行）：" + goal + "\n" + "任务描述：" + description
+	return msg
+}
+
+// seedTargetHint pulls the first URL or bare domain out of the goal so the intent
+// names a concrete target instead of a pronoun.
+func seedTargetHint(goal string) string {
+	for _, f := range strings.Fields(goal) {
+		c := strings.Trim(f, "，。,.();;:：()[]<>\u0022'")
+		c = strings.TrimPrefix(c, "https://")
+		c = strings.TrimPrefix(c, "http://")
+		if i := strings.IndexAny(c, "/?#"); i > 0 {
+			c = c[:i]
+		}
+		if strings.Contains(c, ".") && !strings.ContainsAny(c, " ") {
+			return c
+		}
+	}
+	return "目标"
+}
+
 // seedFirstIntent writes ONE open intent (summary = 描述+目标) into the task's
 // frontier at creation, so a worker can claim and run it immediately without first
 // waiting a planner round. Mirrors a planner top-level intent: it links from the
 // origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
 // a failure just falls back to the normal planner-driven flow.
 func (s *Server) seedFirstIntent(t *Task) {
-	summary := fmt.Sprintf("完成任务目标：%s（任务：%s）", t.Goal, t.Description)
+	summary := seedIntentSummary(t.Goal, t.Description)
 	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
 	if err != nil {
 		log.Printf("[seed] task %s: 下发种子意图失败: %v", t.ID, err)
