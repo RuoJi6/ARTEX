@@ -170,9 +170,9 @@ const UPLOAD_MARKER = "【上传文件（绝对路径）】";
 function appendUploads(desc: string, atts: ChatAttachment[]): string {
   const bullets = atts.map((a) => `- ${a.abs ?? a.path}（${fmtBytes(a.size)}）`).join("\n");
   if (desc.includes(UPLOAD_MARKER)) {
-    return `${desc.replace(/\s*$/, "")}\n${bullets}\n`;
+    return `${desc.trimEnd()}\n${bullets}\n`;
   }
-  const head = desc.trim() ? `${desc.replace(/\s*$/, "")}\n\n` : "";
+  const head = desc.trim() ? `${desc.trimEnd()}\n\n` : "";
   return `${head}${UPLOAD_MARKER} worker 可用 Read/Bash 按路径打开：\n${bullets}\n`;
 }
 
@@ -3624,8 +3624,13 @@ function CreateTaskSheet({
     if (!files || files.length === 0) return;
     // crypto.randomUUID 仅在安全上下文可用(https/localhost);经 IP+http 访问时降级。
     if (!draftIdRef.current) {
-      draftIdRef.current =
-        globalThis.crypto?.randomUUID?.() ?? `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      if (globalThis.crypto?.randomUUID) {
+        draftIdRef.current = globalThis.crypto.randomUUID();
+      } else {
+        const buf = new Uint32Array(2);
+        globalThis.crypto.getRandomValues(buf);
+        draftIdRef.current = `d${Date.now().toString(36)}${buf[0].toString(36)}${buf[1].toString(36)}`;
+      }
     }
     setUploading(true);
     try {

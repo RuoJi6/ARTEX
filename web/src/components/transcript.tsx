@@ -35,7 +35,7 @@ function workerColor(name: string): string {
   if (name === "planner") return "bg-amber-600"; // the intent generator, distinct
   if (name === "mainagent") return "bg-primary";
   const m = /#(\d+)/.exec(name);
-  const i = m ? (parseInt(m[1], 10) - 1) % workerColors.length : 0;
+  const i = m ? (Number.parseInt(m[1], 10) - 1) % workerColors.length : 0;
   return workerColors[Math.max(0, i)];
 }
 
@@ -161,7 +161,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   // extract pending_id from summary: "工具 Bash 请求审批 (#42)"
   const pendingId = React.useMemo(() => {
     const m = /\(#(\d+)\)/.exec(step.summary);
-    return m ? parseInt(m[1], 10) : null;
+    return m ? Number.parseInt(m[1], 10) : null;
   }, [step.summary]);
 
   const toolName = React.useMemo(() => {

@@ -33,7 +33,54 @@ function extractSection(report: string) {
 }
 
 function withoutPacket(text: string) {
-  return text.replace(/```(?:http|bash|shell|sh|json|text)?\s*\n[\s\S]*?```/gi, "").trim();
+  const langs = new Set(["", "http", "bash", "shell", "sh", "json", "text"]);
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf("```", pos);
+    if (open < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    const nl = text.indexOf("\n", open + 3);
+    if (nl < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    const lang = text.slice(open + 3, nl).trim().toLowerCase();
+    const close = text.indexOf("```", nl + 1);
+    if (close >= 0 && langs.has(lang)) {
+      out += text.slice(pos, open);
+      pos = close + 3;
+    } else {
+      out += text.slice(pos, open + 3);
+      pos = open + 3;
+    }
+  }
+  return out.trim();
+}
+
+function parseStepHeader(rawLine: string): { number: number; title: string } | null {
+  let s = rawLine.trim();
+  if (s.startsWith("###")) {
+    let i = 3;
+    while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+    if (i === 3) return null;
+    s = s.slice(i);
+  }
+  if (s.startsWith("步骤")) {
+    let i = 2;
+    while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+    s = s.slice(i);
+  }
+  let numEnd = 0;
+  while (numEnd < s.length && s[numEnd] >= "0" && s[numEnd] <= "9") numEnd++;
+  if (numEnd === 0 || numEnd >= s.length) return null;
+  const sep = s[numEnd];
+  if (!".、:：)）".includes(sep)) return null;
+  const title = s.slice(numEnd + 1).trim();
+  if (!title) return null;
+  return { number: Number(s.slice(0, numEnd)), title };
 }
 
 function parseSteps(report: string, fallback: string, ui: UITranslate): ReproductionStep[] {
@@ -48,20 +95,24 @@ function parseSteps(report: string, fallback: string, ui: UITranslate): Reproduc
     ];
   }
 
-  const markers = [...section.matchAll(/^\s*(?:###\s*)?(?:步骤\s*)?(\d+)[.、:：)）]\s*(.+)$/gim)];
+  const lines = section.split(/\r?\n/);
+  const markers: { number: number; title: string; lineIdx: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const parsed = parseStepHeader(lines[i]);
+    if (parsed) {
+      markers.push({ number: parsed.number, title: parsed.title, lineIdx: i });
+    }
+  }
   if (markers.length === 0) {
     return [{ number: 1, title: ui("screen.95454d7e6d0dea"), body: withoutPacket(section) }];
   }
 
   return markers.map((marker, index) => {
-    const start = marker.index ?? 0;
-    const end = markers[index + 1]?.index ?? section.length;
-    const raw = section.slice(start, end).trim();
-    const firstLine = marker[2].trim();
-    const rest = raw.slice(marker[0].length).trim();
+    const endLine = markers[index + 1]?.lineIdx ?? lines.length;
+    const rest = lines.slice(marker.lineIdx + 1, endLine).join("\n").trim();
     return {
-      number: Number(marker[1]),
-      title: firstLine,
+      number: marker.number,
+      title: marker.title,
       body: withoutPacket(rest),
     };
   });

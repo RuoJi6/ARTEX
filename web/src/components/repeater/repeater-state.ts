@@ -50,10 +50,10 @@ let fallbackIdSequence = 0;
 
 export function newId(): string {
   // Local workspace IDs must also work on HTTP LAN origins without randomUUID.
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `repeater-${Date.now().toString(36)}-${(++fallbackIdSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  );
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const buf = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(buf);
+  return `repeater-${Date.now().toString(36)}-${(++fallbackIdSequence).toString(36)}-${buf[0].toString(36)}${buf[1].toString(36)}`;
 }
 
 export function emptyTab(groupId = DEFAULT_GROUP_ID, title = "Tab 1"): RepeaterTab {

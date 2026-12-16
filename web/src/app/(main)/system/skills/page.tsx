@@ -80,7 +80,7 @@ function buildTree(entries: string[]): TreeNode[] {
     return nodes;
   }
 
-  for (const entry of [...entries].sort()) {
+  for (const entry of [...entries].sort((a, b) => a.localeCompare(b))) {
     if (entry.endsWith("/")) {
       // Explicit directory entry — ensure the node exists (may already be created)
       ensureDir(entry.slice(0, -1), root);
@@ -416,7 +416,7 @@ export default function SkillsPage() {
   function onUploadPick(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     e.target.value = ""; // reset so picking the same file again re-fires
-    if (f) uploadZip(f);
+    if (f) void uploadZip(f);
   }
 
   React.useEffect(() => {
@@ -593,7 +593,8 @@ export default function SkillsPage() {
   }
 
   async function toggleSkillMcp(skillName: string, mcpName: string, mcpOn: boolean) {
-    const next = mcpOn ? [...detailMcps, mcpName] : detailMcps.filter((n) => n !== mcpName);
+    const prev = detailMcps;
+    const next = mcpOn ? [...prev, mcpName] : prev.filter((n) => n !== mcpName);
     setDetailMcps(next);
     try {
       await api.updateSkillMeta(skillName, { mcps: next });
@@ -601,7 +602,7 @@ export default function SkillsPage() {
       load();
     } catch (e) {
       // roll back on error
-      setDetailMcps(detailMcps);
+      setDetailMcps(prev);
       toast.error(ui("screen.37cdfdb143a7a8") + (e as Error).message);
     }
   }
@@ -705,9 +706,18 @@ export default function SkillsPage() {
         return (
           <div key={node.path}>
             <div
+              role="treeitem"
+              aria-expanded={open}
+              tabIndex={0}
               className="group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pr-1 text-sm hover:bg-muted"
               style={{ paddingLeft: baseIndent }}
               onClick={() => toggleExpanded(key)}
+              onKeyDown={(e) => {
+                if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                  e.preventDefault();
+                  toggleExpanded(key);
+                }
+              }}
             >
               <ChevronRightIcon className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
               {open ? (
@@ -773,12 +783,21 @@ export default function SkillsPage() {
       return (
         <div
           key={node.path}
+          role="treeitem"
+          aria-selected={isSelected}
+          tabIndex={0}
           className={cn(
             "group relative flex cursor-pointer select-none items-center gap-1 rounded py-0.5 pr-1 text-sm",
             isSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
           )}
           style={{ paddingLeft: baseIndent + 16 }}
           onClick={() => setSelected({ skill, path: node.path })}
+          onKeyDown={(e) => {
+            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              setSelected({ skill, path: node.path });
+            }
+          }}
         >
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={node.path}>
@@ -885,6 +904,10 @@ export default function SkillsPage() {
                   <div key={s.name}>
                     {/* skill 根节点 */}
                     <div
+                      role="treeitem"
+                      aria-expanded={isOpen}
+                      aria-selected={isSkillSelected}
+                      tabIndex={0}
                       className={cn(
                         "group relative flex cursor-pointer select-none items-center gap-1 rounded px-2 py-1 text-sm",
                         isSkillSelected ? "bg-accent text-accent-foreground" : "hover:bg-muted",
@@ -892,6 +915,13 @@ export default function SkillsPage() {
                       onClick={() => {
                         toggleExpanded(s.name);
                         setSelected({ skill: s.name, path: null });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          toggleExpanded(s.name);
+                          setSelected({ skill: s.name, path: null });
+                        }
                       }}
                     >
                       <ChevronRightIcon

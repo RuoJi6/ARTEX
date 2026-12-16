@@ -4062,7 +4062,13 @@ const WS_TREE: Record<string, { name: string; dir: boolean; size: number; conten
   ],
 };
 
-const wsClean = (p: string) => p.replace(/^\/+|\/+$/g, "");
+const wsClean = (p: string) => {
+  let start = 0;
+  let end = p.length;
+  while (start < end && p[start] === "/") start++;
+  while (end > start && p[end - 1] === "/") end--;
+  return p.slice(start, end);
+};
 
 export function workspaceList(path: string) {
   const key = wsClean(path);

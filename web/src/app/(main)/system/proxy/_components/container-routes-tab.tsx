@@ -30,7 +30,13 @@ export function ContainerRoutesTab({
   const { isEn, locale, liveT } = useLiveTranslation();
   const L = (zh: string, en: string) => (isEn ? en : zh);
   const formatProxyValue = (raw?: string) => {
-    const clean = (raw ?? "").replace(/\s*\((全局|Global)\)\s*$/i, "").trim();
+    let clean = (raw ?? "").trim();
+    const lower = clean.toLowerCase();
+    if (lower.endsWith("(global)")) {
+      clean = clean.slice(0, -"(global)".length).trimEnd();
+    } else if (clean.endsWith("(全局)")) {
+      clean = clean.slice(0, -"(全局)".length).trimEnd();
+    }
     if (!clean || clean === "direct") return L("直连", "Direct");
     return clean;
   };

@@ -40,8 +40,23 @@ let puppeteer;
 try { puppeteer = require('puppeteer-core'); }
 catch (e) { console.error("[!] run `npm install` in the scripts/ dir first (needs puppeteer-core)"); process.exit(1); }
 
+function safeChildPath(baseDir, name) {
+  if (!name || name.includes('\0') || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+    throw new Error(`unsafe path segment: ${name}`);
+  }
+  const baseReal = path.resolve(baseDir);
+  const target = path.resolve(baseReal, name);
+  const rel = path.relative(baseReal, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`path escapes ${baseReal}: ${name}`);
+  }
+  return target;
+}
+
 function loadCfg(p) {
-  const c = JSON.parse(fs.readFileSync(p, 'utf8'));
+  if (!p || p.includes('\0')) throw new Error('invalid config path');
+  const resolved = path.resolve(p);
+  const c = JSON.parse(fs.readFileSync(resolved, 'utf8'));
   c.baseUrl || (() => { throw new Error("config.baseUrl required"); })();
   c.chromium = c.chromium || process.env.CHROMIUM || '/usr/bin/chromium';
   c.neutralize = c.neutralize || { fields: ['response_code', 'code', 'errno', 'ret', 'status'], success: 0, flags: { success: true } };
@@ -131,7 +146,7 @@ function neutralize(txt, n) {
       const d = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
       Object.defineProperty(Location.prototype, 'href', { configurable: true,
         get() { return d.get.call(this); },
-        set(v) { if (bad(v)) return; return d.set.call(this, v); } });
+        set(v) { if (bad(v)) return; d.set.call(this, v); } });
       const a = Location.prototype.assign, r = Location.prototype.replace;
       Location.prototype.assign = function (v) { if (bad(v)) return; return a.call(this, v); };
       Location.prototype.replace = function (v) { if (bad(v)) return; return r.call(this, v); };
@@ -206,17 +221,19 @@ function neutralize(txt, n) {
     perRoute[rt] = fresh;
   }
 
-  const uniq = [...new Set(rec.map(r => r.m + ' ' + r.u))].sort();
-  const wsUniq = [...new Set(ws.map(f => f.url))].filter(Boolean).sort();
-  const outdir = path.dirname(process.argv[2] || '.');
-  fs.writeFileSync(path.join(outdir, 'runtime_api.json'),
+  const cmp = (a, b) => a.localeCompare(b);
+  const uniq = [...new Set(rec.map(r => r.m + ' ' + r.u))].sort(cmp);
+  const wsUniq = [...new Set(ws.map(f => f.url))].filter(Boolean).sort(cmp);
+  const cfgPath = path.resolve(process.argv[2] || 'config.json');
+  const outdir = path.dirname(cfgPath);
+  fs.writeFileSync(safeChildPath(outdir, 'runtime_api.json'),
     JSON.stringify({ shell, uniq, perRoute, rec, ws, wsEndpoints: wsUniq, sse: [...sse] }, null, 2));
 
   // merge with static
   let merged = new Set(uniq.map(x => x.split(' ')[1]));
-  const staticFile = path.join(outdir, 'api_static.txt');
+  const staticFile = safeChildPath(outdir, 'api_static.txt');
   if (fs.existsSync(staticFile)) fs.readFileSync(staticFile, 'utf8').split('\n').filter(Boolean).forEach(p => merged.add(p));
-  fs.writeFileSync(path.join(outdir, 'api_merged.txt'), [...merged].sort().join('\n'));
+  fs.writeFileSync(safeChildPath(outdir, 'api_merged.txt'), [...merged].sort(cmp).join('\n'));
 
   console.log(`[+] runtime endpoints (with method): ${uniq.length}`);
   console.log(`[+] chunks seen at runtime: ${chunks.size}`);
@@ -225,4 +242,7 @@ function neutralize(txt, n) {
   console.log(`[+] merged unique paths: ${merged.size}  -> api_merged.txt`);
   console.log(`[+] full detail -> runtime_api.json (per-route + bodies + ws frames + sse)`);
   await browser.close();
-})();
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

@@ -28,6 +28,47 @@ if (!fs.existsSync(presetDir)) {
 
 const outputPath = path.resolve(__dirname, "../lib/preferences/theme.ts");
 
+function extractPrimaryAfter(
+  css: string,
+  selectorPrefix: string,
+  isDark: boolean,
+  hasAttr: boolean,
+): string | null {
+  let searchFrom = 0;
+  while (searchFrom < css.length) {
+    const start = css.indexOf(selectorPrefix, searchFrom);
+    if (start < 0) return null;
+    if (!isDark && start >= 5 && css.slice(start - 5, start) === ".dark") {
+      searchFrom = start + selectorPrefix.length;
+      continue;
+    }
+    let pos = start + selectorPrefix.length;
+    if (hasAttr) {
+      const closeQuote = css.indexOf('"]', pos);
+      if (closeQuote < 0) return null;
+      pos = closeQuote + 2;
+    }
+    const openBrace = css.indexOf("{", pos);
+    if (openBrace < 0) return null;
+    if (!hasAttr && css.slice(pos, openBrace).trim() !== "") {
+      searchFrom = start + selectorPrefix.length;
+      continue;
+    }
+    const closeBrace = css.indexOf("}", openBrace + 1);
+    if (closeBrace < 0) return null;
+    const block = css.slice(openBrace + 1, closeBrace);
+    const propIdx = block.indexOf("--primary:");
+    if (propIdx >= 0) {
+      const semiIdx = block.indexOf(";", propIdx + "--primary:".length);
+      if (semiIdx >= 0) {
+        return block.slice(propIdx + "--primary:".length, semiIdx).trim();
+      }
+    }
+    searchFrom = closeBrace + 1;
+  }
+  return null;
+}
+
 const files = fs.readdirSync(presetDir).filter((file) => file.endsWith(".css"));
 
 if (files.length === 0) {
@@ -51,15 +92,15 @@ const presets = files.map((file) => {
   const label = labelMatch?.[1]?.trim() ?? file.replace(".css", "");
   const value = valueMatch?.[1]?.trim() ?? file.replace(".css", "");
 
-  const lightPrimaryMatch = content.match(/:root\[data-theme-preset="[^"]*"\][\s\S]*?--primary:\s*([^;]+);/);
-  const darkPrimaryMatch = content.match(/\.dark:root\[data-theme-preset="[^"]*"\][\s\S]*?--primary:\s*([^;]+);/);
+  const lightPrimary = extractPrimaryAfter(content, ':root[data-theme-preset="', false, true);
+  const darkPrimary = extractPrimaryAfter(content, '.dark:root[data-theme-preset="', true, true);
 
   const primary = {
-    light: lightPrimaryMatch?.[1]?.trim() ?? "",
-    dark: darkPrimaryMatch?.[1]?.trim() ?? "",
+    light: lightPrimary ?? "",
+    dark: darkPrimary ?? "",
   };
 
-  if (!lightPrimaryMatch || !darkPrimaryMatch) {
+  if (!lightPrimary || !darkPrimary) {
     console.warn(`⚠️ Missing --primary for ${file} (light or dark). Check CSS syntax.`);
   }
 
@@ -77,15 +118,12 @@ try {
   process.exit(1);
 }
 
-const defaultLightPrimaryRegex = /:root\s*{[^}]*--primary:\s*([^;]+);/;
-const defaultDarkPrimaryRegex = /\.dark\s*{[^}]*--primary:\s*([^;]+);/;
-
-const defaultLightPrimaryMatch = defaultLightPrimaryRegex.exec(globalContent);
-const defaultDarkPrimaryMatch = defaultDarkPrimaryRegex.exec(globalContent);
+const defaultLightPrimary = extractPrimaryAfter(globalContent, ":root", false, false);
+const defaultDarkPrimary = extractPrimaryAfter(globalContent, ".dark", true, false);
 
 const defaultPrimary = {
-  light: defaultLightPrimaryMatch?.[1]?.trim() ?? "",
-  dark: defaultDarkPrimaryMatch?.[1]?.trim() ?? "",
+  light: defaultLightPrimary ?? "",
+  dark: defaultDarkPrimary ?? "",
 };
 
 presets.unshift({ label: "Default", value: "default", primary: defaultPrimary });

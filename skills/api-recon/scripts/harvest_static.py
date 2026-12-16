@@ -18,6 +18,7 @@ Stdlib only. TLS verification is disabled (recon against self-signed/internal ho
 """
 import sys, os, re, ssl, secrets, json, argparse, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 
 CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
 USER_AGENTS = (
@@ -57,7 +58,37 @@ def user_agent(value=None):
     return secrets.choice(USER_AGENTS)
 
 
+def safe_child_path(base_dir, name):
+    if not name or '\x00' in name or os.path.sep in name or (os.path.altsep and os.path.altsep in name) or name in ('.', '..'):
+        raise ValueError(f"unsafe path segment: {name!r}")
+    base_real = os.path.realpath(base_dir)
+    target = os.path.realpath(os.path.join(base_real, name))
+    if os.path.commonpath([base_real, target]) != base_real:
+        raise ValueError(f"path escapes {base_real}: {name!r}")
+    return target
+
+
+class _ScriptRefParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.srcs = set()
+
+    def handle_starttag(self, tag, attrs):
+        attr_map = dict(attrs)
+        src = attr_map.get("src") or ""
+        href = attr_map.get("href") or ""
+        if tag == "script" and ".js" in src:
+            self.srcs.add(src)
+        elif src.endswith(".js"):
+            self.srcs.add(src)
+        if href.endswith(".js"):
+            self.srcs.add(href)
+
+
 def fetch(url, binary=False, user_agent_value=None):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return "", 0
     try:
         ua = user_agent(user_agent_value)
         req = urllib.request.Request(url, headers={"User-Agent": ua} if ua else {})
@@ -94,7 +125,7 @@ def parse_chunk_maps(js_text):
     pubs = re.findall(r'(?:\.p|publicPath)\s*=\s*"([^"]*)"', js_text)
     for m in re.finditer(r'\}\[[A-Za-z_$]\]\s*\+\s*"\.js"', js_text):
         body = matched_block(js_text, m.start())
-        pairs = re.findall(r'(\d+):"([0-9a-fA-F]{6,16})"', body)
+        pairs = re.findall(r'\b([0-9]{1,20}):"([0-9a-fA-F]{6,16})"', body)
         if pairs:
             maps.append((pubs, dict(pairs)))
     # Vite style: __vite__mapDeps map of "assets/xx.js"
@@ -154,33 +185,44 @@ def main():
     ap.add_argument("base"); ap.add_argument("outdir")
     ap.add_argument("--user-agent", default=None, help="User-Agent override; default: ARTEX_HTTP_USER_AGENT or random browser sample")
     args = ap.parse_args()
-    base, outdir = args.base, args.outdir
+    base, outdir = args.base, os.path.realpath(args.outdir)
     ua = user_agent(args.user_agent)
-    if not base.startswith("http"): base = "https://" + base
-    jsdir = os.path.join(outdir, "js"); os.makedirs(jsdir, exist_ok=True)
+    if not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    os.makedirs(outdir, exist_ok=True)
+    jsdir = safe_child_path(outdir, "js")
+    os.makedirs(jsdir, exist_ok=True)
 
     print(f"[*] entry: {base}")
     html, status = fetch(base, user_agent_value=ua)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(safe_child_path(outdir, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(html)
     origin = origin_of(base)
 
     # initial scripts from HTML
-    srcs = set(re.findall(r'<script[^>]+src="([^"]+\.js[^"]*)"', html))
-    srcs |= set(re.findall(r'(?:src|href)="([^"]*\.js)"', html))
+    parser = _ScriptRefParser()
+    parser.feed(html)
+    srcs = parser.srcs
     seed = set()
     for s in srcs:
-        seed.add(s if s.startswith("http") else urllib.parse.urljoin(base, s))
+        seed.add(s if s.startswith(("http://", "https://")) else urllib.parse.urljoin(base, s))
     print(f"[*] {len(seed)} scripts referenced in HTML")
 
     have = {}  # url -> local path
     def dl(url):
         fn = os.path.basename(urllib.parse.urlparse(url).path)
         if not fn.endswith(".js"): return None
-        lp = os.path.join(jsdir, fn)
+        try:
+            lp = safe_child_path(jsdir, fn)
+        except ValueError:
+            return None
         if url in have: return have[url]
         data, st = fetch(url, binary=True, user_agent_value=ua)
         if st == 200 and data and not data[:15].lstrip().startswith(b"<"):
-            open(lp, "wb").write(data); have[url] = lp; return lp
+            with open(lp, "wb") as fh:
+                fh.write(data)
+            have[url] = lp
+            return lp
         return None
 
     with ThreadPoolExecutor(max_workers=20) as ex:
@@ -229,8 +271,9 @@ def main():
         routes |= extract_routes(txt)
 
     def dump(name, items):
-        path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        path = safe_child_path(outdir, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)

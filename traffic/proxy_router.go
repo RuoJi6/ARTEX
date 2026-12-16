@@ -105,8 +105,8 @@ func dialTCPThroughUpstream(ctx context.Context, upstream *url.URL, target strin
 		}
 		if scheme == "https" {
 			tlsConn := tls.Client(conn, &tls.Config{
-				ServerName:         upstream.Hostname(),
-				InsecureSkipVerify: true,
+				ServerName: upstream.Hostname(),
+				MinVersion: tls.VersionTLS12,
 			})
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = conn.Close()
