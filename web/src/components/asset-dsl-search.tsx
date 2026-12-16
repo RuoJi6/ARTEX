@@ -189,9 +189,11 @@ interface DslSuggestion {
 function getDslSuggestions(text: string, cursor: number, ui: UITranslate): DslSuggestion[] {
   const before = text.slice(0, cursor);
   // Current token: non-whitespace, non-paren run ending at cursor
-  const tokenMatch = before.match(/([^\s()]*$)/);
-  const currentToken = tokenMatch?.[1] ?? "";
-  const tokenStart = cursor - currentToken.length;
+  let tokenStart = before.length;
+  while (tokenStart > 0 && !/[\s()]/.test(before[tokenStart - 1])) {
+    tokenStart--;
+  }
+  const currentToken = before.slice(tokenStart);
 
   // Token already contains field+operator → typing a value, no suggestions
   if (/^[a-z_]+(==|!=|>=|<=|=|>|<)/.test(currentToken)) return [];

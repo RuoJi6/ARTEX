@@ -58,7 +58,20 @@ def user_agent(value=None):
 SKIP_EXT = re.compile(r'\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|zip|mp4|webp|js)(\?|$)', re.I)
 API_HINT = re.compile(r'/(?:api|rest|service|ajax|action|do|rpc|graphql|v\d|admin|backend)\b', re.I)
 
+def safe_child_path(base_dir, name):
+    if not name or '\x00' in name or os.path.sep in name or (os.path.altsep and os.path.altsep in name) or name in ('.', '..'):
+        raise ValueError(f"unsafe path segment: {name!r}")
+    base_real = os.path.realpath(base_dir)
+    target = os.path.realpath(os.path.join(base_real, name))
+    if os.path.commonpath([base_real, target]) != base_real:
+        raise ValueError(f"path escapes {base_real}: {name!r}")
+    return target
+
+
 def fetch(url, cookie, user_agent_value=None):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return "", ""
     ua = user_agent(user_agent_value)
     h = {"User-Agent": ua} if ua else {}
     if cookie: h["Cookie"] = cookie
@@ -111,8 +124,9 @@ def main():
     ap.add_argument("--user-agent", default=None, help="User-Agent override; default: ARTEX_HTTP_USER_AGENT or random browser sample")
     args = ap.parse_args()
     ua = user_agent(args.user_agent)
-    base = args.base if args.base.startswith("http") else "https://" + args.base
-    os.makedirs(args.outdir, exist_ok=True)
+    base = args.base if args.base.startswith(("http://", "https://")) else "https://" + args.base
+    outdir = os.path.realpath(args.outdir)
+    os.makedirs(outdir, exist_ok=True)
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(base))
     inc = re.compile(args.include) if args.include else None
     exc = re.compile(args.exclude, re.I) if args.exclude else None
@@ -145,12 +159,14 @@ def main():
                 if nxt not in seen:
                     seen.add(nxt); q.append((nxt, d + 1))
 
-    with open(os.path.join(args.outdir, "forms.txt"), "w") as fh:
+    with open(safe_child_path(outdir, "forms.txt"), "w", encoding="utf-8") as fh:
         for k in sorted(forms):
             ps = ", ".join(sorted(forms[k]))
             fh.write(f"{k}  [{ps}]\n")
-    open(os.path.join(args.outdir, "links.txt"), "w").write("\n".join(sorted(links)))
-    open(os.path.join(args.outdir, "api_inline.txt"), "w").write("\n".join(sorted(inline)))
+    with open(safe_child_path(outdir, "links.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(links)))
+    with open(safe_child_path(outdir, "api_inline.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(sorted(inline)))
 
     print(f"[+] crawled {n} pages (cap {args.max}, depth {args.depth})")
     print(f"[+] forms (endpoints): {len(forms)}  -> forms.txt")

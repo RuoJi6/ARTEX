@@ -51,7 +51,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     NODE_EXTRA_CA_CERTS=/etc/artex/ca.crt \
     NMAP_PRIVILEGED=1
 RUN mkdir -p /ms-playwright /workspace /etc/artex /usr/local/share/ca-certificates \
-    && npm install -g --no-audit --no-fund @playwright/mcp@latest @playwright/cli@latest \
+    && npm install -g --no-audit --no-fund --ignore-scripts @playwright/mcp@0.0.87 @playwright/cli@0.1.26 \
     && playwright-mcp --version \
     && playwright-cli --help \
     && playwright-mcp install-browser --no-shell chromium \
@@ -63,7 +63,7 @@ RUN mkdir -p /ms-playwright /workspace /etc/artex /usr/local/share/ca-certificat
     && npm cache clean --force \
     && rm -rf /root/.npm /tmp/*
 # 常用渗透/脚本 Python 依赖
-RUN pip install --no-cache-dir requests httpx beautifulsoup4 pyyaml
+RUN pip install --no-cache-dir --only-binary :all: requests==2.34.2 httpx==0.29.0 beautifulsoup4==4.15.0 pyyaml==6.0.5
 
 # 可选系统 CA 刷新辅助脚本（默认运行模式下由主服务直接只读挂载合并后的
 # /etc/ssl/certs/ca-certificates.crt，无需容器内 root 权限；若以 root 调试

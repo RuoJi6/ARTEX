@@ -38,7 +38,7 @@ NEWPASS=""
 ASSUME_YES=0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-if [ -f "${SCRIPT_DIR}/scripts/deploy-lib.sh" ]; then
+if [[ -f "${SCRIPT_DIR}/scripts/deploy-lib.sh" ]]; then
   # shellcheck source=scripts/deploy-lib.sh
   . "${SCRIPT_DIR}/scripts/deploy-lib.sh"
 else
@@ -46,7 +46,7 @@ else
   case "$(printf '%s' "${ARTEX_LANG:-${TZ:-}}" | tr '[:upper:]' '[:lower:]')" in
     zh*|*shanghai*|*chongqing*|*urumqi*|*hong_kong*|*macau*|*taipei*|prc|roc|cst-8*) ARTEX_SCRIPT_LANG="zh" ;;
   esac
-  msg() { if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+  msg() { if [[ "$ARTEX_SCRIPT_LANG" = "zh" ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 fi
 
 die() { echo "$(msg "错误：$*" "Error: $*")" >&2; exit 1; }
@@ -55,7 +55,7 @@ die_l() { die "$(msg "$1" "$2")"; }
 info_l() { info "$(msg "$1" "$2")"; }
 
 usage() {
-  if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+  if [[ "$ARTEX_SCRIPT_LANG" = "zh" ]]; then
     sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
   else
     cat <<'USAGE'

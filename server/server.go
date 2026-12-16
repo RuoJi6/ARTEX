@@ -1906,7 +1906,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
-	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
+	log.Printf("[engine] LLM configured via UI: %s / %s", sanitizeLogValue(cfg.Provider()), sanitizeLogValue(cfg.Model))
 	s.getLLM(w, r)
 }
 
@@ -2211,10 +2211,10 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	}
 	if validatedProxy != nil {
 		if _, err := s.setContainerProxyRoute("task", t.ID, *validatedProxy); err != nil {
-			log.Printf("[task] 新建任务 #%s 应用代理路由失败: %v", t.ID, err)
+			log.Printf("[task] 新建任务 #%s 应用代理路由失败: %s", sanitizeLogValue(t.ID), sanitizeLogValue(err.Error()))
 		}
 	}
-	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
+	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", sanitizeLogValue(t.ID), sanitizeLogValue(req.Description), sanitizeLogValue(req.Goal))
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
 	// launchTask 内部异步,不阻塞 UI —— 目标分解在后台可见地进行。
 	if schedule == nil || schedule.StartImmediately {
@@ -5171,4 +5171,15 @@ func atoiDefault(s string, d int) int {
 		return n
 	}
 	return d
+}
+
+// sanitizeLogValue replaces ASCII control characters (including CR/LF) with
+// spaces so user-supplied values cannot forge additional log lines.
+func sanitizeLogValue(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
 }

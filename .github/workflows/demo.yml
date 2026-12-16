@@ -118,7 +118,7 @@ jobs:
 
       - name: Install Vercel CLI
         if: steps.release.outputs.current == 'true'
-        run: npm install --global vercel@64.2.0
+        run: npm install --global --ignore-scripts vercel@64.2.0
 
       - name: Configure the dedicated demo project
         if: steps.release.outputs.current == 'true'

@@ -101,10 +101,10 @@ const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this window
 const MAX_WORKER_MESSAGE_CHARS = 4000;
 
 function newWorkerMessageRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `worker-message-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const buf = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(buf);
+  return `worker-message-${Date.now().toString(36)}-${buf[0].toString(36)}${buf[1].toString(36)}`;
 }
 
 function workerMessageCharCount(value: string): number {

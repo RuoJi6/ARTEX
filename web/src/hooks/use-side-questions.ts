@@ -9,9 +9,10 @@ import { isBtwCommand, type SideExchange, type SideHistory, sideAPI } from "@/li
 
 // crypto.randomUUID 仅在安全上下文可用(https/localhost);经 IP+http 访问时降级。
 function newSideRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ?? `btw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const buf = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(buf);
+  return `btw-${Date.now().toString(36)}-${buf[0].toString(36)}${buf[1].toString(36)}`;
 }
 
 function merge(old: SideExchange[], incoming: SideExchange[]) {

@@ -198,7 +198,7 @@ export function expandSchedulesForDateKeys(
 ): CalendarEventOccurrence[] {
   if (!visibleDateKeys.length || !schedules.length) return [];
   const visibleSet = new Set(visibleDateKeys);
-  const sorted = [...visibleDateKeys].sort();
+  const sorted = [...visibleDateKeys].sort((a, b) => a.localeCompare(b));
   const minDate = addDaysToDateKey(sorted[0], -1);
   const maxDate = addDaysToDateKey(sorted[sorted.length - 1], 1);
 

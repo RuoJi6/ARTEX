@@ -79,9 +79,19 @@ export interface FindingEdit {
 export type FindingReport = { status: "loading" | "done" | "error"; text: string };
 
 function isStructuredReproductionReport(report: string) {
-  return (
-    /^##\s+(?:复现步骤|测试过程|复现过程)\s*$/im.test(report) && /^\s*(?:###\s*)?步骤\s*\d+[.、:：)）]/im.test(report)
-  );
+  let hasHeading = false;
+  let hasStep = false;
+  for (const rawLine of report.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!hasHeading && /^##[ \t]+(?:复现步骤|测试过程|复现过程)$/i.test(line)) {
+      hasHeading = true;
+    }
+    if (!hasStep && /^(?:###[ \t]+)?步骤[ \t]*\d+[.、:：)）]/i.test(line)) {
+      hasStep = true;
+    }
+    if (hasHeading && hasStep) return true;
+  }
+  return false;
 }
 
 // Exploration node ids are only unique inside a task. Prefer the persisted
