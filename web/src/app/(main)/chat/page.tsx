@@ -1270,7 +1270,7 @@ export default function ChatPage() {
     const params = new URLSearchParams(window.location.search);
     setSourceRequested(params.has("approval"));
     const c = params.get("c");
-    const id = c ? Number(c) : NaN;
+    const id = c ? Number(c) : Number.NaN;
     if (Number.isFinite(id)) setSelectedId(id);
   }, []);
   // Mirror the current selection into the URL (replaceState → no history spam). A

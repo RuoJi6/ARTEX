@@ -26,7 +26,7 @@ cd "$(cd "$(dirname "$0")" && pwd)"
 . ./scripts/deploy-lib.sh
 
 usage() {
-  if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+  if [[ "$ARTEX_SCRIPT_LANG" = "zh" ]]; then
     cat <<'EOF'
 用法：
   ./build.sh                         编译当前系统当前架构
@@ -68,7 +68,7 @@ ARTEX_RELEASE="${ARTEX_RELEASE:-0}"
 ARTEX_COMPRESS="${ARTEX_COMPRESS:-off}"
 ARTEX_PACKAGE="${ARTEX_PACKAGE:-0}"
 
-while [ "$#" -gt 0 ]; do
+while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --release)
       ARTEX_RELEASE=1
@@ -76,7 +76,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --target)
-      [ "$#" -ge 2 ] || die_l "--target 需要 OS/ARCH 参数" "--target requires an OS/ARCH value"
+      [[ "$#" -ge 2 ]] || die_l "--target 需要 OS/ARCH 参数" "--target requires an OS/ARCH value"
       target_arg="$2"
       case "$target_arg" in
         */*)
@@ -106,7 +106,7 @@ done
 
 command -v go >/dev/null 2>&1 || die_l "未检测到 Go（项目需要 Go 1.26 或更高版本）" "Go not found (Go 1.26 or newer is required)"
 ARTEX_GOSUMDB="${ARTEX_GOSUMDB:-sum.golang.org}"
-if [ -z "${ARTEX_BUILD_VERSION:-}" ]; then
+if [[ -z "${ARTEX_BUILD_VERSION:-}" ]]; then
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     ARTEX_BUILD_VERSION="$(git describe --tags --always --dirty)"
   else
@@ -119,7 +119,7 @@ ARTEX_OUTPUT_DIR="${ARTEX_OUTPUT_DIR:-dist}"
 ARTEX_PACKAGE_DIR="${ARTEX_PACKAGE_DIR:-$ARTEX_OUTPUT_DIR}"
 ARTEX_UPX_ARGS="${ARTEX_UPX_ARGS:---best --lzma}"
 
-if [ "${ARTEX_RELEASE}" = "1" ]; then
+if [[ "${ARTEX_RELEASE}" = "1" ]]; then
   ARTEX_TARGETS="${ARTEX_TARGETS:-$RELEASE_TARGETS_DEFAULT}"
 else
   ARTEX_TARGET_OS="${ARTEX_TARGET_OS:-$(GOSUMDB="$ARTEX_GOSUMDB" go env GOOS)}"
@@ -127,14 +127,14 @@ else
   ARTEX_TARGETS="${ARTEX_TARGETS:-${ARTEX_TARGET_OS}/${ARTEX_TARGET_ARCH}}"
 fi
 
-if [ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]; then
-  [ -d server/webui/dist ] || die_l "ARTEX_SKIP_FRONTEND=1 但 server/webui/dist 不存在" "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
+if [[ "${ARTEX_SKIP_FRONTEND:-0}" = "1" ]]; then
+  [[ -d server/webui/dist ]] || die_l "ARTEX_SKIP_FRONTEND=1 但 server/webui/dist 不存在" "ARTEX_SKIP_FRONTEND=1 but server/webui/dist does not exist"
 else
   command -v npm >/dev/null 2>&1 || die_l "未检测到 npm（前端静态构建需要 Node.js/npm）" "npm not found (Node.js/npm is required for static frontend build)"
   command -v rsync >/dev/null 2>&1 || die_l "未检测到 rsync" "rsync not found"
   info_l "构建前端静态资源" "Building static frontend assets"
-  if [ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]; then
-    (cd web && npm ci)
+  if [[ "${ARTEX_SKIP_NPM_CI:-0}" != "1" ]]; then
+    (cd web && npm ci --ignore-scripts)
   fi
   (cd web && npm run build:static)
   info_l "同步前端资源到 server/webui/dist" "Syncing frontend assets to server/webui/dist"
@@ -155,7 +155,7 @@ compress_binary() {
   esac
 
   if ! command -v upx >/dev/null 2>&1; then
-    if [ "$ARTEX_COMPRESS" = "required" ]; then
+    if [[ "$ARTEX_COMPRESS" = "required" ]]; then
       die_l "ARTEX_COMPRESS=required 但未检测到 upx" "ARTEX_COMPRESS=required but upx was not found"
     fi
     warn_l "未检测到 upx，保留 linker 压缩结果：$binary" "upx not found; keeping linker-stripped binary: $binary"
@@ -164,10 +164,10 @@ compress_binary() {
 
   before=$(wc -c < "$binary" | tr -d ' ')
   upx_args="$ARTEX_UPX_ARGS"
-  [ "$goos" = "darwin" ] && upx_args="$upx_args --force-macos"
+  [[ "$goos" = "darwin" ]] && upx_args="$upx_args --force-macos"
   # shellcheck disable=SC2086
   if ! upx $upx_args -- "$binary"; then
-    if [ "$ARTEX_COMPRESS" = "required" ]; then
+    if [[ "$ARTEX_COMPRESS" = "required" ]]; then
       die_l "UPX 压缩失败：$binary" "UPX compression failed: $binary"
     fi
     warn_l "UPX 不支持该目标格式，保留未压缩二进制：$binary" "UPX does not support this target; keeping uncompressed binary: $binary"
@@ -191,7 +191,7 @@ package_binary() {
   cp "$binary" "$package_root/"
   # 守护启动脚本是正式入口：页面上的一键更新要靠它在进程退出后重新拉起，
   # 直接跑 artex 本体的话更新完就再也起不来了。按目标系统只带对应的那一份。
-  if [ "$goos" = "windows" ]; then
+  if [[ "$goos" = "windows" ]]; then
     cp start.bat "$package_root/"
   else
     cp start.sh "$package_root/"
@@ -199,7 +199,7 @@ package_binary() {
   fi
   cp -R skills "$package_root/"
   cp config.example.json "$package_root/"
-  if [ -f README.md ]; then cp README.md "$package_root/"; fi
+  if [[ -f README.md ]]; then cp README.md "$package_root/"; fi
   (cd "$ARTEX_PACKAGE_DIR" && zip -q -r -9 "$(basename "$archive")" "$(basename "$package_root")")
   rm -rf "$package_root"
   ok_l "Release 压缩包：$archive" "Release archive: $archive"
@@ -219,8 +219,8 @@ build_target() {
   esac
 
   binary_name="artex"
-  [ "$goos" = "windows" ] && binary_name="artex.exe"
-  if [ -n "${ARTEX_OUTPUT:-}" ] && [ "$ARTEX_RELEASE" != "1" ]; then
+  [[ "$goos" = "windows" ]] && binary_name="artex.exe"
+  if [[ -n "${ARTEX_OUTPUT:-}" ]] && [[ "$ARTEX_RELEASE" != "1" ]]; then
     output="$ARTEX_OUTPUT"
   else
     output="${ARTEX_OUTPUT_DIR}/artex-${goos}-${goarch}/${binary_name}"
@@ -241,12 +241,12 @@ build_target() {
 
   compress_binary "$output" "$goos"
   if command -v file >/dev/null 2>&1; then file "$output"; fi
-  if [ "$ARTEX_PACKAGE" = "1" ]; then package_binary "$output" "$goos" "$goarch"; fi
+  if [[ "$ARTEX_PACKAGE" = "1" ]]; then package_binary "$output" "$goos" "$goarch"; fi
   ok_l "编译完成：$output" "Build complete: $output"
 }
 
 write_checksums() {
-  [ "$ARTEX_PACKAGE" = "1" ] || return 0
+  [[ "$ARTEX_PACKAGE" = "1" ]] || return 0
   checksum_file="$ARTEX_PACKAGE_DIR/SHA256SUMS"
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "$ARTEX_PACKAGE_DIR" && for archive in *.zip; do sha256sum "$archive"; done > "$(basename "$checksum_file")")
@@ -260,20 +260,20 @@ write_checksums() {
 }
 
 mkdir -p "$ARTEX_OUTPUT_DIR"
-if [ "$ARTEX_PACKAGE" = "1" ]; then mkdir -p "$ARTEX_PACKAGE_DIR"; fi
+if [[ "$ARTEX_PACKAGE" = "1" ]]; then mkdir -p "$ARTEX_PACKAGE_DIR"; fi
 
 old_ifs="$IFS"
 IFS=','
 read -r -a targets <<< "$ARTEX_TARGETS"
 IFS="$old_ifs"
-[ "${#targets[@]}" -gt 0 ] || die_l "ARTEX_TARGETS 不能为空" "ARTEX_TARGETS cannot be empty"
+[[ "${#targets[@]}" -gt 0 ]] || die_l "ARTEX_TARGETS 不能为空" "ARTEX_TARGETS cannot be empty"
 for target in "${targets[@]}"; do
   target="${target//[[:space:]]/}"
-  [ -n "$target" ] || continue
+  [[ -n "$target" ]] || continue
   build_target "$target"
 done
 
-if [ "$ARTEX_PACKAGE" = "1" ]; then
+if [[ "$ARTEX_PACKAGE" = "1" ]]; then
   write_checksums
   info_l "Release 包已生成于：$ARTEX_PACKAGE_DIR" "Release archives generated in: $ARTEX_PACKAGE_DIR"
 fi

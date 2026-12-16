@@ -49,11 +49,11 @@ export function scheduleRuntimeText(value: string, translate: TFunction): string
       .split("; ")
       .map((part) => scheduleRuntimeText(part, translate))
       .join("; ");
-  const taskError = /^任务 #(\d+)[:：]\s*([\s\S]*)$/.exec(value);
+  const taskError = /^任务 #(\d+)[:：]/.exec(value);
   if (taskError)
     return translate("schedule.runtime.taskError", {
       id: taskError[1],
-      message: scheduleRuntimeText(taskError[2], translate),
+      message: scheduleRuntimeText(value.slice(taskError[0].length).trimStart(), translate),
     });
   return value;
 }

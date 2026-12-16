@@ -282,35 +282,68 @@ func reportScreenshotTimestamp(t time.Time) string {
 	return t.In(time.FixedZone("CST", 8*60*60)).Format("2006-01-02 15:04:05")
 }
 
-func (s *Server) findSessionPreview(rawPath string) (string, bool) {
-	rel := filepath.Clean(strings.TrimPrefix(strings.TrimSpace(rawPath), "/"))
-	const prefix = "findings" + string(os.PathSeparator) + "screenshots" + string(os.PathSeparator)
-	if rel == "." || !strings.HasPrefix(rel, prefix) || strings.Contains(rel, ".."+string(os.PathSeparator)) {
+func cleanScreenshotRel(rawPath string) (string, bool) {
+	trimmed := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) || strings.ContainsAny(trimmed, "*?[]") {
 		return "", false
 	}
-	root := filepath.Clean(s.m.dir)
-	var matches []string
-	for _, sub := range []string{"sessions", "tasks"} {
-		if found, err := filepath.Glob(filepath.Join(root, sub, "*", filepath.FromSlash(rel))); err == nil {
-			matches = append(matches, found...)
+	rel := filepath.Clean(filepath.FromSlash(trimmed))
+	const prefix = "findings" + string(os.PathSeparator) + "screenshots" + string(os.PathSeparator)
+	if rel == "." || filepath.IsAbs(rel) || !strings.HasPrefix(rel, prefix) {
+		return "", false
+	}
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." || part == ".." {
+			return "", false
 		}
 	}
-	if len(matches) == 0 {
-		return "", false
-	}
+	return rel, true
+}
+
+func (s *Server) findNewestScreenshot(subs []string, rel string) (string, bool) {
+	root := filepath.Clean(s.m.dir)
 	var newest string
 	var newestTime int64
-	for _, candidate := range matches {
-		info, statErr := os.Stat(candidate)
-		if statErr != nil || info.IsDir() {
+	for _, sub := range subs {
+		subDir := filepath.Join(root, sub)
+		entries, err := os.ReadDir(subDir)
+		if err != nil {
 			continue
 		}
-		mtime := info.ModTime().UnixNano()
-		if newest == "" || mtime > newestTime {
-			newest, newestTime = candidate, mtime
+		for _, ent := range entries {
+			if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			ownerDir := filepath.Join(subDir, ent.Name())
+			shotsDir := filepath.Join(ownerDir, "findings", "screenshots")
+			candidate := filepath.Join(ownerDir, rel)
+			resolved, ok := sandbox.CheckPathWithinRoot(ownerDir, candidate)
+			if !ok {
+				continue
+			}
+			if _, ok := sandbox.CheckPathWithinRoot(shotsDir, resolved); !ok {
+				continue
+			}
+			info, statErr := os.Stat(resolved)
+			if statErr != nil || info.IsDir() {
+				continue
+			}
+			mtime := info.ModTime().UnixNano()
+			if newest == "" || mtime > newestTime {
+				newest, newestTime = resolved, mtime
+			}
 		}
 	}
 	return newest, newest != ""
+}
+
+func (s *Server) findSessionPreview(rawPath string) (string, bool) {
+	rel, ok := cleanScreenshotRel(rawPath)
+	if !ok {
+		return "", false
+	}
+	return s.findNewestScreenshot([]string{"sessions", "tasks"}, rel)
 }
 
 // archiveFindingScreenshots materializes report-referenced screenshots in the
@@ -320,14 +353,19 @@ func (s *Server) archiveFindingScreenshots(taskID int64, markdown string) error 
 	if taskID <= 0 {
 		return nil
 	}
+	taskDir := filepath.Join(s.m.dir, "tasks", fmt.Sprint(taskID))
 	for _, match := range screenshotMarkdownLink.FindAllStringSubmatch(markdown, -1) {
-		raw := strings.TrimSpace(match[2])
-		rel := filepath.Clean(strings.TrimPrefix(raw, "/"))
-		const prefix = "findings" + string(os.PathSeparator) + "screenshots" + string(os.PathSeparator)
-		if !strings.HasPrefix(rel, prefix) || strings.Contains(rel, ".."+string(os.PathSeparator)) {
+		rel, ok := cleanScreenshotRel(match[2])
+		if !ok {
 			continue
 		}
-		target := filepath.Join(s.m.dir, "tasks", fmt.Sprint(taskID), rel)
+		target, ok := sandbox.CheckPathWithinRoot(taskDir, filepath.Join(taskDir, rel))
+		if !ok {
+			continue
+		}
+		if _, ok := sandbox.CheckPathWithinRoot(filepath.Join(taskDir, "findings", "screenshots"), target); !ok {
+			continue
+		}
 		if info, err := os.Stat(target); err == nil && !info.IsDir() {
 			continue
 		}
@@ -356,22 +394,11 @@ func (s *Server) archiveFindingScreenshots(taskID int64, markdown string) error 
 }
 
 func (s *Server) resolveSessionScreenshot(rel string) (string, bool) {
-	matches, err := filepath.Glob(filepath.Join(filepath.Clean(s.m.dir), "sessions", "*", rel))
-	if err != nil || len(matches) == 0 {
+	clean, ok := cleanScreenshotRel(rel)
+	if !ok {
 		return "", false
 	}
-	var newest string
-	var newestTime int64
-	for _, candidate := range matches {
-		info, statErr := os.Stat(candidate)
-		if statErr != nil || info.IsDir() {
-			continue
-		}
-		if newest == "" || info.ModTime().UnixNano() > newestTime {
-			newest, newestTime = candidate, info.ModTime().UnixNano()
-		}
-	}
-	return newest, newest != ""
+	return s.findNewestScreenshot([]string{"sessions"}, clean)
 }
 
 // POST /api/workspace/upload?path=<dir> — multipart form field "file" (one or more).

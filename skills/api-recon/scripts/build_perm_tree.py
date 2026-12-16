@@ -20,7 +20,7 @@ This script:
 
 Adjust ROOTS / PREFIX_PARENT / EXTRA_PARENT per target if heuristics miss nodes.
 """
-import re, json, os, sys, glob, argparse
+import re, json, os, sys, argparse
 
 DEFAULT_ROOTS = [
     'MONITOR', 'THREAT', 'ASSETS_RISK', 'INVESTIGATION', 'MANAGEMENT',
@@ -38,11 +38,34 @@ DEFAULT_EXTRA_PARENT = {
 }
 
 
+def safe_child_path(base_dir, name):
+    if not name or '\x00' in name or os.path.sep in name or (os.path.altsep and os.path.altsep in name) or name in ('.', '..'):
+        raise ValueError(f"unsafe path segment: {name!r}")
+    base_real = os.path.realpath(base_dir)
+    target = os.path.realpath(os.path.join(base_real, name))
+    if os.path.commonpath([base_real, target]) != base_real:
+        raise ValueError(f"path escapes {base_real}: {name!r}")
+    return target
+
+
+def is_within_dir(base_dir, candidate):
+    base_real = os.path.realpath(base_dir)
+    target = os.path.realpath(candidate)
+    return os.path.commonpath([base_real, target]) == base_real
+
+
 def find_auth_file(jsdir):
+    jsdir_real = os.path.realpath(jsdir)
     best_fp, best_len = None, 0
-    for fp in glob.glob(os.path.join(jsdir, '*.js')):
+    for name in os.listdir(jsdir_real):
+        if not name.endswith('.js'):
+            continue
+        fp = os.path.realpath(os.path.join(jsdir_real, name))
+        if not is_within_dir(jsdir_real, fp) or not os.path.isfile(fp):
+            continue
         try:
-            txt = open(fp, encoding='utf-8', errors='ignore').read()
+            with open(fp, encoding='utf-8', errors='ignore') as fh:
+                txt = fh.read()
         except Exception:
             continue
         if 'userRouteAuth' not in txt:
@@ -155,21 +178,25 @@ def main():
     ap.add_argument('--config', help='patch stubs into config.json')
     ap.add_argument('--role', default='SUPER_ADMIN', help='role_type in role_permissions stub')
     args = ap.parse_args()
-    os.makedirs(args.outdir, exist_ok=True)
+    jsdir = os.path.realpath(args.jsdir)
+    outdir = os.path.realpath(args.outdir)
+    os.makedirs(outdir, exist_ok=True)
 
-    route_map_path = os.path.join(args.outdir, 'route_map.json')
+    route_map_path = safe_child_path(outdir, 'route_map.json')
     if not os.path.exists(route_map_path):
         print('[*] route_map.json missing — run extract_route_map.py first')
         route_map = {}
     else:
-        route_map = json.load(open(route_map_path, encoding='utf-8'))
+        with open(route_map_path, encoding='utf-8') as fh:
+            route_map = json.load(fh)
 
-    auth_fp = find_auth_file(args.jsdir)
-    if not auth_fp:
+    auth_fp = find_auth_file(jsdir)
+    if not auth_fp or not is_within_dir(jsdir, auth_fp):
         print('[!] userRouteAuth module not found in js/')
         sys.exit(1)
     print(f'[*] auth module: {os.path.basename(auth_fp)}')
-    txt = open(auth_fp, encoding='utf-8', errors='ignore').read()
+    with open(auth_fp, encoding='utf-8', errors='ignore') as fh:
+        txt = fh.read()
     _, entries = parse_user_route_auth(txt, route_map)
     if not entries:
         print('[!] failed to parse userRouteAuth object — adjust regex in script')
@@ -185,24 +212,33 @@ def main():
         'data': {'role_type': args.role, 'permissions': all_codes},
     }
 
-    json.dump(entries, open(os.path.join(args.outdir, 'userRouteAuth.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    json.dump(tree, open(os.path.join(args.outdir, 'permissions_tree.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    open(os.path.join(args.outdir, 'perm_codes_all.txt'), 'w', encoding='utf-8').write('\n'.join(all_codes))
-    json.dump(perm_all, open(os.path.join(args.outdir, 'permissions_all_stub.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    json.dump(role_perm, open(os.path.join(args.outdir, 'role_permissions_stub.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    for fname, obj in (
+        ('userRouteAuth.json', entries),
+        ('permissions_tree.json', tree),
+        ('permissions_all_stub.json', perm_all),
+        ('role_permissions_stub.json', role_perm),
+    ):
+        with open(safe_child_path(outdir, fname), 'w', encoding='utf-8') as fh:
+            json.dump(obj, fh, ensure_ascii=False, indent=2)
+    with open(safe_child_path(outdir, 'perm_codes_all.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('\n'.join(all_codes))
 
     print(f'[+] entries={len(entries)} codes={len(all_codes)} tree_roots={len(tree)}')
 
-    cfg_path = args.config or os.path.join(args.outdir, 'config.json')
-    if os.path.exists(cfg_path):
-        cfg = json.load(open(cfg_path, encoding='utf-8'))
+    cfg_path = os.path.realpath(args.config) if args.config else safe_child_path(outdir, 'config.json')
+    if '\x00' in cfg_path:
+        raise ValueError('invalid config path')
+    if os.path.isfile(cfg_path):
+        with open(cfg_path, encoding='utf-8') as fh:
+            cfg = json.load(fh)
         stubs = [s for s in cfg.get('stubs', []) if not re.search(r'permissions/all|role_permissions', s.get('match', ''))]
         stubs = [
             {'match': 'permissions/all', 'body': perm_all},
             {'match': 'role_permissions', 'body': role_perm},
         ] + stubs
         cfg['stubs'] = stubs
-        json.dump(cfg, open(cfg_path, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+        with open(cfg_path, 'w', encoding='utf-8') as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=2)
         print(f'[+] patched stubs -> {cfg_path}')
 
 

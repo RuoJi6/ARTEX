@@ -22,7 +22,7 @@ ensure_docker(){
   case "$(uname -s)" in
     Linux)
       if is_yes "$(ask_l '自动安装 Docker? (y/n)' 'Install Docker automatically? (y/n)' y)"; then
-        curl -fsSL https://get.docker.com | sh
+        curl --proto '=https' --tlsv1.2 -fsSL https://get.docker.com | sh
         sudo usermod -aG docker "$USER" || true
         ok_l "Docker 安装完成（用户组变更需重新登录后免 sudo）" \
              "Docker installed (re-login for docker group membership to take effect without sudo)"
@@ -43,14 +43,14 @@ install_docker(){
   validate_sandbox_compose "$COMPOSE_FILE" "$tag"
   umask 077
   local is_fresh=0
-  [ -f .env ] || is_fresh=1
+  [[ -f .env ]] || is_fresh=1
 
   prepare_env_for_docker "$tag" .env
 
-  if [ "$is_fresh" -eq 1 ] && [ "${ARTEX_NONINTERACTIVE:-0}" != "1" ]; then
+  if [[ "$is_fresh" -eq 1 ]] && [[ "${ARTEX_NONINTERACTIVE:-0}" != "1" ]]; then
     local key
     key="$(ask_l 'ANTHROPIC_API_KEY（可留空，后续在 UI 配）' 'ANTHROPIC_API_KEY (optional, can be set later in UI)' '')"
-    [ -n "$key" ] && env_set ANTHROPIC_API_KEY "$key" .env
+    [[ -n "$key" ]] && env_set ANTHROPIC_API_KEY "$key" .env
   fi
 
   pull_docker_images
@@ -106,7 +106,7 @@ JSON
 
   if command -v npm >/dev/null 2>&1; then
     info_l "构建前端静态产物…" "Building static frontend assets..."
-    ( cd web && npm ci && npm run build:static )
+    ( cd web && npm ci --ignore-scripts && npm run build:static )
     mkdir -p server/webui
     rm -rf server/webui/dist && cp -r web/out server/webui/dist
     info_l "编译内嵌单二进制…" "Building embedded single binary..."
@@ -123,7 +123,7 @@ JSON
 }
 
 usage(){
-  if [ "$ARTEX_SCRIPT_LANG" = "zh" ]; then
+  if [[ "$ARTEX_SCRIPT_LANG" = "zh" ]]; then
     cat <<'USAGE'
 用法: ./install.sh [选项]
 
@@ -154,10 +154,10 @@ OPT_DOCKER=0
 OPT_TAG=""
 OPT_LOCAL=0
 
-while [ "$#" -gt 0 ]; do
+while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --docker)    OPT_DOCKER=1 ;;
-    --tag)       shift; [ "$#" -gt 0 ] || die_l "--tag 需要参数" "--tag requires a value"; OPT_TAG="$1" ;;
+    --tag)       shift; [[ "$#" -gt 0 ]] || die_l "--tag 需要参数" "--tag requires a value"; OPT_TAG="$1" ;;
     --local)     OPT_LOCAL=1 ;;
     --skip-pull) export ARTEX_SKIP_PULL=1 ;;
     -y|--yes)    export ARTEX_NONINTERACTIVE=1 ;;
@@ -167,12 +167,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
-if [ "$OPT_LOCAL" -eq 1 ]; then
+if [[ "$OPT_LOCAL" -eq 1 ]]; then
   install_local
   exit 0
 fi
 
-if [ "$OPT_DOCKER" -eq 1 ]; then
+if [[ "$OPT_DOCKER" -eq 1 ]]; then
   install_docker "$OPT_TAG"
   exit 0
 fi

@@ -460,7 +460,7 @@ function JudgeCard() {
                     min={1}
                     value={cfg.timeout_seconds}
                     onChange={(e) => {
-                      const n = parseInt(e.target.value, 10);
+                      const n = Number.parseInt(e.target.value, 10);
                       if (n > 0) patch({ timeout_seconds: n });
                     }}
                   />
@@ -547,7 +547,7 @@ function JudgeCard() {
                     min={5}
                     value={cfg.ask_timeout_seconds}
                     onChange={(e) => {
-                      const n = parseInt(e.target.value, 10);
+                      const n = Number.parseInt(e.target.value, 10);
                       if (n > 0) patch({ ask_timeout_seconds: n });
                     }}
                   />
@@ -941,7 +941,7 @@ export default function InterceptPage() {
               <Input
                 type="number"
                 value={form.priority}
-                onChange={(e) => set({ priority: parseInt(e.target.value) || 0 })}
+                onChange={(e) => set({ priority: Number.parseInt(e.target.value, 10) || 0 })}
               />
             </Field>
 
@@ -1037,7 +1037,7 @@ export default function InterceptPage() {
                         className="w-28"
                         value={form.timeout_seconds}
                         onChange={(e) => {
-                          const n = parseInt(e.target.value, 10);
+                          const n = Number.parseInt(e.target.value, 10);
                           if (n > 0) set({ timeout_seconds: n });
                         }}
                       />

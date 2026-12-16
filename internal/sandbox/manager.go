@@ -1300,7 +1300,7 @@ func (m *Manager) Exec(ctx context.Context, t Target, spec ExecSpec) ExecResult 
 		Err:             runErr,
 	}
 	if !timedOut && ctx.Err() == nil {
-		inspectCtx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
+		inspectCtx, icancel := context.WithTimeout(ctx, 5*time.Second)
 		defer icancel()
 		if info, ierr := m.waitExecInspect(inspectCtx, execID); ierr == nil {
 			if info.Running {

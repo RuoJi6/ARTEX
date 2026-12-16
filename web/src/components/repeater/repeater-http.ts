@@ -58,7 +58,10 @@ export function headersFromReqHead(reqHead?: string): string {
     break;
   }
   const start = requestLine >= 0 ? requestLine + 1 : 0;
-  return lines.slice(start).join("\n").replace(/\n+$/, "");
+  const joined = lines.slice(start).join("\n");
+  let end = joined.length;
+  while (end > 0 && joined[end - 1] === "\n") end--;
+  return joined.slice(0, end);
 }
 
 export function getHostHeader(headersText: string): string {
@@ -88,7 +91,11 @@ export function splitRequestText(text: string): { headersText: string; body: str
 
 export function joinRequestText(headersText: string, body: string): string {
   if (!headersText && !body) return "";
-  return `${headersText.replace(/(?:\r?\n)+$/, "")}\n\n${body}`;
+  let end = headersText.length;
+  while (end > 0 && headersText[end - 1] === "\n") {
+    end -= end >= 2 && headersText[end - 2] === "\r" ? 2 : 1;
+  }
+  return `${headersText.slice(0, end)}\n\n${body}`;
 }
 
 export function requestFromTraffic(

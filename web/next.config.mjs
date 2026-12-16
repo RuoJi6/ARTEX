@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 // 静态导出：`NEXT_EXPORT=1 next build` 产出纯静态目录到 web/out，可直接丢进
@@ -9,7 +9,7 @@ const isMock = process.env.NEXT_PUBLIC_MOCK === "1";
 
 function gitCommitBuildId() {
   try {
-    return execSync("git rev-parse --short HEAD", {
+    return execFileSync("git", ["rev-parse", "--short", "HEAD"], {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

@@ -30,7 +30,7 @@ export function formatMonthLabel(month: number, isEn: boolean, full = false): st
 
 export function formatCompactNumber(value: number): string {
   const n = Number.isFinite(value) ? value : 0;
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2).replace(/\.?0+$/, "")}B`;
+  if (n >= 1_000_000_000) return `${Number((n / 1_000_000_000).toFixed(2))}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 10_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   return Math.round(n).toLocaleString("en-US");

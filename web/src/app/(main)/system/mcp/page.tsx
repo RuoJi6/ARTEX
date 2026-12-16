@@ -120,7 +120,7 @@ export default function MCPPage() {
     });
     setTab("config");
     setOpen(true);
-    loadTools(s.id);
+    void loadTools(s.id);
   }
 
   async function loadTools(id: number) {
@@ -387,7 +387,13 @@ export default function MCPPage() {
                 <Badge variant="outline" className="uppercase">
                   {s.transport}
                 </Badge>
-                <div className="ml-auto flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                <div
+                  role="group"
+                  aria-label={s.name}
+                  className="ml-auto flex items-center gap-2"
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
                   <Switch
                     checked={s.enabled}
                     onCheckedChange={() => toggleEnabled(s)}
@@ -410,7 +416,13 @@ export default function MCPPage() {
                   ? ui("screen.0092721f98c2ec", { v0: s.tools.length })
                   : ui("screen.46c990b44f62f8")}
               </p>
-              <div className="grid gap-2" onClick={(e) => e.stopPropagation()}>
+              <div
+                role="group"
+                aria-label={ui("screen.6d6c9bd4c4498a")}
+                className="grid gap-2"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              >
                 <span className="text-muted-foreground text-xs">{ui("screen.6d6c9bd4c4498a")}</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                   {agents.map((a) => (

@@ -179,7 +179,7 @@ function ScheduleForm({
     set({
       weekdays: (draft.weekdays ?? []).includes(day)
         ? (draft.weekdays ?? []).filter((x) => x !== day)
-        : [...(draft.weekdays ?? []), day].sort(),
+        : [...(draft.weekdays ?? []), day].sort((a, b) => a - b),
     });
   const filteredTasks = React.useMemo(() => {
     const query = taskQuery.trim().toLowerCase();

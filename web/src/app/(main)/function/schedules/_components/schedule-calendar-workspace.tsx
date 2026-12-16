@@ -1881,11 +1881,13 @@ export function ScheduleCalendarWorkspace({
               return (
                 <label
                   key={st}
+                  htmlFor={`schedule-status-${st}`}
                   title={translate(`schedule.statusHint.${st}`)}
                   className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-accent/60"
                 >
                   <span className="flex items-center gap-2">
                     <Checkbox
+                      id={`schedule-status-${st}`}
                       checked={checked}
                       onCheckedChange={(v) => setEnabledStatuses((prev) => ({ ...prev, [st]: v === true }))}
                     />
@@ -2632,8 +2634,10 @@ export function ScheduleCalendarWorkspace({
                       <div key={dk} className="relative border-r last:border-r-0">
                         {/* Hourly clickable background slots */}
                         {Array.from({ length: 24 }, (_, hour) => (
-                          <div
+                          <button
                             key={hour}
+                            type="button"
+                            aria-label={`${dk} ${String(hour).padStart(2, "0")}:00`}
                             onClick={() => {
                               if (expandedOccId) {
                                 setExpandedOccId(null);
@@ -2641,7 +2645,7 @@ export function ScheduleCalendarWorkspace({
                               }
                               onCreateAtSlot(dk, hour * 60, Math.min(1440, (hour + 1) * 60));
                             }}
-                            className="cursor-crosshair border-b border-border/50 transition-colors hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
+                            className="block w-full cursor-crosshair border-b border-border/50 transition-colors hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
                             style={{ height: `${HOUR_HEIGHT}px` }}
                           />
                         ))}
@@ -3005,13 +3009,20 @@ export function ScheduleCalendarWorkspace({
       {/* Floating Event Detail Card Modal / Popover (matching Image #2) */}
       {selectedOccurrence && activeSelectedSchedule ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 p-4 backdrop-blur-[1px]"
-          onClick={() => setSelectedOccurrence(null)}
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setSelectedOccurrence(null);
+          }}
         >
-          <div
-            className="w-full max-w-md rounded-2xl border bg-popover p-4 text-popover-foreground shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <button
+            type="button"
+            aria-label={translate("common.close")}
+            className="absolute inset-0 bg-black/20 backdrop-blur-[1px]"
+            onClick={() => setSelectedOccurrence(null)}
+          />
+          <div className="relative z-10 w-full max-w-md rounded-2xl border bg-popover p-4 text-popover-foreground shadow-xl">
             {renderEventDetailCard(activeSelectedSchedule, selectedOccurrence)}
           </div>
         </div>

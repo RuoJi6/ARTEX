@@ -202,6 +202,11 @@ func TestProbeEgressTrustsCustomCA(t *testing.T) {
 			http.Error(w, "CONNECT required", http.StatusMethodNotAllowed)
 			return
 		}
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil || (host != "127.0.0.1" && host != "::1" && host != "localhost") {
+			http.Error(w, "loopback target required", http.StatusForbidden)
+			return
+		}
 		upstream, err := net.Dial("tcp", r.Host)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)

@@ -2172,7 +2172,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
     const list = mockApplyAssetScope(mockFilterFindings(q), q.get("asset_scope"));
-    const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
+    const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort((a, b) => a.localeCompare(b));
     // 「按任务」下拉:有漏洞的任务 + 描述 + 条数(mock 任务 id 是字符串,直接当 id 用)。
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
     for (const f of mockFindings) {
@@ -2858,7 +2858,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const taskId = q.get("task_id")?.trim() || "";
     const pending = mockInterceptHistory.filter((r) => r.status === "pending" && (!taskId || r.task_id === taskId));
     if (!taskId) return { count: pending.length };
-    const agentNames = [...new Set(pending.map((r) => r.agent_name).filter(Boolean))].sort();
+    const agentNames = [...new Set(pending.map((r) => r.agent_name).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b),
+    );
     return { count: pending.length, agent_names: agentNames };
   }
   if (path === "/intercept/pending" && m === "GET") {
@@ -3052,7 +3054,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (["POST", "PUT", "PATCH", "DELETE"].includes(m)) return { ok: true };
 
   // ── 读兜底：集合类给 []，其余 {} ──
-  return /(\/(tasks|profiles|conversations|rules|history|projects|tokens|agents|servers|skills|tools|findings|intents)s?$)|s$/.test(
+  return /(\/(?:tasks|profiles|conversations|rules|history|projects|tokens|agents|servers|skills|tools|findings|intents)s?$)|(?:s$)/.test(
     path,
   )
     ? []

@@ -12,7 +12,7 @@ pass() { printf 'PASS: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 assert_eq() {
   local got="$1" want="$2" msg="$3"
-  [ "$got" = "$want" ] || fail "${msg}: got='${got}' want='${want}'"
+  [[ "$got" = "$want" ]] || fail "${msg}: got='${got}' want='${want}'"
 }
 assert_contains() {
   local file="$1" needle="$2" msg="$3"
@@ -379,9 +379,9 @@ export ARTEX_HEALTH_TIMEOUT=2
 assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_TAG .env)" "v0.3.33" "ARTEX_TAG updated"
 assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_SANDBOX_MODE .env)" "docker" "ARTEX_SANDBOX_MODE set to docker"
 assert_eq "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_DIR .env)" "$WORK/data" "ARTEX_HOST_DATA_DIR populated"
-[ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ] || fail "ARTEX_GATEWAY_TOKEN not generated"
-[ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_DOCKER_PROXY_TOKEN .env)" ] || fail "ARTEX_DOCKER_PROXY_TOKEN not generated"
-[ -w "$WORK/data/tasks/5/findings/note.txt" ] || fail "migrated task file not writable"
+[[ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ]] || fail "ARTEX_GATEWAY_TOKEN not generated"
+[[ -n "$(cd "$WORK" && . ./scripts/deploy-lib.sh && env_get ARTEX_DOCKER_PROXY_TOKEN .env)" ]] || fail "ARTEX_DOCKER_PROXY_TOKEN not generated"
+[[ -w "$WORK/data/tasks/5/findings/note.txt" ]] || fail "migrated task file not writable"
 # Outside symlink target must still be 0400
 outside_perm="$(stat -f '%Lp' "$OUTSIDE_FILE" 2>/dev/null || stat -c '%a' "$OUTSIDE_FILE")"
 assert_eq "$outside_perm" "400" "symlink target permissions must not be modified"
@@ -435,11 +435,11 @@ printf 'ok\n' > "$STATE_STUB/health_mode"
 ( cd "$FRESH" && ./install.sh --docker --yes )
 assert_eq "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_SANDBOX_MODE .env)" "docker" "fresh install sets ARTEX_SANDBOX_MODE=docker"
 assert_eq "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_DIR .env)" "$FRESH/data" "fresh install sets ARTEX_HOST_DATA_DIR"
-[ -n "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ] || fail "fresh install sets ARTEX_GATEWAY_TOKEN"
+[[ -n "$(cd "$FRESH" && . ./scripts/deploy-lib.sh && env_get ARTEX_GATEWAY_TOKEN .env)" ]] || fail "fresh install sets ARTEX_GATEWAY_TOKEN"
 pass "fresh install.sh"
 
 # 3f. Outdated 2-service docker-compose.yml must be rejected (and snapshot backs up compose file)
-[ -f "$WORK/.artex-deploy/snapshots/$snap_upg/docker-compose.yml" ] || fail "upgrade snapshot did not back up docker-compose.yml"
+[[ -f "$WORK/.artex-deploy/snapshots/$snap_upg/docker-compose.yml" ]] || fail "upgrade snapshot did not back up docker-compose.yml"
 LEGACY_COMPOSE="$TMP_DIR/legacy-compose"
 mkdir -p "$LEGACY_COMPOSE/scripts"
 cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$LEGACY_COMPOSE/"

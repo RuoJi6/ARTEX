@@ -34,7 +34,9 @@ function isFullBleed(pathname: string) {
   })();
   // 静态导出开了 trailingSlash，列表页自身的 pathname 是 "/function/tasks/"，
   // 先去掉尾斜杠再判前缀，否则列表页会被误判成详情页而丢掉全局头部。
-  const normalized = p.replace(/\/+$/, "");
+  let end = p.length;
+  while (end > 0 && p[end - 1] === "/") end--;
+  const normalized = p.slice(0, end);
   return normalized.startsWith("/function/tasks/");
 }
 
