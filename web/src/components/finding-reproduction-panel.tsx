@@ -60,6 +60,29 @@ function withoutPacket(text: string) {
   return out.trim();
 }
 
+function parseStepHeader(rawLine: string): { number: number; title: string } | null {
+  let s = rawLine.trim();
+  if (s.startsWith("###")) {
+    let i = 3;
+    while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+    if (i === 3) return null;
+    s = s.slice(i);
+  }
+  if (s.startsWith("步骤")) {
+    let i = 2;
+    while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+    s = s.slice(i);
+  }
+  let numEnd = 0;
+  while (numEnd < s.length && s[numEnd] >= "0" && s[numEnd] <= "9") numEnd++;
+  if (numEnd === 0 || numEnd >= s.length) return null;
+  const sep = s[numEnd];
+  if (!".、:：)）".includes(sep)) return null;
+  const title = s.slice(numEnd + 1).trim();
+  if (!title) return null;
+  return { number: Number(s.slice(0, numEnd)), title };
+}
+
 function parseSteps(report: string, fallback: string, ui: UITranslate): ReproductionStep[] {
   const section = extractSection(report);
   if (!section) {
@@ -74,11 +97,10 @@ function parseSteps(report: string, fallback: string, ui: UITranslate): Reproduc
 
   const lines = section.split(/\r?\n/);
   const markers: { number: number; title: string; lineIdx: number }[] = [];
-  const stepHeader = /^(?:###[ \t]+)?(?:步骤[ \t]*)?(\d+)[.、:：)）][ \t]*(.+)$/i;
   for (let i = 0; i < lines.length; i++) {
-    const m = stepHeader.exec(lines[i].trim());
-    if (m) {
-      markers.push({ number: Number(m[1]), title: m[2].trim(), lineIdx: i });
+    const parsed = parseStepHeader(lines[i]);
+    if (parsed) {
+      markers.push({ number: parsed.number, title: parsed.title, lineIdx: i });
     }
   }
   if (markers.length === 0) {

@@ -135,8 +135,7 @@ func ensureDatabase(dsn string) error {
 		if strings.ContainsRune(dbName, 0) {
 			return fmt.Errorf("create database %q: invalid database name", dbName)
 		}
-		quotedDB := `"` + strings.ReplaceAll(dbName, `"`, `""`) + `"`
-		if _, err := admin.Exec(`CREATE DATABASE ` + quotedDB); err != nil {
+		if _, err := admin.Exec(`CREATE DATABASE ` + ident(dbName)); err != nil {
 			return fmt.Errorf("create database %q: %w", dbName, err)
 		}
 	}
