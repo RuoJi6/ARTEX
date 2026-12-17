@@ -1,7 +1,10 @@
 export const taskMessages = {
   "taskWorkers.edit": ["调整 Worker 并发", "Adjust Worker concurrency"],
   "taskWorkers.label": ["Worker 数量（0–50）", "Worker count (0–50)"],
-  "taskWorkers.counts": ["Worker 实际 / 目标：{{actual}} / {{target}}", "Workers actual / target: {{actual}} / {{target}}"],
+  "taskWorkers.counts": [
+    "Worker 实际 / 目标：{{actual}} / {{target}}",
+    "Workers actual / target: {{actual}} / {{target}}",
+  ],
   "taskWorkers.help": [
     "0 表示跟随全局 Worker 配置；1–50 为本任务覆盖值，保存后热更新，无需重启任务。",
     "Use 0 to follow the global Worker configuration, or 1–50 to override it for this task. Saving applies changes live without restarting the task.",
@@ -943,4 +946,27 @@ export const taskMessages = {
     "请选择代理池节点或输入自定义代理 URL",
     "Select a proxy pool node or enter a custom proxy URL",
   ],
+  "taskUI.autoDraftTitle": ["AI 探查自动配置", "AI Recon Auto-Config"],
+  "taskUI.autoDraftBadge": ["一键探查填写", "One-Click Recon"],
+  "taskUI.autoDraftHelp": [
+    "输入目标网址或域名（可附带测试账号密码、关注模块等线索），模型将先对目标做基础探查，再自动配置任务名称、描述、目标与备注。",
+    "Enter a target URL or domain (optionally with test credentials or scope notes). The model will probe the target first and auto-configure task name, description, goal, and remark.",
+  ],
+  "taskUI.autoDraftPlaceholder": [
+    "输入目标 URL 或线索，例如：https://target.example.com （可选附带：测试账号 user@example.com / 密码 xxx）",
+    "Enter target URL or hints, e.g. https://target.example.com (optional: test account user@example.com / password xxx)",
+  ],
+  "taskUI.autoDraftBtn": ["一键探查并配置", "Probe & Auto-Configure"],
+  "taskUI.autoDraftRunning": ["正在探查目标并生成配置…", "Probing target & generating config…"],
+  "taskUI.autoDraftNeedInput": [
+    "请先输入目标网址、域名，或在下方任务描述中填入线索",
+    "Please enter a target URL, domain, or task hint first",
+  ],
+  "taskUI.autoDraftSuccess": [
+    "已完成基础探查并自动配置任务描述与目标",
+    "Baseline probe completed and task fields auto-configured",
+  ],
+  "taskUI.autoDraftFailed": ["自动探查配置失败：{{message}}", "Auto-configuration failed: {{message}}"],
+  "taskUI.autoDraftProbeResult": ["探查摘要", "Probe Summary"],
+  "taskUI.autoDraftProbeTitle": ["页面标题：{{title}}", "Title: {{title}}"],
 } as const;
