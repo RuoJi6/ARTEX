@@ -12,6 +12,7 @@ import type {
   Agent,
   AgentDetail,
   AgentTrigger,
+  AnnualReport,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
@@ -77,7 +78,6 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
-  AnnualReport,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -360,8 +360,8 @@ export function openSSE(path: string): EventSource {
 }
 
 const get = <T>(p: string) => http<T>(p);
-const post = <T>(p: string, body?: unknown) =>
-  http<T>(p, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+const post = <T>(p: string, body?: unknown, init?: RequestInit) =>
+  http<T>(p, { ...init, method: "POST", body: body ? JSON.stringify(body) : undefined });
 const put = <T>(p: string, body?: unknown) =>
   http<T>(p, { method: "PUT", body: body ? JSON.stringify(body) : undefined });
 const patch = <T>(p: string, body?: unknown) =>
@@ -441,6 +441,31 @@ function schedulePayload(input: ScheduleInput) {
     proxy_url: input.proxy_url ?? "",
     task_ids: input.task_ids,
   };
+}
+
+export interface AutoDraftProbeInfo {
+  target_url: string;
+  final_url: string;
+  host: string;
+  ips?: string[];
+  cname?: string;
+  status_code: number;
+  title?: string;
+  meta_desc?: string;
+  server?: string;
+  waf?: string;
+  technologies?: string[];
+  probe_note?: string;
+}
+
+export interface AutoDraftTaskResponse {
+  name: string;
+  description: string;
+  goal: string;
+  remark: string;
+  summary: string;
+  model?: string;
+  probe?: AutoDraftProbeInfo;
 }
 
 export const api = {
@@ -546,6 +571,32 @@ export const api = {
     });
   },
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  autoDraftTask: (
+    input: {
+      target: string;
+      description?: string;
+      goal?: string;
+      llmProfileIds?: number[];
+      proxyRoute?: {
+        mode: "inherit" | "direct" | "pool" | "proxy";
+        proxy_pool_id?: string;
+        proxy_url?: string;
+        note?: string;
+      };
+    },
+    init?: RequestInit,
+  ) =>
+    post<AutoDraftTaskResponse>(
+      "/tasks/auto-draft",
+      {
+        target: input.target,
+        description: input.description ?? "",
+        goal: input.goal ?? "",
+        llm_profile_ids: input.llmProfileIds ?? [],
+        proxy_route: input.proxyRoute,
+      },
+      init,
+    ),
   createTask: (input: {
     name?: string;
     remark?: string;
@@ -566,7 +617,12 @@ export const api = {
     workerCount?: number;
     interceptRules?: AssetInterceptRuleInput[];
     schedule?: ScheduleInput;
-    proxyRoute?: { mode: "inherit" | "direct" | "pool" | "proxy"; proxy_pool_id?: string; proxy_url?: string; note?: string };
+    proxyRoute?: {
+      mode: "inherit" | "direct" | "pool" | "proxy";
+      proxy_pool_id?: string;
+      proxy_url?: string;
+      note?: string;
+    };
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -1616,9 +1672,9 @@ export const api = {
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
   // Triggered agent conversations of one task (supervisor, verifier, reporter).
   taskConversations: (taskId: number) =>
-    get<{ conversations: Conversation[]; total?: number }>(
-      `/conversations?task_id=${taskId}`,
-    ).then((r) => arr(r.conversations)),
+    get<{ conversations: Conversation[]; total?: number }>(`/conversations?task_id=${taskId}`).then((r) =>
+      arr(r.conversations),
+    ),
   conversationsPage: (opts?: { page?: number; limit?: number; q?: string; agent_key?: string }) => {
     const p = new URLSearchParams();
     if (opts?.page != null) p.set("page", String(opts.page));

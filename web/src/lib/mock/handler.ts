@@ -1335,6 +1335,35 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status_counts: statusCounts,
     };
   }
+  if (path === "/tasks/auto-draft" && m === "POST") {
+    const rawTarget = String(b.target ?? b.description ?? "").trim();
+    const urlMatch = rawTarget.match(/https?:\/\/[^\s"'<>]+/i);
+    const targetURL = urlMatch ? urlMatch[0] : "https://demo.example.com";
+    let host = "demo.example.com";
+    try {
+      const parsed = new URL(targetURL).hostname;
+      if (parsed) host = parsed;
+    } catch {
+      // keep fallback host when mock input is not a full URL
+    }
+    return {
+      name: `${host} Web 应用安全评估`,
+      description: `目标系统：${host}\n入口地址：${targetURL}\n授权范围：仅限 ${host} 同源业务接口；禁止拒绝服务压测，写操作仅做最小无害化取证。`,
+      goal: `1. 权限边界与越权访问核验（IDOR/BAC）：验证核心业务接口是否存在水平/垂直越权，附完整 HTTP 请求/响应证据。\n2. 身份认证与会话安全核验：验证登录、令牌刷新与密码重置流程是否存在绕过缺陷。\n3. 服务端输入处理与前端敏感信息泄露核验：排查参数注入、SSRF 及前端打包资源中的敏感配置暴露。`,
+      remark: `入口: ${targetURL}`,
+      summary: `[Mock Demo] 已模拟完成 ${host} 基础探查（HTTP 200）并生成示例任务配置。`,
+      model: "mock-demo",
+      probe: {
+        target_url: targetURL,
+        final_url: targetURL,
+        host,
+        status_code: 200,
+        title: `${host} Portal`,
+        waf: "Cloudflare CDN/WAF",
+        technologies: ["Next.js", "JSON API"],
+      },
+    };
+  }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
     while (mockTasks.some((item) => item.id === `t-new-${suffix}`)) suffix++;
@@ -3059,7 +3088,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     : {};
 }
 
-
 const mockAnnualSeenYears = new Set<number>([2026]);
 
 function buildMockAnnualReport(year: number) {
@@ -3219,4 +3247,5 @@ function buildMockAnnualReport(year: number) {
     },
   };
 }
+
 export { mockTaskFileURL } from "./task-files";

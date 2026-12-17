@@ -39,6 +39,7 @@ import {
   SaveIcon,
   SearchIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   StarIcon,
   TablePropertiesIcon,
   TagsIcon,
@@ -133,7 +134,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
-import { api, type ScheduleInput } from "@/lib/api";
+import { type AutoDraftTaskResponse, api, type ScheduleInput } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -3573,6 +3574,24 @@ function CreateTaskSheet({
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [creating, setCreating] = React.useState(false);
+  const [autoTarget, setAutoTarget] = React.useState("");
+  const [autoDrafting, setAutoDrafting] = React.useState(false);
+  const [autoDraftResult, setAutoDraftResult] = React.useState<AutoDraftTaskResponse | null>(null);
+  const autoDraftAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      autoDraftAbortRef.current?.abort();
+      autoDraftAbortRef.current = null;
+      setAutoDrafting(false);
+    }
+  }, [open]);
+
+  React.useEffect(() => {
+    return () => {
+      autoDraftAbortRef.current?.abort();
+    };
+  }, []);
   const [timeoutMin, setTimeoutMin] = React.useState(""); // 任务级超时(分钟);空/0 = 不限时
   const [noResultMin, setNoResultMin] = React.useState("");
   const [noResultCount, setNoResultCount] = React.useState("1");
@@ -3691,7 +3710,8 @@ function CreateTaskSheet({
             ? {
                 mode: proxyRoute.mode,
                 proxy_pool_id: proxyRoute.mode === "proxy" ? proxyRoute.proxy_pool_id || undefined : undefined,
-                proxy_url: proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
+                proxy_url:
+                  proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
               }
             : undefined,
       });
@@ -3729,6 +3749,8 @@ function CreateTaskSheet({
         start_immediately: false,
       });
       setUploadCount(0);
+      setAutoTarget("");
+      setAutoDraftResult(null);
       draftIdRef.current = "";
       setOpen(false);
       onCreated();
@@ -3736,6 +3758,61 @@ function CreateTaskSheet({
       toast.error(translate("taskUI.createError", { message: taskError(e, translate) }));
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function runAutoDraft() {
+    if (autoDrafting) return;
+    if (!autoTarget.trim() && !description.trim() && !goal.trim()) {
+      toast.error(translate("taskUI.autoDraftNeedInput"));
+      return;
+    }
+    if (proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id && !proxyRoute.proxy_url.trim()) {
+      toast.error(translate("taskUI.proxyRequired"));
+      return;
+    }
+    autoDraftAbortRef.current?.abort();
+    const controller = new AbortController();
+    autoDraftAbortRef.current = controller;
+    setAutoDrafting(true);
+    try {
+      const profileNums = llmProfileIDs.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0);
+      const effectiveProxyRoute =
+        proxyRoute.mode !== "inherit"
+          ? {
+              mode: proxyRoute.mode,
+              proxy_pool_id: proxyRoute.mode === "proxy" ? proxyRoute.proxy_pool_id || undefined : undefined,
+              proxy_url:
+                proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
+            }
+          : undefined;
+      const res = await api.autoDraftTask(
+        {
+          target: autoTarget.trim(),
+          description,
+          goal,
+          llmProfileIds: profileNums,
+          proxyRoute: effectiveProxyRoute,
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      if (res.name?.trim()) setName(res.name.trim());
+      if (res.description?.trim()) setDescription(res.description.trim());
+      if (res.goal?.trim()) setGoal(res.goal.trim());
+      if (res.remark?.trim()) setRemark(res.remark.trim());
+      setAutoDraftResult(res);
+      toast.success(res.summary?.trim() || translate("taskUI.autoDraftSuccess"));
+    } catch (e) {
+      if (controller.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
+        return;
+      }
+      toast.error(translate("taskUI.autoDraftFailed", { message: taskError(e, translate) }));
+    } finally {
+      if (autoDraftAbortRef.current === controller) {
+        autoDraftAbortRef.current = null;
+        setAutoDrafting(false);
+      }
     }
   }
 
@@ -3780,6 +3857,66 @@ function CreateTaskSheet({
               }}
               portalContainer={sheetContentRef}
             />
+            <div className="rounded-lg border bg-muted/30 p-4 grid gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SparklesIcon className="text-primary size-4" />
+                  <span className="text-sm font-medium">{translate("taskUI.autoDraftTitle")}</span>
+                  <Badge variant="secondary" className="text-xs">
+                    {translate("taskUI.autoDraftBadge")}
+                  </Badge>
+                </div>
+                <Button type="button" size="sm" onClick={() => void runAutoDraft()} disabled={autoDrafting || creating}>
+                  {autoDrafting ? <Loader2Icon className="animate-spin" /> : <SparklesIcon />}
+                  {autoDrafting ? translate("taskUI.autoDraftRunning") : translate("taskUI.autoDraftBtn")}
+                </Button>
+              </div>
+              <p className="text-muted-foreground text-xs leading-relaxed">{translate("taskUI.autoDraftHelp")}</p>
+              <Textarea
+                id="auto-draft-target"
+                className="min-h-20 bg-background text-sm"
+                placeholder={translate("taskUI.autoDraftPlaceholder")}
+                value={autoTarget}
+                onChange={(e) => setAutoTarget(e.target.value)}
+                disabled={autoDrafting}
+              />
+              {autoDraftResult && (
+                <div className="rounded-md border bg-background/80 p-2.5 text-xs grid gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium">{translate("taskUI.autoDraftProbeResult")}:</span>
+                    {autoDraftResult.probe?.host && (
+                      <Badge variant="outline" className="font-mono text-[11px]">
+                        {autoDraftResult.probe.host}
+                      </Badge>
+                    )}
+                    {typeof autoDraftResult.probe?.status_code === "number" &&
+                      autoDraftResult.probe.status_code > 0 && (
+                        <Badge variant="secondary" className="font-mono text-[11px]">
+                          HTTP {autoDraftResult.probe.status_code}
+                        </Badge>
+                      )}
+                    {autoDraftResult.probe?.waf && (
+                      <Badge variant="outline" className="text-[11px]">
+                        {autoDraftResult.probe.waf}
+                      </Badge>
+                    )}
+                    {autoDraftResult.probe?.technologies?.map((tech) => (
+                      <Badge key={tech} variant="secondary" className="text-[11px]">
+                        {tech}
+                      </Badge>
+                    ))}
+                  </div>
+                  {autoDraftResult.probe?.title && (
+                    <div className="text-muted-foreground truncate" title={autoDraftResult.probe.title}>
+                      {translate("taskUI.autoDraftProbeTitle", { title: autoDraftResult.probe.title })}
+                    </div>
+                  )}
+                  {autoDraftResult.summary && (
+                    <div className="text-foreground/90 leading-snug">{autoDraftResult.summary}</div>
+                  )}
+                </div>
+              )}
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="name">{translate("taskUI.nameOptional")}</Label>
               <Input
@@ -4174,7 +4311,7 @@ function CreateTaskSheet({
           <SheetClose asChild>
             <Button variant="outline">{translate("taskUI.cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={createTask} disabled={creating || uploading || autoDrafting}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? translate("taskUI.creating") : translate("taskUI.create")}
           </Button>
