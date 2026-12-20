@@ -107,8 +107,8 @@ func (e *Engine) startWorkerSlotLocked(pool *taskWorkerPool, slot WorkerSlot) {
 	}
 	plan[slot.Name] = slot.ProfileID
 	e.slotPlans.Store(pool.task.ID, plan)
-	pool.runtime.wg.Add(1)
-	runTaskRoutine(pool.runtime, func(ctx context.Context) {
+	pool.runtime.add(1)
+	e.runTaskRoutine(pool.task.ID, pool.runtime, func(ctx context.Context) {
 		defer e.finishWorkerSlot(loop)
 		e.workerLoop(ctx, pool.task, slot, loop)
 	})
@@ -123,7 +123,7 @@ func (e *Engine) finishWorkerSlot(loop *workerSlotRuntime) {
 	defer pool.mu.Unlock()
 	delete(pool.loops, loop.slot.Name)
 	e.slotState.Delete(pool.task.ID + "/" + loop.slot.Name)
-	if !e.IsDeleting(pool.task.ID) && pool.runtime.ctx.Err() == nil {
+	if !e.IsDeleting(pool.task.ID) && pool.runtime.ctx.Err() == nil && !isTerminalStatus(e.taskStatus(pool.task)) {
 		if slot, needed := pool.desired[loop.slot.Name]; needed {
 			e.startWorkerSlotLocked(pool, slot)
 		}
