@@ -423,12 +423,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tmpDir := ""
 	sbMgr := sandbox.Default()
 	sandboxActive := sbMgr != nil && sbMgr.Enabled()
+	hostRoot := ""
 	if sandboxActive {
 		sbTarget := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: strconv.FormatInt(taskID, 10)}
 		sbMgr.Acquire(sbTarget)
 		defer sbMgr.Release(sbTarget)
 		ctx = sandbox.WithTarget(ctx, sbTarget)
-		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		hostRoot = sbMgr.Config().LocalRootFor(sbTarget)
 		base = wrapSandboxFileTools(base, hostRoot, fmt.Sprintf("i%d", intent.ID))
 		displayRunDir = sandbox.HostToContainerPath(hostRoot, runDir)
 	} else {
@@ -438,6 +439,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
+	if sandboxActive {
+		ctx = intercept.WithReviewWorkspaceRoot(ctx, sandbox.ContainerWorkDir, hostRoot)
+	}
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()

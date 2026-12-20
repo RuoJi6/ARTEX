@@ -135,7 +135,7 @@ func applyStaticSed(content string, subs []staticSedSubstitution) (string, bool)
 	return content, true
 }
 
-func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target string, generated map[string]scriptReference) (string, string, bool) {
+func generatedSedSnapshot(fsys *scriptFS, stmt *syntax.Stmt, args []*syntax.Word, dir, target string, generated map[string]scriptReference) (string, string, bool) {
 	if len(args) != 3 {
 		return "", "", false
 	}
@@ -172,8 +172,8 @@ func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target st
 	if source == target {
 		return "", "", false
 	}
-	a, ae := os.Stat(source)
-	b, be := os.Stat(target)
+	a, ae := fsys.stat(source)
+	b, be := fsys.stat(target)
 	if ae == nil && be == nil && os.SameFile(a, b) {
 		return "", "", false
 	}
@@ -192,7 +192,7 @@ func generatedSedSnapshot(stmt *syntax.Stmt, args []*syntax.Word, dir, target st
 		if !filepath.IsAbs(source) {
 			return "", "", false
 		}
-		raw, err := readScript(source)
+		raw, err := fsys.readScript(source)
 		if err != nil {
 			return "", "固定替换的原脚本无法读取：" + err.Error(), false
 		}
