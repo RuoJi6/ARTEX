@@ -590,7 +590,8 @@ func (t *Traffic) flowUsesGlobalUpstream(f *mproxy.Flow) bool {
 		if f.Request != nil {
 			hdr = f.Request.Header
 		}
-		src = t.resolveSourceForConn(flowClientAddr(f), hdr)
+		isTLS := f.ConnContext != nil && f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Tls
+		src = t.resolveConnContextWithMode(flowClientAddr(f), hdr, isTLS).src
 	}
 	t.attrMu.RLock()
 	fn := t.upstreamResolver
@@ -813,7 +814,6 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 		reqBuf, rem, err := readUpToLimit(raw.Body, streamLimit)
 		if err != nil {
 			t.flowAttr.Delete(f.Id)
-			t.reportUpstreamFailure(err)
 			f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
 			return
 		}
@@ -846,7 +846,6 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 	proxyReq, err := http.NewRequestWithContext(ctx, f.Request.Method, outURL.String(), reqBody)
 	if err != nil {
 		t.flowAttr.Delete(f.Id)
-		t.reportUpstreamFailure(err)
 		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
 		return
 	}
@@ -880,8 +879,8 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 
 	proxyRes, err := tr.RoundTrip(proxyReq)
 	if err != nil {
+		t.reportUpstreamFailureForFlow(f, err)
 		t.flowAttr.Delete(f.Id)
-		t.reportUpstreamFailure(err)
 		t.maybePassthrough(f, err)
 		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
 		return
@@ -907,8 +906,8 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 	respBuf, respRem, err := readUpToLimit(proxyRes.Body, streamLimit)
 	if err != nil {
 		_ = proxyRes.Body.Close()
+		t.reportUpstreamFailureForFlow(f, err)
 		t.flowAttr.Delete(f.Id)
-		t.reportUpstreamFailure(err)
 		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
 		return
 	}
