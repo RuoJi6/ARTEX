@@ -9,24 +9,69 @@ import (
 	"github.com/Autumn-27/norma/harness"
 )
 
-// runTrace retains the latest tool call so an interrupted run can identify the
-// operation that was still in flight.
+const syntheticToolInterruptText = "tool execution interrupted"
+
+func isSyntheticToolInterrupt(isError bool, out string) bool {
+	return isError && strings.TrimSpace(out) == syntheticToolInterruptText
+}
+
+type toolCallTrace struct {
+	id    string
+	name  string
+	input string
+	at    time.Time
+}
+
+// runTrace retains the latest tool call (and any concurrent in-flight tool
+// calls) so an interrupted run can accurately distinguish a tool that finished
+// normally from one that was still running or synthetically interrupted.
 type runTrace struct {
-	startedAt time.Time
-	id        string
-	name      string
-	input     string
-	at        time.Time
-	pending   bool
+	startedAt   time.Time
+	id          string
+	name        string
+	input       string
+	at          time.Time
+	pending     bool
+	interrupted bool
+	inFlight    map[string]toolCallTrace
 }
 
 func (t *runTrace) start(id, name, input string) {
-	t.id, t.name, t.input, t.at, t.pending = id, name, input, time.Now(), true
+	now := time.Now()
+	t.id, t.name, t.input, t.at, t.pending, t.interrupted = id, name, input, now, true, false
+	if id != "" {
+		if t.inFlight == nil {
+			t.inFlight = make(map[string]toolCallTrace)
+		}
+		t.inFlight[id] = toolCallTrace{id: id, name: name, input: input, at: now}
+	}
 }
 
 func (t *runTrace) done(id string) {
+	delete(t.inFlight, id)
 	if id == t.id {
 		t.pending = false
+		t.interrupted = false
+		// If another concurrent tool call is still running, surface it as pending.
+		for _, other := range t.inFlight {
+			t.id, t.name, t.input, t.at, t.pending = other.id, other.name, other.input, other.at, true
+			break
+		}
+	}
+}
+
+func (t *runTrace) interrupt(id string) {
+	call, ok := t.inFlight[id]
+	delete(t.inFlight, id)
+	if ok {
+		t.id, t.name, t.input, t.at = call.id, call.name, call.input, call.at
+		t.pending = false
+		t.interrupted = true
+		return
+	}
+	if id == t.id {
+		t.pending = false
+		t.interrupted = true
 	}
 }
 
@@ -111,6 +156,9 @@ func terminalText(ctx context.Context, term *harness.Terminal, tr *runTrace) (st
 		b.WriteString("- **工具调用**: 本次运行还没有发出工具调用就结束了\n")
 	} else if tr.pending {
 		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**未返回结果**）\n\n  ```json\n  %s\n  ```\n",
+			tr.name, roundDur(time.Since(tr.at)), firstLine(tr.input, 300))
+	} else if tr.interrupted {
+		fmt.Fprintf(&b, "- **中断时正在执行的工具**: `%s`（已运行 %s，**执行被中断，未正常完成**）\n\n  ```json\n  %s\n  ```\n",
 			tr.name, roundDur(time.Since(tr.at)), firstLine(tr.input, 300))
 	} else {
 		fmt.Fprintf(&b, "- **中断前最后一个工具**: `%s`（已正常返回）\n", tr.name)

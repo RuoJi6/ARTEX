@@ -716,15 +716,22 @@ func (m *Manager) activateProxyID(id, reason string) error {
 }
 
 func (s *Server) handleProxyPoolFailure(cause error) bool {
-	if s == nil || s.m == nil || s.m.proxyPool == nil || !isGlobalProxyDialFailure(cause) {
+	if s == nil || s.m == nil || s.m.proxyPool == nil {
 		return false
 	}
 	cur := strings.TrimSpace(s.m.GlobalProxy())
-	if cur == "" {
+	if cur == "" || (!isProxyFailure(cause) && !isGlobalProxyDialFailure(cause, cur)) {
 		return false
 	}
-	res := s.runProxyProbe(serverContext(s), cur, "", s.m.egressProbes(), proxyPoolProbeTimeout)
+	res := s.confirmProxyUnavailable(cur)
 	if res.OK {
+		return false
+	}
+	return s.handleProxyPoolFailureConfirmed(cur, res)
+}
+
+func (s *Server) handleProxyPoolFailureConfirmed(cur string, res egressProbeResult) bool {
+	if s == nil || s.m == nil || s.m.proxyPool == nil || cur == "" || res.OK {
 		return false
 	}
 	_, _, onFailure, _ := s.m.proxyRotateConfig()
@@ -763,11 +770,7 @@ func (s *Server) handleProxyPoolFailure(cause error) bool {
 }
 
 func (s *Server) pauseAllProxyTasks(cause error) {
-	for _, t := range s.m.List() {
-		st := t.lifecycleSnapshot()
-		if isTerminalStatus(st.Status) || st.Paused || (s.engine != nil && s.engine.IsDeleting(t.ID)) {
-			continue
-		}
+	for _, t := range s.eligibleGlobalProxyTasks() {
 		s.pauseProxyTask(t.ID, cause)
 	}
 }

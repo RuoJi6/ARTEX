@@ -954,10 +954,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		e.stampFirstRun(t) // 首次真正规划 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 		e.touch(t.ID)
+		// Tool stdout/stderr is not transport-layer evidence of a dead global
+		// proxy (e.g. bash syntax EOF, target-side connection refused/reset, or
+		// scanner output mentioning "socks"). Proxy faults are reported only from
+		// structured transport hooks (MITM upstream, HTTP tools, LLM dial errors).
 		emit := func(r db.Activity) {
-			if r.Kind == "tool_result" && r.IsError && e.proxyFailure != nil && isGlobalProxyDialFailure(errors.New(r.Detail+" "+r.Summary)) {
-				e.proxyFailure(t.ID, errors.New(r.Detail+" "+r.Summary))
-			}
 			e.emitActivity(t, r)
 		}
 		ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline
@@ -1101,10 +1102,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	hasChatMessage := message != ""
 	e.stampFirstRun(t) // 首次真正执行 → 盖 first_run_at + 算 deadline(仅带 timeout 的任务)
 	e.touch(t.ID)
+	// See plannerLoop's emit comment: tool_result text is not transport evidence
+	// and must not synchronously trigger proxy probing or task pause.
 	emit := func(r db.Activity) {
-		if r.Kind == "tool_result" && r.IsError && e.proxyFailure != nil && isGlobalProxyDialFailure(errors.New(r.Detail+" "+r.Summary)) {
-			e.proxyFailure(t.ID, errors.New(r.Detail+" "+r.Summary))
-		}
 		e.emitActivity(t, r)
 	}
 	ectx := e.clockCtx(e.execContextFor(ctx, t.ID), t, false) // cancellable by Pause; 带任务 deadline

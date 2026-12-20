@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +20,15 @@ const (
 	settingProxyReconnectInterval = "proxy_reconnect_interval_seconds"
 	defaultProxyReconnectMax      = 5
 	defaultProxyReconnectInterval = 30
+
+	// proxyConfirmProbeTimeout bounds automatic confirmation probes.
+	proxyConfirmProbeTimeout = 5 * time.Second
+	// proxyProbeResultTTL shares one confirmation probe result briefly so high-
+	// concurrency upstream error bursts cannot trigger a probe storm.
+	proxyProbeResultTTL = 3 * time.Second
+	// proxyPauseCooldown enforces a minimum gap between proxy-triggered pauses
+	// to prevent pause -> resume -> pause thrashing.
+	proxyPauseCooldown = 60 * time.Second
 )
 
 // isProxyFailure is used for LLM/planner errors, where the error has no trusted
@@ -36,21 +47,156 @@ func isProxyFailure(err error) bool {
 	return false
 }
 
-// isGlobalProxyDialFailure is only used by the MITM upstream callback. That
-// callback is on the actual configured global-proxy path; the saved proxy is
-// still probed before any task is paused, so a target-side RequestError cannot
-// pause tasks while the proxy itself remains healthy.
-func isGlobalProxyDialFailure(err error) bool {
+// isGlobalProxyDialFailure reports whether err provides structured transport
+// evidence that the configured global upstream proxy itself could not be
+// reached or rejected proxy authentication.
+//
+// Target-side failures are deliberately excluded: a SOCKS5 reply code such as
+// "host unreachable" or "connection refused" is returned BY the proxy about the
+// target and proves the proxy itself is alive. Plain strings in tool output or
+// target-side EOF/reset errors never qualify.
+func isGlobalProxyDialFailure(err error, proxyRaw string) bool {
 	if err == nil {
 		return false
 	}
-	s := strings.ToLower(err.Error())
-	for _, part := range []string{"proxyconnect", "proxy connection", "proxy error", "proxy handshake", "socks", "connect to proxy", "upstream proxy", "connection refused", "connection reset", "network is unreachable", "broken pipe", "unexpected eof", "eof"} {
-		if strings.Contains(s, part) {
-			return true
+	proxyAddr, proxyHost := proxyEndpoint(proxyRaw)
+	matched := false
+	walkErrorTree(err, func(e error) bool {
+		opErr, ok := e.(*net.OpError)
+		if !ok {
+			return false
+		}
+		switch {
+		case opErr.Op == "dial":
+			if sameHostPort(opErr.Addr, proxyAddr) || (opErr.Addr == nil && isProxyDNSError(opErr.Err, proxyHost)) {
+				matched = true
+				return true
+			}
+		case strings.HasPrefix(opErr.Op, "socks"):
+			// x/net's SOCKS5 dialer wraps both proxy dial failures and target
+			// reply codes in Op="socks connect". Only an inner dial failure to
+			// the configured proxy endpoint or a SOCKS5 auth rejection is a
+			// proxy-side fault.
+			var inner *net.OpError
+			if errors.As(opErr.Err, &inner) && inner.Op == "dial" &&
+				(sameHostPort(inner.Addr, proxyAddr) || (inner.Addr == nil && isProxyDNSError(inner.Err, proxyHost))) {
+				matched = true
+				return true
+			}
+			if opErr.Err != nil {
+				smsg := strings.ToLower(opErr.Err.Error())
+				if strings.Contains(smsg, "no acceptable authentication methods") ||
+					strings.Contains(smsg, "username/password authentication failed") {
+					matched = true
+					return true
+				}
+			}
+		}
+		return false
+	})
+	if matched {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	// net/http emits "proxyconnect tcp:" exclusively when dialing/CONNECTing
+	// through an HTTP proxy fails.
+	if strings.Contains(msg, "proxyconnect") {
+		return true
+	}
+	// HTTP 407 indicates the upstream proxy rejected our credentials.
+	return strings.Contains(msg, "proxy authentication required")
+}
+
+// isSocksTargetReply reports whether err is a SOCKS5 reply code sent by the
+// proxy about the destination target (e.g. host unreachable / connection
+// refused / ruleset), which proves the SOCKS5 proxy itself completed handshake
+// and answered.
+func isSocksTargetReply(err error, proxyRaw string) bool {
+	if err == nil || isGlobalProxyDialFailure(err, proxyRaw) {
+		return false
+	}
+	found := false
+	walkErrorTree(err, func(e error) bool {
+		opErr, ok := e.(*net.OpError)
+		if !ok || !strings.HasPrefix(opErr.Op, "socks") || opErr.Err == nil {
+			return false
+		}
+		msg := strings.ToLower(opErr.Err.Error())
+		for _, reply := range []string{
+			"connection not allowed by ruleset",
+			"network unreachable",
+			"host unreachable",
+			"connection refused",
+			"ttl expired",
+		} {
+			if strings.Contains(msg, reply) {
+				found = true
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func walkErrorTree(err error, visit func(error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if visit(err) {
+		return true
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return walkErrorTree(u.Unwrap(), visit)
+	}
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range u.Unwrap() {
+			if walkErrorTree(child, visit) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func proxyEndpoint(raw string) (hostPort, host string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", ""
+	}
+	host = u.Hostname()
+	if h, p, err := net.SplitHostPort(u.Host); err == nil && p != "" {
+		return net.JoinHostPort(h, p), host
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return net.JoinHostPort(host, "80"), host
+	case "https":
+		return net.JoinHostPort(host, "443"), host
+	case "socks5", "socks5h":
+		return net.JoinHostPort(host, "1080"), host
+	default:
+		return u.Host, host
+	}
+}
+
+func sameHostPort(addr net.Addr, hostPort string) bool {
+	if addr == nil || hostPort == "" {
+		return false
+	}
+	return strings.EqualFold(addr.String(), hostPort)
+}
+
+func isProxyDNSError(err error, proxyHost string) bool {
+	if err == nil || proxyHost == "" {
+		return false
+	}
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr) && strings.EqualFold(strings.TrimSuffix(dnsErr.Name, "."), strings.TrimSuffix(proxyHost, "."))
 }
 
 type proxyReconnectSupervisor struct {
@@ -132,27 +278,128 @@ func (s *Server) proxyReconnectConfig() (int, time.Duration) {
 }
 
 func (s *Server) runProxyProbe(ctx context.Context, proxyRaw, caPEMPath string, probes []string, timeout time.Duration) egressProbeResult {
+	if ctx == nil {
+		ctx = serverContext(s)
+	}
 	if s != nil && s.proxyProbe != nil {
 		return s.proxyProbe(ctx, proxyRaw, caPEMPath, probes, timeout)
 	}
 	return probeEgress(ctx, proxyRaw, caPEMPath, probes, timeout)
 }
 
+// confirmProxyUnavailable probes the configured global proxy with singleflight
+// coalescing and short-TTL result sharing so concurrent upstream errors cannot
+// launch a probe storm. All probes run through s.runProxyProbe(serverContext(s), ...).
+func (s *Server) confirmProxyUnavailable(proxyRaw string) egressProbeResult {
+	if s == nil || s.m == nil {
+		return egressProbeResult{OK: true}
+	}
+	ctx := serverContext(s)
+	for {
+		s.proxyGateMu.Lock()
+		if ch := s.proxyGateWait; ch != nil {
+			inFlightFor := s.proxyGateFor
+			s.proxyGateMu.Unlock()
+			<-ch
+			s.proxyGateMu.Lock()
+			if inFlightFor == proxyRaw && s.proxyGateFor == proxyRaw && !s.proxyGateAt.IsZero() {
+				res := s.proxyGateResult
+				s.proxyGateMu.Unlock()
+				return res
+			}
+			s.proxyGateMu.Unlock()
+			if s.proxyProbe == nil && ctx.Err() != nil {
+				return egressProbeResult{OK: true, Error: ctx.Err().Error()}
+			}
+			continue
+		}
+		if s.proxyGateFor == proxyRaw && !s.proxyGateAt.IsZero() && time.Since(s.proxyGateAt) < proxyProbeResultTTL {
+			res := s.proxyGateResult
+			s.proxyGateMu.Unlock()
+			return res
+		}
+		ch := make(chan struct{})
+		s.proxyGateWait = ch
+		s.proxyGateFor = proxyRaw
+		s.proxyGateMu.Unlock()
+
+		var res egressProbeResult
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					// A probe panic must never pause running tasks.
+					res = egressProbeResult{OK: true, Error: fmt.Sprint("probe panic: ", r)}
+				}
+				// On real server shutdown (no test mock), never treat context
+				// cancellation as a dead proxy or cache it.
+				canceledShutdown := s.proxyProbe == nil && ctx.Err() != nil
+				if canceledShutdown {
+					res = egressProbeResult{OK: true, Error: ctx.Err().Error()}
+				} else if !res.OK && strings.TrimSpace(s.m.EgressProbeURL()) == "" && res.proxyAlive {
+					// When using the built-in public echo endpoints (no custom
+					// egress_probe_url), a proxy that completed handshake and
+					// answered (e.g. intranet SOCKS5 target-unreachable reply or
+					// HTTPS echo-site 429/503/HTML) is alive and must not pause tasks.
+					res.OK = true
+				}
+				s.proxyGateMu.Lock()
+				if canceledShutdown {
+					s.proxyGateAt = time.Time{}
+				} else {
+					s.proxyGateResult = res
+					s.proxyGateFor = proxyRaw
+					s.proxyGateAt = time.Now()
+				}
+				s.proxyGateWait = nil
+				close(ch)
+				s.proxyGateMu.Unlock()
+			}()
+			res = s.runProxyProbe(ctx, proxyRaw, "", s.m.egressProbes(), proxyConfirmProbeTimeout)
+		}()
+		return res
+	}
+}
+
+// allowProxyPause applies a global cooldown so one outage cannot trigger
+// repeated pause -> resume -> pause loops.
+func (s *Server) allowProxyPause() bool {
+	if s == nil {
+		return false
+	}
+	s.proxyPauseMu.Lock()
+	defer s.proxyPauseMu.Unlock()
+	now := time.Now()
+	if !s.proxyPauseLastAt.IsZero() && now.Sub(s.proxyPauseLastAt) < proxyPauseCooldown {
+		return false
+	}
+	s.proxyPauseLastAt = now
+	return true
+}
+
 func (s *Server) handleProxyFailure(taskID string, cause error) {
-	if strings.TrimSpace(s.m.GlobalProxy()) == "" {
+	proxyRaw := strings.TrimSpace(s.m.GlobalProxy())
+	if proxyRaw == "" || !s.taskUsesGlobalProxy(taskID) {
 		return
 	}
-	if s.handleProxyPoolFailure(cause) {
+	if !isProxyFailure(cause) && !isGlobalProxyDialFailure(cause, proxyRaw) {
 		return
 	}
-	if probe := s.runProxyProbe(s.ctx, s.m.GlobalProxy(), "", s.m.egressProbes(), 10*time.Second); probe.OK {
+	res := s.confirmProxyUnavailable(proxyRaw)
+	if res.OK {
+		return
+	}
+	if s.handleProxyPoolFailureConfirmed(proxyRaw, res) {
+		return
+	}
+	if !s.allowProxyPause() {
+		log.Printf("[proxy] pause suppressed by cooldown")
 		return
 	}
 	s.pauseProxyTask(taskID, cause)
 }
 
 func (s *Server) pauseProxyTask(taskID string, cause error) {
-	if strings.TrimSpace(s.m.GlobalProxy()) == "" {
+	if strings.TrimSpace(s.m.GlobalProxy()) == "" || !s.taskUsesGlobalProxy(taskID) {
 		return
 	}
 	max, interval := s.proxyReconnectConfig()
@@ -186,45 +433,85 @@ func (s *Server) pauseProxyTask(taskID string, cause error) {
 		// reconnect state exactly as-is.
 		return
 	}
-	s.cancelTaskChat(taskID, agent.AbortChatPausedWithTask)
+	// A global proxy pause stops planner/worker execution but intentionally
+	// leaves the Main Agent chat alive so the operator's conversation is not
+	// abruptly killed on transient egress outages.
 	s.ensureProxySupervisor()
 	s.signalProxySupervisor()
 }
 
-func (s *Server) handleProxyTrafficFailure(cause error) {
-	if s.handleProxyPoolFailure(cause) {
-		return
+// eligibleGlobalProxyTasks returns running, non-terminal, non-deleting tasks
+// whose effective proxy route inherits the global proxy (or global proxy pool).
+func (s *Server) eligibleGlobalProxyTasks() []*Task {
+	if s == nil || s.m == nil {
+		return nil
 	}
-	if !isGlobalProxyDialFailure(cause) || strings.TrimSpace(s.m.GlobalProxy()) == "" {
-		return
-	}
-	// Confirm the saved global proxy itself before pausing. MITM RequestError can
-	// also represent a target-side failure, and those must not pause a task.
-	if probe := probeEgress(context.Background(), s.m.GlobalProxy(), "", s.m.egressProbes(), 10*time.Second); probe.OK {
-		return
-	}
+	var eligible []*Task
 	for _, t := range s.m.List() {
 		st := t.lifecycleSnapshot()
-		if isTerminalStatus(st.Status) || st.Paused || s.engine.IsDeleting(t.ID) {
+		if isTerminalStatus(st.Status) || st.Paused || (s.engine != nil && s.engine.IsDeleting(t.ID)) {
 			continue
 		}
+		if !s.taskUsesGlobalProxy(t.ID) {
+			continue
+		}
+		eligible = append(eligible, t)
+	}
+	return eligible
+}
+
+func (s *Server) handleProxyTrafficFailure(cause error) {
+	proxyRaw := strings.TrimSpace(s.m.GlobalProxy())
+	if proxyRaw == "" || !isGlobalProxyDialFailure(cause, proxyRaw) {
+		return
+	}
+	// Confirm the saved global proxy itself before pausing, using the unified
+	// singleflight + context-aware probe entry point.
+	res := s.confirmProxyUnavailable(proxyRaw)
+	if res.OK {
+		return
+	}
+	if s.handleProxyPoolFailureConfirmed(proxyRaw, res) {
+		return
+	}
+	eligible := s.eligibleGlobalProxyTasks()
+	if len(eligible) == 0 {
+		return
+	}
+	if !s.allowProxyPause() {
+		log.Printf("[proxy] pause suppressed by cooldown")
+		return
+	}
+	for _, t := range eligible {
 		s.pauseProxyTask(t.ID, cause)
 	}
 }
 
 func (s *Server) handleProxyToolFailure(ctx context.Context, cause error) {
-	if s.handleProxyPoolFailure(cause) {
+	proxyRaw := strings.TrimSpace(s.m.GlobalProxy())
+	if proxyRaw == "" || !isGlobalProxyDialFailure(cause, proxyRaw) {
 		return
 	}
-	if !isGlobalProxyDialFailure(cause) || strings.TrimSpace(s.m.GlobalProxy()) == "" {
+	info := agent.RunInfoFrom(ctx)
+	if info.TaskID <= 0 {
 		return
 	}
-	if probe := probeEgress(context.Background(), s.m.GlobalProxy(), "", s.m.egressProbes(), 10*time.Second); probe.OK {
+	taskID := fmt.Sprint(info.TaskID)
+	if !s.taskUsesGlobalProxy(taskID) {
 		return
 	}
-	if info := agent.RunInfoFrom(ctx); info.TaskID > 0 {
-		s.pauseProxyTask(fmt.Sprint(info.TaskID), cause)
+	res := s.confirmProxyUnavailable(proxyRaw)
+	if res.OK {
+		return
 	}
+	if s.handleProxyPoolFailureConfirmed(proxyRaw, res) {
+		return
+	}
+	if !s.allowProxyPause() {
+		log.Printf("[proxy] pause suppressed by cooldown")
+		return
+	}
+	s.pauseProxyTask(taskID, cause)
 }
 
 func truncateProxyError(err error) string {
@@ -302,7 +589,7 @@ func (s *Server) proxyReconnectTick() {
 		if !claimed {
 			continue
 		}
-		res := s.runProxyProbe(context.Background(), s.m.GlobalProxy(), "", s.m.egressProbes(), 10*time.Second)
+		res := s.runProxyProbe(serverContext(s), s.m.GlobalProxy(), "", s.m.egressProbes(), 10*time.Second)
 		if res.OK {
 			s.proxyReconnectSuccessWithGuards(map[string]proxyReconnectGuard{
 				t.ID: {generation: round, attempt: attempt, checkAttempt: true},

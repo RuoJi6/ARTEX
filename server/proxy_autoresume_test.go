@@ -3,7 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,12 +46,499 @@ func TestProxyFailureClassification(t *testing.T) {
 	}
 }
 
-func TestGlobalProxyTrafficFailureClassification(t *testing.T) {
-	if !isGlobalProxyDialFailure(errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")) {
-		t.Fatal("upstream dial refusal should be eligible for probe confirmation")
+func TestIsGlobalProxyDialFailureClassification(t *testing.T) {
+	const proxy = "socks5://user:pass@38.11.173.12:1080"
+	proxyAddr := &net.TCPAddr{IP: net.ParseIP("38.11.173.12"), Port: 1080}
+	targetAddr := &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: 443}
+
+	socksProxyDialDown := &net.OpError{
+		Op:  "socks connect",
+		Net: "tcp",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Addr: proxyAddr, Err: errors.New("connection refused")},
 	}
-	if isGlobalProxyDialFailure(errors.New("status 404: target not found")) {
-		t.Fatal("ordinary target failure must not be treated as proxy failure")
+	socksProxyAuthErr := &net.OpError{
+		Op:     "socks connect",
+		Net:    "tcp",
+		Source: proxyAddr,
+		Addr:   targetAddr,
+		Err:    errors.New("username/password authentication failed"),
+	}
+	socksTargetRefused := &net.OpError{
+		Op:     "socks connect",
+		Net:    "tcp",
+		Source: proxyAddr,
+		Addr:   targetAddr,
+		Err:    errors.New("unknown error connection refused"),
+	}
+	socksTargetUnreachable := &net.OpError{
+		Op:     "socks connect",
+		Net:    "tcp",
+		Source: proxyAddr,
+		Addr:   targetAddr,
+		Err:    errors.New("unknown error host unreachable"),
+	}
+	httpProxyDialDown := &net.OpError{Op: "dial", Net: "tcp", Addr: proxyAddr, Err: errors.New("i/o timeout")}
+	targetDialDown := &net.OpError{Op: "dial", Net: "tcp", Addr: targetAddr, Err: errors.New("connection refused")}
+	recordingProxyDown := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8788}, Err: errors.New("connection refused")}
+	proxyDNSErr := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "proxy.corp.internal", Err: "no such host"}}
+	targetDNSErr := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Name: "target.example", Err: "no such host"}}
+
+	for _, tc := range []struct {
+		name  string
+		proxy string
+		err   error
+		want  bool
+	}{
+		{"socks proxy dial failed", proxy, socksProxyDialDown, true},
+		{"url.Error wrapping socks proxy dial", proxy, &url.Error{Op: "Get", URL: "https://target.example", Err: socksProxyDialDown}, true},
+		{"socks proxy auth rejected", proxy, socksProxyAuthErr, true},
+		{"socks target refused (proxy alive)", proxy, socksTargetRefused, false},
+		{"socks target host unreachable (proxy alive)", proxy, socksTargetUnreachable, false},
+		{"direct tcp dial to proxy failed", proxy, httpProxyDialDown, true},
+		{"target dial refused is not proxy", proxy, targetDialDown, false},
+		{"recording proxy dial refused is not egress proxy", proxy, recordingProxyDown, false},
+		{"proxy hostname DNS failure", "socks5://proxy.corp.internal:1080", proxyDNSErr, true},
+		{"target hostname DNS failure", "socks5://proxy.corp.internal:1080", targetDNSErr, false},
+		{"http proxyconnect failure", "http://38.11.173.12:8080", errors.New("proxyconnect tcp: dial tcp 38.11.173.12:8080: i/o timeout"), true},
+		{"http 407 proxy auth required", "http://38.11.173.12:8080", errors.New("Proxy Authentication Required"), true},
+		{"plain target 404", proxy, errors.New("status 404: target not found"), false},
+		{"target unexpected EOF", proxy, errors.New(`Get "https://target.example/x": unexpected EOF`), false},
+		{"bash syntax unexpected EOF text", proxy, errors.New("bash: -c: line 1: unexpected EOF while looking for matching `''"), false},
+		{"scanner socks text", proxy, errors.New("found socks4://10.0.0.1:1080 connection refused"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isGlobalProxyDialFailure(tc.err, tc.proxy); got != tc.want {
+				t.Fatalf("isGlobalProxyDialFailure(%v, %q) = %v, want %v", tc.err, tc.proxy, got, tc.want)
+			}
+		})
+	}
+	if !isSocksTargetReply(socksTargetUnreachable, proxy) {
+		t.Fatal("expected SOCKS5 host unreachable reply to be recognized as target-side reply")
+	}
+	if isSocksTargetReply(socksProxyDialDown, proxy) {
+		t.Fatal("proxy dial failure must not be treated as SOCKS5 target reply")
+	}
+}
+
+func TestConfirmProxyUnavailableSingleflightAndTTL(t *testing.T) {
+	m := &Manager{globalProxy: "socks5://38.11.173.12:1080"}
+	s := &Server{m: m, ctx: context.Background()}
+
+	var probes atomic.Int64
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	s.proxyProbe = func(context.Context, string, string, []string, time.Duration) egressProbeResult {
+		probes.Add(1)
+		once.Do(func() { close(started) })
+		<-release
+		return egressProbeResult{OK: true, ExitIP: "203.0.113.7"}
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	results := make([]bool, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = s.confirmProxyUnavailable(m.globalProxy).OK
+		}(i)
+	}
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("singleflight probe calls = %d, want 1", got)
+	}
+	for i, ok := range results {
+		if !ok {
+			t.Fatalf("worker %d saw OK=false, want true", i)
+		}
+	}
+	// Immediate follow-up within TTL must reuse the cached result.
+	if res := s.confirmProxyUnavailable(m.globalProxy); !res.OK {
+		t.Fatalf("cached probe result = %+v, want OK=true", res)
+	}
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("TTL cache missed: probe calls = %d, want 1", got)
+	}
+}
+
+func TestHandleProxyFailureNoDuplicateProbeWithPool(t *testing.T) {
+	m := &Manager{
+		globalProxy: "http://38.11.173.12:8080",
+		proxyPool: &proxyPoolState{
+			active: "a",
+			entries: []proxyPoolEntry{{
+				ProxyPoolEntry: ProxyPoolEntry{ID: "a", Enabled: true, Health: "healthy"},
+				RawURL:         "http://38.11.173.12:8080",
+			}},
+		},
+	}
+	s := &Server{m: m, ctx: context.Background(), proxyPoolWake: make(chan struct{}, 1)}
+	var probes atomic.Int64
+	s.proxyProbe = func(context.Context, string, string, []string, time.Duration) egressProbeResult {
+		probes.Add(1)
+		return egressProbeResult{Error: "proxy down"}
+	}
+	// Pre-populate cooldown so pauseProxyTask (which needs pg) is not invoked;
+	// we specifically verify that handleProxyFailure + pool failure only probes once.
+	s.proxyPauseLastAt = time.Now()
+	s.handleProxyFailure("42", errors.New("proxyconnect tcp: connection refused"))
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("handleProxyFailure with pool probed %d times, want 1", got)
+	}
+}
+
+func TestAllowProxyPauseCooldown(t *testing.T) {
+	s := &Server{}
+	if !s.allowProxyPause() {
+		t.Fatal("first proxy pause must be allowed")
+	}
+	if s.allowProxyPause() {
+		t.Fatal("second proxy pause inside cooldown must be suppressed")
+	}
+	s.proxyPauseMu.Lock()
+	s.proxyPauseLastAt = time.Now().Add(-proxyPauseCooldown - time.Second)
+	s.proxyPauseMu.Unlock()
+	if !s.allowProxyPause() {
+		t.Fatal("proxy pause after cooldown elapsed must be allowed")
+	}
+}
+
+func TestTaskUsesGlobalProxyAndSkipsProbeForOverriddenRoutes(t *testing.T) {
+	m := &Manager{globalProxy: "http://38.11.173.12:8080"}
+	s := &Server{
+		m:   m,
+		ctx: context.Background(),
+		proxyRoutes: &proxyRouteRuntime{
+			routes: map[string]ContainerProxyRoute{
+				"task:1": {Scope: "task", OwnerID: "1", Mode: "direct"},
+				"task:2": {Scope: "task", OwnerID: "2", Mode: "proxy", ProxyURL: "http://10.0.0.2:8080"},
+				"task:3": {Scope: "task", OwnerID: "3", Mode: "inherit"},
+				"task:4": {Scope: "task", OwnerID: "4", Mode: "pool"},
+			},
+		},
+	}
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"1", false}, // direct
+		{"2", false}, // dedicated custom proxy
+		{"3", true},  // explicit inherit
+		{"4", true},  // pool
+		{"5", true},  // default (no override)
+	} {
+		if got := s.taskUsesGlobalProxy(tc.id); got != tc.want {
+			t.Errorf("taskUsesGlobalProxy(%q) = %v, want %v", tc.id, got, tc.want)
+		}
+	}
+
+	var probes atomic.Int64
+	s.proxyProbe = func(context.Context, string, string, []string, time.Duration) egressProbeResult {
+		probes.Add(1)
+		return egressProbeResult{Error: "down"}
+	}
+	downErr := errors.New("proxyconnect tcp: connection refused")
+	s.handleProxyFailure("1", downErr)
+	s.handleProxyFailure("2", downErr)
+	s.handleProxyToolFailure(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 1}), downErr)
+	s.handleProxyToolFailure(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 2}), downErr)
+	if got := probes.Load(); got != 0 {
+		t.Fatalf("direct/custom-proxy tasks triggered %d global probe(s), want 0", got)
+	}
+
+	// Verify eligibleGlobalProxyTasks filters out direct, custom proxy, paused,
+	// and terminal tasks, keeping only running inherit/pool tasks.
+	makeTask := func(id, status string, paused bool) *Task {
+		tk := &Task{ID: id}
+		tk.updateLifecycle(func(st *taskLifecycleState) {
+			st.Status = status
+			st.Paused = paused
+		})
+		return tk
+	}
+	m.tasks = map[string]*Task{
+		"1": makeTask("1", "running", false),
+		"2": makeTask("2", "running", false),
+		"3": makeTask("3", "running", false),
+		"4": makeTask("4", "running", false),
+		"5": makeTask("5", "running", false),
+		"6": makeTask("6", "running", true),
+		"7": makeTask("7", "done", false),
+	}
+	eligible := s.eligibleGlobalProxyTasks()
+	gotIDs := map[string]bool{}
+	for _, tk := range eligible {
+		gotIDs[tk.ID] = true
+	}
+	for _, wantID := range []string{"3", "4", "5"} {
+		if !gotIDs[wantID] {
+			t.Fatalf("eligibleGlobalProxyTasks missing global-proxy task %s: %v", wantID, gotIDs)
+		}
+	}
+	for _, excludedID := range []string{"1", "2", "6", "7"} {
+		if gotIDs[excludedID] {
+			t.Fatalf("eligibleGlobalProxyTasks included non-eligible task %s: %v", excludedID, gotIDs)
+		}
+	}
+
+	// When only direct/custom-proxy tasks exist, a traffic failure must not
+	// pause anything or consume the pause cooldown.
+	m.tasks = map[string]*Task{
+		"1": makeTask("1", "running", false),
+		"2": makeTask("2", "running", false),
+	}
+	s.handleProxyTrafficFailure(downErr)
+	if !s.proxyPauseLastAt.IsZero() {
+		t.Fatal("handleProxyTrafficFailure consumed pause cooldown when no global-proxy task was eligible")
+	}
+}
+
+func TestUnifiedRunProxyProbeReceivesServerContextAndCancels(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{globalProxy: "http://38.11.173.12:8080"}
+	s := &Server{m: m, ctx: ctx}
+
+	var gotCtxs []context.Context
+	var mu sync.Mutex
+	s.proxyProbe = func(pctx context.Context, _ string, _ string, _ []string, _ time.Duration) egressProbeResult {
+		mu.Lock()
+		gotCtxs = append(gotCtxs, pctx)
+		mu.Unlock()
+		return egressProbeResult{OK: true}
+	}
+
+	downErr := errors.New("proxyconnect tcp: connection refused")
+	s.handleProxyTrafficFailure(downErr)
+	// Clear TTL cache so handleProxyToolFailure runs a second probe through runProxyProbe.
+	s.proxyGateMu.Lock()
+	s.proxyGateAt = time.Time{}
+	s.proxyGateMu.Unlock()
+	s.handleProxyToolFailure(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 9}), downErr)
+
+	if len(gotCtxs) != 2 {
+		t.Fatalf("got %d probe ctxs, want 2", len(gotCtxs))
+	}
+	for i, c := range gotCtxs {
+		if c != ctx {
+			t.Fatalf("probe %d received ctx=%v, want server ctx", i, c)
+		}
+	}
+
+	// Verify real probeEgress honors server shutdown cancellation and never
+	// returns OK=false to pause tasks while shutting down.
+	s.proxyProbe = nil
+	s.proxyGateMu.Lock()
+	s.proxyGateAt = time.Time{}
+	s.proxyGateMu.Unlock()
+	cancel()
+	start := time.Now()
+	res := s.confirmProxyUnavailable(m.globalProxy)
+	if !res.OK {
+		t.Fatalf("canceled server shutdown probe returned OK=false: %+v", res)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("canceled server shutdown probe took %v, expected immediate return", time.Since(start))
+	}
+}
+
+func TestProbeEgressEchoHiccupVsDeadProxy(t *testing.T) {
+	// Echo endpoint returning HTTP 429 through an otherwise healthy proxy:
+	// probeEgress still reports OK=false (no IP for manual UI test) while
+	// marking proxyAlive=true so automatic confirmation on default probes does
+	// not falsely pause tasks.
+	echo429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+	}))
+	defer echo429.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp, err := http.Get(r.URL.String())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+
+	res := probeEgress(context.Background(), proxy.URL, "", []string{echo429.URL}, 3*time.Second)
+	if res.OK {
+		t.Fatalf("probeEgress on HTTP 429 must report OK=false for UI, got %+v", res)
+	}
+	if !res.proxyAlive {
+		t.Fatalf("probeEgress on HTTP 429 via healthy proxy should mark proxyAlive=true: %+v", res)
+	}
+
+	// Automatic confirmation without a custom egress_probe_url treats proxyAlive
+	// as healthy (no false pause).
+	s := &Server{
+		m:   &Manager{globalProxy: proxy.URL},
+		ctx: context.Background(),
+		proxyProbe: func(ctx context.Context, proxyRaw, ca string, _ []string, timeout time.Duration) egressProbeResult {
+			return probeEgress(ctx, proxyRaw, ca, []string{echo429.URL}, timeout)
+		},
+	}
+	if conf := s.confirmProxyUnavailable(proxy.URL); !conf.OK {
+		t.Fatalf("confirmProxyUnavailable treated echo-site 429 as dead proxy: %+v", conf)
+	}
+
+	// Genuinely dead proxy must still report OK=false and proxyAlive=false.
+	deadRes := probeEgress(context.Background(), "socks5://127.0.0.1:1", "", []string{"http://example.invalid/ip"}, 2*time.Second)
+	if deadRes.OK || deadRes.proxyAlive {
+		t.Fatalf("dead proxy must report OK=false and proxyAlive=false: %+v", deadRes)
+	}
+}
+
+func TestProxyTrafficFailureRespectsPerTaskRoutesCooldownAndChat(t *testing.T) {
+	m := proxyTestManager(t)
+	s := newAdmissionTestServer(m, nil)
+	m.SetTaskControlMutex(&s.concMu)
+	m.globalProxy = "socks5://38.11.173.12:1080"
+
+	inheritTask, err := m.CreateTask("inherit global proxy", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directTask, err := m.CreateTask("direct task", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customTask, err := m.CreateTask("custom proxy task", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.DeleteTask(inheritTask.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(directTask.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(customTask.ID, DeleteTaskOptions{})
+	}()
+
+	s.proxyRoutes = &proxyRouteRuntime{
+		routes: map[string]ContainerProxyRoute{
+			"task:" + directTask.ID: {Scope: "task", OwnerID: directTask.ID, Mode: "direct"},
+			"task:" + customTask.ID: {Scope: "task", OwnerID: customTask.ID, Mode: "proxy", ProxyURL: "http://10.0.0.9:8080"},
+		},
+	}
+
+	var chatCanceled atomic.Bool
+	s.chatCancel[inheritTask.ID] = func(error) { chatCanceled.Store(true) }
+
+	var probes atomic.Int64
+	s.proxyProbe = func(context.Context, string, string, []string, time.Duration) egressProbeResult {
+		probes.Add(1)
+		return egressProbeResult{Error: "全部探测地址均失败"}
+	}
+
+	// 1. Target-side EOF error must not probe or pause any task.
+	s.handleProxyTrafficFailure(errors.New(`Get "https://target.example/x": unexpected EOF`))
+	if got := probes.Load(); got != 0 {
+		t.Fatalf("target-side error probed %d time(s), want 0", got)
+	}
+	if st := inheritTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("target-side error paused inherit task: %+v", st)
+	}
+
+	// 2. Real global proxy dial outage pauses ONLY inheritTask, keeps direct/custom
+	// running, and keeps Main Agent chat alive.
+	down := &net.OpError{
+		Op:  "socks connect",
+		Net: "tcp",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("38.11.173.12"), Port: 1080}, Err: errors.New("connection refused")},
+	}
+	s.handleProxyTrafficFailure(down)
+	if got := probes.Load(); got != 1 {
+		t.Fatalf("real outage probed %d time(s), want 1", got)
+	}
+	if st := inheritTask.lifecycleSnapshot(); !st.Paused || st.PauseReason != "paused_by_proxy" {
+		t.Fatalf("inherit task was not paused by proxy: %+v", st)
+	}
+	if st := directTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("direct task was falsely paused by global proxy outage: %+v", st)
+	}
+	if st := customTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("custom-proxy task was falsely paused by global proxy outage: %+v", st)
+	}
+	if chatCanceled.Load() {
+		t.Fatal("global proxy pause must not cancel Main Agent chat")
+	}
+
+	// 3. Explicit user pause on an already proxy-paused task cancels Main Agent chat.
+	if _, err := s.applyTaskControl(inheritTask, "pause"); err != nil {
+		t.Fatalf("explicit user pause failed: %v", err)
+	}
+	if !chatCanceled.Load() {
+		t.Fatal("explicit user pause on proxy-paused task must cancel Main Agent chat")
+	}
+
+	// 4. Cooldown suppresses repeated pauses on another eligible task.
+	extraTask, err := m.CreateTask("cooldown check", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(extraTask.ID, DeleteTaskOptions{}) }()
+	s.handleProxyTrafficFailure(down)
+	if st := extraTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("cooldown failed to suppress repeated pause: %+v", st)
+	}
+}
+
+func TestPauseAllProxyTasksSkipsDirectAndCustomProxyTasks(t *testing.T) {
+	m := proxyTestManager(t)
+	s := newAdmissionTestServer(m, nil)
+	m.SetTaskControlMutex(&s.concMu)
+	m.globalProxy = "http://38.11.173.12:8080"
+
+	inheritTask, err := m.CreateTask("pool inherit", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolTask, err := m.CreateTask("pool explicit", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directTask, err := m.CreateTask("pool direct", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customTask, err := m.CreateTask("pool custom", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.DeleteTask(inheritTask.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(poolTask.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(directTask.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(customTask.ID, DeleteTaskOptions{})
+	}()
+
+	s.proxyRoutes = &proxyRouteRuntime{
+		routes: map[string]ContainerProxyRoute{
+			"task:" + poolTask.ID:   {Scope: "task", OwnerID: poolTask.ID, Mode: "pool"},
+			"task:" + directTask.ID: {Scope: "task", OwnerID: directTask.ID, Mode: "direct"},
+			"task:" + customTask.ID: {Scope: "task", OwnerID: customTask.ID, Mode: "proxy", ProxyURL: "http://10.0.0.8:8080"},
+		},
+	}
+
+	s.pauseAllProxyTasks(errors.New("代理池暂无健康成员"))
+
+	if st := inheritTask.lifecycleSnapshot(); !st.Paused || st.PauseReason != "paused_by_proxy" {
+		t.Fatalf("inherit task not paused: %+v", st)
+	}
+	if st := poolTask.lifecycleSnapshot(); !st.Paused || st.PauseReason != "paused_by_proxy" {
+		t.Fatalf("pool task not paused: %+v", st)
+	}
+	if st := directTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("direct task was falsely paused: %+v", st)
+	}
+	if st := customTask.lifecycleSnapshot(); st.Paused {
+		t.Fatalf("custom-proxy task was falsely paused: %+v", st)
 	}
 }
 
