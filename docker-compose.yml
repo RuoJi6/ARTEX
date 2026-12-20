@@ -123,8 +123,10 @@ services:
     network_mode: none
     cap_drop:
       - ALL
+    # chown -R 之后 /app/data 已属 ARTEX_RUN_AS，root 写入 .artex-owner 需要 DAC_OVERRIDE。
     cap_add:
       - CHOWN
+      - DAC_OVERRIDE
       - DAC_READ_SEARCH
     restart: "no"
 
