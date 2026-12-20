@@ -292,7 +292,7 @@ func unwrapScriptCall(args []*syntax.Word) ([]*syntax.Word, string, bool) {
 // Capture literal files created by a top-level `cat > file <<'EOF'` before a
 // later interpreter call. These files do not exist yet during approval, and an
 // existing on-disk version would be stale. Other writes remain explicitly opaque.
-func generatedScriptWrites(stmt *syntax.Stmt, args []*syntax.Word, dir string, topLevel bool, generated map[string]scriptReference, allowSed bool) []scriptReference {
+func generatedScriptWrites(fsys *scriptFS, stmt *syntax.Stmt, args []*syntax.Word, dir string, topLevel bool, generated map[string]scriptReference, allowSed bool) []scriptReference {
 	var writes []scriptReference
 	var input *syntax.Redirect
 	appendOutput := false
@@ -330,7 +330,7 @@ func generatedScriptWrites(stmt *syntax.Stmt, args []*syntax.Word, dir string, t
 		}
 	}
 	if allowSed && len(writes) == 1 && outputs == 1 && inputs == 0 && !appendOutput && topLevel && !stmt.Background {
-		content, problem, known := generatedSedSnapshot(stmt, args, dir, writes[0].path, generated)
+		content, problem, known := generatedSedSnapshot(fsys, stmt, args, dir, writes[0].path, generated)
 		if known {
 			writes[0].problem = ""
 			writes[0].inline = true
@@ -418,7 +418,7 @@ func generatedScriptWrites(stmt *syntax.Stmt, args []*syntax.Word, dir string, t
 			if !filepath.IsAbs(writes[0].path) {
 				return writes
 			}
-			old, err := readScript(writes[0].path)
+			old, err := fsys.readScript(writes[0].path)
 			if err != nil && !os.IsNotExist(err) {
 				writes[0].problem = "脚本追加前内容无法读取：" + err.Error()
 				return writes

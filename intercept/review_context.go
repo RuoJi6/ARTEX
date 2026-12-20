@@ -49,18 +49,24 @@ type ReviewInput struct {
 
 type reviewContextKey struct{}
 type reviewEnvironment struct {
-	workingDir string
-	background ReviewBackground
+	workingDir    string
+	containerRoot string
+	hostRoot      string
+	background    ReviewBackground
 }
 
 // WithReviewContext explicitly binds the permitted background for one run. Never
 // fall back to the raw turn transcript: it may contain the full scheduler prompt.
 // This is application wiring, not a model-callable tool.
 func WithReviewContext(ctx context.Context, workingDir string, background ReviewBackground) context.Context {
-	return context.WithValue(ctx, reviewContextKey{}, reviewEnvironment{workingDir, background})
+	return context.WithValue(ctx, reviewContextKey{}, reviewEnvironment{
+		workingDir: workingDir,
+		background: background,
+	})
 }
 
-// WithReviewWorkingDirectory preserves only explicitly selected background.
+// WithReviewWorkingDirectory preserves only explicitly selected background and
+// any sandbox workspace root mapping.
 // Chat runs can be human-initiated or scheduled, so the Agent must not infer
 // message provenance from the text it receives.
 func WithReviewWorkingDirectory(ctx context.Context, workingDir string) context.Context {
@@ -69,13 +75,34 @@ func WithReviewWorkingDirectory(ctx context.Context, workingDir string) context.
 	return context.WithValue(ctx, reviewContextKey{}, env)
 }
 
+// WithReviewWorkspaceRoot binds a sandbox container-to-host workspace root
+// mapping (for example "/workspace" -> "/app/data/tasks/127") into the review
+// context while preserving workingDir and background. Passing an empty
+// containerRoot or hostRoot clears the mapping.
+func WithReviewWorkspaceRoot(ctx context.Context, containerRoot, hostRoot string) context.Context {
+	env, _ := ctx.Value(reviewContextKey{}).(reviewEnvironment)
+	c := normalizeContainerRoot(containerRoot)
+	h := normalizeHostRoot(hostRoot)
+	if c == "" || h == "" {
+		env.containerRoot = ""
+		env.hostRoot = ""
+	} else {
+		env.containerRoot = c
+		env.hostRoot = h
+	}
+	return context.WithValue(ctx, reviewContextKey{}, env)
+}
+
 func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessage) (ReviewInput, error) {
 	if !json.Valid(arguments) {
 		return ReviewInput{}, fmt.Errorf("工具参数不是有效 JSON")
 	}
 	in := ReviewInput{Version: 5, Tool: tool, Arguments: append(json.RawMessage(nil), arguments...)}
+	var containerRoot, hostRoot string
 	if env, ok := ctx.Value(reviewContextKey{}).(reviewEnvironment); ok {
 		in.WorkingDir = env.workingDir
+		containerRoot = env.containerRoot
+		hostRoot = env.hostRoot
 		background := env.background
 		if background.Source == BackgroundUserMessage && strings.TrimSpace(background.Text) != "" {
 			var cut bool
@@ -84,6 +111,6 @@ func BuildReviewInput(ctx context.Context, tool string, arguments json.RawMessag
 			in.Background = &background
 		}
 	}
-	in.Scripts, in.ScriptCaptureStatus = captureScripts(in.WorkingDir, tool, arguments)
+	in.Scripts, in.ScriptCaptureStatus = captureScripts(in.WorkingDir, containerRoot, hostRoot, tool, arguments)
 	return in, nil
 }

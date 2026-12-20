@@ -17,7 +17,7 @@ var pythonModuleName = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_]
 
 // Find module entry sources from the interpreter's filesystem layout. Never
 // execute Python, import the requested module, or run site/startup hooks.
-func pythonModuleReferences(name, module, dir string, args, wrapperArgs []*syntax.Word, call *syntax.CallExpr, generated map[string]scriptReference, constants map[string]shellConstant) []scriptReference {
+func pythonModuleReferences(fsys *scriptFS, name, module, dir string, args, wrapperArgs []*syntax.Word, call *syntax.CallExpr, generated map[string]scriptReference, constants map[string]shellConstant) []scriptReference {
 	problem := func(message string) []scriptReference { return []scriptReference{{problem: message}} }
 	if !pythonModuleName.MatchString(module) {
 		return problem("Python 模块名称无法静态解析")
@@ -192,7 +192,7 @@ func pythonModuleReferences(name, module, dir string, args, wrapperArgs []*synta
 	addRoot(library)
 	venv := false
 	includeSystem := true
-	if config, err := readScript(filepath.Join(prefix, "pyvenv.cfg")); err == nil {
+	if config, err := fsys.readScript(filepath.Join(prefix, "pyvenv.cfg")); err == nil {
 		venv = true
 		includeSystem = false
 		for _, line := range strings.Split(string(config), "\n") {
@@ -213,26 +213,26 @@ func pythonModuleReferences(name, module, dir string, args, wrapperArgs []*synta
 			addRoot(filepath.Join(library, "site-packages"))
 			// Debian's system interpreter adds dist-packages; a /usr/local Python
 			// does not inherit those paths merely because they exist.
-			if site, err := readScript(filepath.Join(library, "site.py")); err == nil && strings.Contains(string(site), "dist-packages") {
+			if site, err := fsys.readScript(filepath.Join(library, "site.py")); err == nil && strings.Contains(string(site), "dist-packages") {
 				addRoot(filepath.Join("/usr/local/lib", "python"+version[1], "dist-packages"))
 				addRoot(filepath.Join(base, "lib", "python3", "dist-packages"))
 				addRoot(filepath.Join(library, "dist-packages"))
 			}
 		}
 	}
-	refs, err := moduleEntryReferences(module, roots, generated)
+	refs, err := moduleEntryReferences(fsys, module, roots, generated)
 	if err != nil {
 		return problem(err.Error())
 	}
 	return refs
 }
 
-func moduleEntryReferences(module string, roots []string, generated map[string]scriptReference) ([]scriptReference, error) {
+func moduleEntryReferences(fsys *scriptFS, module string, roots []string, generated map[string]scriptReference) ([]scriptReference, error) {
 	exists := func(path string) bool {
 		if _, ok := generated[path]; ok {
 			return true
 		}
-		info, err := os.Stat(path)
+		info, err := fsys.stat(path)
 		return err == nil && info.Mode().IsRegular()
 	}
 	reference := func(path string) scriptReference {
