@@ -289,11 +289,16 @@ type Manager struct {
 	taskStateMu         sync.Mutex
 	controlMu           *sync.Mutex // Server's admission/task-control mutex, when attached.
 	mu                  sync.RWMutex
-	tasks               map[string]*Task
-	workerConfigChanged func()
-	active              string
-	trafficOn           bool // 流量捕获开关（默认关；settings.traffic_capture）
-	llmRecOn            bool // LLM 录制开关（默认关；settings.llm_record）
+	tasks                     map[string]*Task
+	workerConfigChanged       func()
+	taskTerminal              func(taskID, status string)
+	active                    string
+	trafficOn                 bool // 流量捕获开关（默认关；settings.traffic_capture）
+	llmRecOn                  bool // LLM 录制开关（默认关；settings.llm_record）
+	llmPoolOn                 bool // LLM 轮询开关（默认关；settings.llm_pool_enabled）
+	llmPoolOnLoaded           bool
+	llmPoolBindFallback       bool // 绑定配置失败回落轮询链开关（默认关；settings.llm_pool_bind_fallback）
+	llmPoolBindFallbackLoaded bool
 	// 联网搜索开关与来源（默认关；settings.web_search_*）。brave-free 需要 braveKey；tavily 需要 tavilyKey。
 	// webSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关。
 	webSearchOn      bool
@@ -329,6 +334,23 @@ func (m *Manager) notifyWorkerConfigChanged() {
 	m.mu.RUnlock()
 	if callback != nil {
 		callback()
+	}
+}
+
+// SetTaskTerminalCallback installs a callback invoked after a task commits a
+// terminal status (done/failed/timeout), outside Manager locks.
+func (m *Manager) SetTaskTerminalCallback(callback func(taskID, status string)) {
+	m.mu.Lock()
+	m.taskTerminal = callback
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyTaskTerminal(taskID, status string) {
+	m.mu.RLock()
+	callback := m.taskTerminal
+	m.mu.RUnlock()
+	if callback != nil {
+		callback(taskID, status)
 	}
 }
 
@@ -510,6 +532,9 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 // Workers returns the configured concurrent work-agent count (default 3),
 // capped at the supported maximum even for settings saved by older versions.
 func (m *Manager) Workers() int {
+	if m == nil || m.pg == nil {
+		return defaultWorkers
+	}
 	v, ok, err := m.pg.GetSetting(settingWorkers)
 	if err != nil || !ok {
 		return defaultWorkers
@@ -525,6 +550,9 @@ func (m *Manager) Workers() int {
 }
 
 func (m *Manager) WorkerPools() []WorkerPool {
+	if m == nil || m.pg == nil {
+		return []WorkerPool{}
+	}
 	v, ok, err := m.pg.GetSetting(settingWorkerPools)
 	if err != nil || !ok || strings.TrimSpace(v) == "" {
 		return []WorkerPool{}
@@ -692,6 +720,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
+	// LLM 轮询与绑定兜底开关（默认关），写入时同步更新内存缓存避免热路径查库。
+	m.llmPoolOn = pg.GetBool(settingLLMPoolOn, false)
+	m.llmPoolOnLoaded = true
+	m.llmPoolBindFallback = pg.GetBool(settingLLMPoolBindFallback, false)
+	m.llmPoolBindFallbackLoaded = true
 	// Load persisted web-search config (default: off, ddgs).
 	m.webSearchOn = pg.GetBool(settingWebSearchOn, false)
 	if v, ok, _ := pg.GetSetting(settingWebSearchBackend); ok && v != "" {
@@ -790,30 +823,82 @@ func (m *Manager) SetNoaCompaction(on bool) error {
 // settings.llm_pool_enabled). Read when the provider chain is built (applyLLM),
 // so a change requires a rebuild — putSettings does that.
 func (m *Manager) LLMPoolEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	if m.llmPoolOnLoaded {
+		on := m.llmPoolOn
+		m.mu.RUnlock()
+		return on
+	}
+	m.mu.RUnlock()
 	if m.pg == nil {
 		return false
 	}
-	return m.pg.GetBool(settingLLMPoolOn, false)
+	on := m.pg.GetBool(settingLLMPoolOn, false)
+	m.mu.Lock()
+	if !m.llmPoolOnLoaded {
+		m.llmPoolOn = on
+		m.llmPoolOnLoaded = true
+	}
+	on = m.llmPoolOn
+	m.mu.Unlock()
+	return on
 }
 
-// SetLLMPoolEnabled persists the failover toggle. Callers rebuild agents
-// (applyLLM) afterwards so it takes effect.
-func (m *Manager) SetLLMPoolEnabled(on bool) error { return m.pg.SetBool(settingLLMPoolOn, on) }
+// SetLLMPoolEnabled persists the failover toggle and updates the in-memory cache.
+// Callers rebuild agents (applyLLM) afterwards so it takes effect.
+func (m *Manager) SetLLMPoolEnabled(on bool) error {
+	if err := m.pg.SetBool(settingLLMPoolOn, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.llmPoolOn = on
+	m.llmPoolOnLoaded = true
+	m.mu.Unlock()
+	return nil
+}
 
 // LLMPoolBindFallback reports whether an agent/task that is BOUND to a specific
 // profile still falls back to the chain when that profile fails (默认关：绑定即
 // 独占，失败即失败). Only meaningful while LLMPoolEnabled.
 func (m *Manager) LLMPoolBindFallback() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	if m.llmPoolBindFallbackLoaded {
+		on := m.llmPoolBindFallback
+		m.mu.RUnlock()
+		return on
+	}
+	m.mu.RUnlock()
 	if m.pg == nil {
 		return false
 	}
-	return m.pg.GetBool(settingLLMPoolBindFallback, false)
+	on := m.pg.GetBool(settingLLMPoolBindFallback, false)
+	m.mu.Lock()
+	if !m.llmPoolBindFallbackLoaded {
+		m.llmPoolBindFallback = on
+		m.llmPoolBindFallbackLoaded = true
+	}
+	on = m.llmPoolBindFallback
+	m.mu.Unlock()
+	return on
 }
 
-// SetLLMPoolBindFallback persists the bound-profile fallback toggle. Callers
-// rebuild agents (applyLLM) afterwards.
+// SetLLMPoolBindFallback persists the bound-profile fallback toggle and updates
+// the in-memory cache. Callers rebuild agents (applyLLM) afterwards.
 func (m *Manager) SetLLMPoolBindFallback(on bool) error {
-	return m.pg.SetBool(settingLLMPoolBindFallback, on)
+	if err := m.pg.SetBool(settingLLMPoolBindFallback, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.llmPoolBindFallback = on
+	m.llmPoolBindFallbackLoaded = true
+	m.mu.Unlock()
+	return nil
 }
 
 // WebSearch returns the current web-search config: whether it is enabled, the
@@ -1462,6 +1547,9 @@ func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activePr
 
 // LoadExisting rebuilds in-memory task handles from the PG task registry.
 func (m *Manager) LoadExisting() []*Task {
+	if m == nil || m.pg == nil {
+		return nil
+	}
 	pts, err := m.pg.ListTasks()
 	if err != nil {
 		log.Printf("[manager] reload: %v", err)
@@ -1868,6 +1956,9 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 // StartTaskRunSegment records the start of actual execution, once the engine
 // has admitted a task and is about to run planner/worker work.
 func (m *Manager) StartTaskRunSegment(id string) error {
+	if m == nil || m.pg == nil {
+		return nil
+	}
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -2020,6 +2111,12 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	if status != "timeout" {
 		reason = ""
 	}
+	notifyTerminal := false
+	defer func() {
+		if notifyTerminal {
+			m.notifyTaskTerminal(id, status)
+		}
+	}()
 
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
@@ -2054,6 +2151,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	m.mu.Unlock()
 	if pgdb.IsTerminal(status) {
+		notifyTerminal = true
 		if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 			mgr.RequestIdleStop(sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: id})
 		}
@@ -2066,6 +2164,13 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
+	notifyTerminal := false
+	defer func() {
+		if notifyTerminal {
+			m.notifyTaskTerminal(id, status)
+		}
+	}()
+
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -2102,6 +2207,9 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 		})
 	}
 	m.mu.Unlock()
+	if pgdb.IsTerminal(status) {
+		notifyTerminal = true
+	}
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 		target := sandbox.Target{Scope: sandbox.ScopeTask, OwnerID: id}
 		if pgdb.IsTerminal(status) {

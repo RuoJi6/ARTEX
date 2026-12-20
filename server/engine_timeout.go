@@ -149,7 +149,7 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1)
 	e.deleteMu.RUnlock()
-	runTaskRoutine(rt, func(loopCtx context.Context) {
+	e.runTaskRoutine(t.ID, rt, func(loopCtx context.Context) {
 		defer func() {
 			// A terminal task may be revived while this routine is returning. Only
 			// remove our own marker, then ensure that revival has a coordinator.

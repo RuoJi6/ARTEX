@@ -382,13 +382,12 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 	}
 	go newScheduler(s).Run(s.ctx)
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Restore every active task that had already been admitted before shutdown.
+	// Paused tasks stay stopped until explicitly resumed (startAdmittedTask calls
+	// engine.Run); queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if !lifecycle.Queued && !lifecycle.Paused && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1639,9 +1638,12 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
-	// 排队中的任务:仅设为活跃可查看,不启动引擎(维持并发上限,由 reconcile 补位)。
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+	// 排队中/已暂停/已终态任务:仅设为活跃可查看,不启动引擎循环。
+	if t, ok := s.m.Task(req.ID); ok {
+		lifecycle := t.lifecycleSnapshot()
+		if !lifecycle.Queued && !lifecycle.Paused && !s.engine.IsPaused(t.ID) && !isTerminalStatus(lifecycle.Status) {
+			s.engine.Run(s.ctx, t)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
