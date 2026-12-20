@@ -538,6 +538,17 @@ func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
 	return s.llmProv, s.llmCfg, true
 }
 
+// agentBindingReady reports whether an agent role has a usable bound profile
+// without constructing a failover pool wrapper.
+func (s *Server) agentBindingReady(agentKey string) bool {
+	id := s.effectiveProfileForAgent(agentKey, nil)
+	if id == nil {
+		return false
+	}
+	_, _, ok := s.providerForProfile(*id)
+	return ok
+}
+
 // taskRuntimeAvailable reports whether every listed role can resolve a provider
 // under the runtime precedence in current(): the role's own binding first, then
 // the task chain, then global. An exhausted chain is a hard stop for unbound
@@ -555,11 +566,11 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	} else {
 		_, _, unboundReady = s.globalProvider()
 	}
+	if unboundReady {
+		return true
+	}
 	for _, key := range agentKeys {
-		if _, _, ok := s.agentBindingProvider(key); ok {
-			continue
-		}
-		if !unboundReady {
+		if !s.agentBindingReady(key) {
 			return false
 		}
 	}
@@ -624,6 +635,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	bundle := &taskAgentBundle{
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},
+	}
+	if s.taskAgents == nil {
+		s.taskAgents = map[string]*taskAgentBundle{}
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle

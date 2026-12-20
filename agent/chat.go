@@ -143,10 +143,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		defer sbMgr.Release(sbTarget)
 		ctx = sandbox.WithTarget(ctx, sbTarget)
 		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		ctx = intercept.WithReviewWorkspaceRoot(ctx, sandbox.ContainerWorkDir, hostRoot)
 		base = wrapSandboxFileTools(base, hostRoot, "")
 		displayWorkDir = sandbox.ContainerWorkDir
 		displayDataDir = sandbox.ContainerWorkDir
 	} else {
+		ctx = intercept.WithReviewWorkspaceRoot(ctx, "", "")
 		tmpDir = ensureTmpDir(sessionWorkDir)
 		base = wrapLocalFileTools(base, sessionWorkDir, "")
 	}

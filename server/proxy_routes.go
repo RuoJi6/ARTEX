@@ -155,6 +155,34 @@ func (s *Server) resolveRouteEffectiveRawURL(r ContainerProxyRoute) string {
 	}
 }
 
+// taskUsesGlobalProxy reports whether taskID's effective proxy route inherits
+// the global proxy (or follows the active global proxy pool). Tasks pinned to
+// "direct" or a dedicated custom "proxy" must not be paused by global proxy
+// failures.
+func (s *Server) taskUsesGlobalProxy(taskID string) bool {
+	if s == nil || s.m == nil || strings.TrimSpace(s.m.GlobalProxy()) == "" {
+		return false
+	}
+	s.cfgMu.Lock()
+	rt := s.proxyRoutes
+	s.cfgMu.Unlock()
+	if rt == nil {
+		return true
+	}
+	rt.mu.RLock()
+	r, ok := rt.routes["task:"+strings.TrimSpace(taskID)]
+	rt.mu.RUnlock()
+	if !ok {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Mode)) {
+	case "direct", "proxy":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *Server) resolveContainerUpstream(src traffic.SourceIdentity) (*url.URL, bool) {
 	if src.Scope == "" || src.OwnerID == "" {
 		return nil, false

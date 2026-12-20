@@ -948,4 +948,56 @@ ENV
 )
 pass "git pull conflict auto-backup and overwrite for managed deploy scripts (preserving source & diverged commits)"
 
+# 14. artex-perms and artex capability / isolation invariants (#291)
+(
+  compose_service_block() {
+    awk -v svc="$1" '
+      /^services:[[:space:]]*$/ { in_services=1; next }
+      in_services && /^[a-zA-Z0-9_-]+:[[:space:]]*$/ { in_services=0; in_svc=0 }
+      in_services && $0 ~ ("^  " svc ":[[:space:]]*$") { in_svc=1; next }
+      in_svc && /^  [a-zA-Z0-9_-]+:[[:space:]]*$/ { in_svc=0 }
+      in_svc { print }
+    ' "$REPO_ROOT/docker-compose.yml"
+  }
+  compose_service_list() {
+    compose_service_block "$1" | awk -v key="$2" '
+      $0 ~ ("^    " key ":[[:space:]]*$") { in_key=1; next }
+      in_key && /^    [a-zA-Z0-9_-]+:/ { in_key=0 }
+      in_key && /^[[:space:]]*-[[:space:]]+/ {
+        line=$0
+        sub(/^[[:space:]]*-[[:space:]]+/, "", line)
+        sub(/[[:space:]]*#.*$/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        print line
+      }
+    '
+  }
+
+  perms_cap_drop="$(compose_service_list artex-perms cap_drop)"
+  assert_eq "$perms_cap_drop" "ALL" "artex-perms must retain cap_drop: [ALL]"
+
+  perms_cap_add="$(compose_service_list artex-perms cap_add | LC_ALL=C sort | tr '\n' ',' | sed 's/,$//')"
+  assert_eq "$perms_cap_add" "CHOWN,DAC_OVERRIDE,DAC_READ_SEARCH" \
+    "artex-perms must add only CHOWN, DAC_OVERRIDE, and DAC_READ_SEARCH"
+
+  perms_volumes="$(compose_service_list artex-perms volumes | tr '\n' ',' | sed 's/,$//')"
+  assert_eq "$perms_volumes" "./data:/app/data,./skills:/app/skills" \
+    "artex-perms must keep minimal ./data and ./skills mounts"
+
+  compose_service_block artex-perms | grep -Eq '^    network_mode:[[:space:]]*none[[:space:]]*$' \
+    || fail "artex-perms must keep network_mode: none"
+
+  artex_cap_drop="$(compose_service_list artex cap_drop)"
+  assert_eq "$artex_cap_drop" "ALL" "artex must retain cap_drop: [ALL]"
+
+  artex_cap_add="$(compose_service_list artex cap_add)"
+  assert_eq "$artex_cap_add" "" "artex must not add capabilities (including DAC_OVERRIDE)"
+
+  compose_service_block artex | grep -Fq 'DAC_OVERRIDE' \
+    && fail "artex must not reference DAC_OVERRIDE"
+  compose_service_block artex | grep -Eq '^      - no-new-privileges:true[[:space:]]*$' \
+    || fail "artex must retain no-new-privileges:true"
+)
+pass "artex-perms DAC_OVERRIDE capability and artex cap_drop isolation invariants"
+
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"

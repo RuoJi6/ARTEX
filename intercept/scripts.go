@@ -52,12 +52,14 @@ func staticParts(parts []syntax.WordPart) (string, bool) {
 	return literalShellParts(parts)
 }
 
-func scriptReferences(command, dir string, depth int) []scriptReference {
+func scriptReferences(fsys *scriptFS, command, dir string, depth int) []scriptReference {
 	remaining := maxInlineParses
-	return scriptReferencesBounded(command, dir, depth, &remaining)
+	return scriptReferencesBounded(fsys, command, dir, depth, &remaining)
 }
 
-func scriptReferencesBounded(command, dir string, depth int, remaining *int) []scriptReference {
+// In sandbox mode (fsys != nil) dir and every path below are container paths;
+// filesystem access goes through fsys, which confines it to the workspace.
+func scriptReferencesBounded(fsys *scriptFS, command, dir string, depth int, remaining *int) []scriptReference {
 	if *remaining <= 0 || len(command) > maxReviewScriptBytes {
 		return []scriptReference{{problem: "Shell 内联执行内容超过静态解析总量限制"}}
 	}
@@ -116,7 +118,7 @@ func scriptReferencesBounded(command, dir string, depth int, remaining *int) []s
 				sedKnown = staticSedPrefixKnown(tree, stmt, &sedAnalysisRemaining)
 			}
 		}
-		for _, ref := range generatedScriptWrites(stmt, args, dir, topStatements[stmt], generated, sedKnown) {
+		for _, ref := range generatedScriptWrites(fsys, stmt, args, dir, topStatements[stmt], generated, sedKnown) {
 			generated[ref.path] = ref
 		}
 	}
@@ -238,7 +240,7 @@ func scriptReferencesBounded(command, dir string, depth int, remaining *int) []s
 					// Reuse the same bytes for environment analysis and the model's
 					// snapshot; a second filesystem read could see a newer version.
 					if ref.problem == "" && !ref.inline {
-						raw, err := readScript(ref.path)
+						raw, err := fsys.readScript(ref.path)
 						if err != nil {
 							ref.problem = err.Error()
 						} else {
@@ -268,7 +270,7 @@ func scriptReferencesBounded(command, dir string, depth int, remaining *int) []s
 						variants, known := inlineShellWords(args[i+1], inlineBindingsAt(args[i+1], bindings, constants))
 						if known {
 							for _, inline := range variants {
-								refs = append(refs, scriptReferencesBounded(inline, dir, depth+1, remaining)...)
+								refs = append(refs, scriptReferencesBounded(fsys, inline, dir, depth+1, remaining)...)
 							}
 						} else {
 							refs = append(refs, scriptReference{problem: "Shell 内联执行内容不确定"})
@@ -282,7 +284,7 @@ func scriptReferencesBounded(command, dir string, depth int, remaining *int) []s
 					return true
 				}
 				if value == "-m" && strings.HasPrefix(base, "python") {
-					if pythonModuleShellEnvironmentUnknown(tree, call, name, sourceInputs, constants, &envAnalysisRemaining) {
+					if pythonModuleShellEnvironmentUnknown(fsys, tree, call, name, sourceInputs, constants, &envAnalysisRemaining) {
 						refs = append(refs, scriptReference{problem: "前序 Shell 操作可能改变 Python 模块环境，无法确认源码入口"})
 						return true
 					}
@@ -300,7 +302,7 @@ func scriptReferencesBounded(command, dir string, depth int, remaining *int) []s
 						refs = append(refs, scriptReference{problem: "Python 模块名称包含动态展开"})
 						return true
 					}
-					refs = append(refs, pythonModuleReferences(name, module, dir, args, wrappedArgs[:len(wrappedArgs)-len(args)], call, generated, constants)...)
+					refs = append(refs, pythonModuleReferences(fsys, name, module, dir, args, wrappedArgs[:len(wrappedArgs)-len(args)], call, generated, constants)...)
 					return true
 				}
 				if value == "-" {
@@ -360,7 +362,7 @@ func knownScriptExtension(path string) bool {
 	return false
 }
 
-func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
+func captureScripts(workingDir, containerRoot, hostRoot, tool string, arguments json.RawMessage) ([]ReviewScript, string) {
 	switch tool {
 	case "Bash", "shell_open", "shell_send", "command", "script":
 	default:
@@ -386,7 +388,12 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 	if strings.TrimSpace(command) == "" {
 		return nil, "not_applicable"
 	}
-	refs := scriptReferences(command, workingDir, 0)
+	// Sandbox commands run in a container whose workspace is a bind mount of
+	// hostRoot; resolve their paths in the container namespace and read the
+	// files only through the confined host root.
+	fsys := newScriptFS(containerRoot, hostRoot)
+	defer fsys.Close()
+	refs := scriptReferences(fsys, command, fsys.logicalDir(workingDir), 0)
 	var files []ReviewScript
 	seen := map[string]bool{}
 	status := "complete"
@@ -424,7 +431,7 @@ func captureScripts(workingDir, tool string, arguments json.RawMessage) ([]Revie
 		content := []byte(ref.content)
 		var err error
 		if !ref.inline {
-			content, err = readScript(ref.path)
+			content, err = fsys.readScript(ref.path)
 		}
 		if err != nil {
 			file.ReadError = err.Error()

@@ -195,7 +195,7 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 	e.deleteMu.RUnlock()
 
 	done := make(chan struct{})
-	runTaskRoutine(rt, func(ctx context.Context) {
+	e.runTaskRoutine(taskID, rt, func(ctx context.Context) {
 		<-ctx.Done()
 		close(done)
 	})

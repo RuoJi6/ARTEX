@@ -142,13 +142,21 @@ type Server struct {
 	proxyPoolWG       sync.WaitGroup
 	proxyPoolProbeSem chan struct{}
 	proxyPoolTickMu   sync.Mutex
+	// proxyGate coalesces confirmation probes (singleflight + short TTL) so
+	// concurrent upstream errors cannot launch a probe storm.
+	proxyGateMu     sync.Mutex
+	proxyGateWait   chan struct{}
+	proxyGateResult egressProbeResult
+	proxyGateFor    string
+	proxyGateAt     time.Time
+	// proxyPauseMu guards the global proxy-pause cooldown.
+	proxyPauseMu     sync.Mutex
+	proxyPauseLastAt time.Time
 	// proxyProbe is injectable for deterministic reconnect race tests. Production
 	// servers leave it nil and use probeEgress directly.
 	proxyProbe  func(context.Context, string, string, []string, time.Duration) egressProbeResult
 	proxyRoutes *proxyRouteRuntime
 	side        *sideQuestionState
-	annualMu    sync.Mutex
-	annualCache map[int]annualReportCacheEntry
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -374,13 +382,12 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 	}
 	go newScheduler(s).Run(s.ctx)
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Restore every active task that had already been admitted before shutdown.
+	// Paused tasks stay stopped until explicitly resumed (startAdmittedTask calls
+	// engine.Run); queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if !lifecycle.Queued && !lifecycle.Paused && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1219,10 +1226,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/stop", s.stopTaskSandbox)
 	mux.HandleFunc("POST /api/tasks/{id}/sandbox/recreate", s.recreateTaskSandbox)
 
-	// 年度总结报告（纯聚合计数，无敏感明细）
-	mux.HandleFunc("GET /api/reports/annual", s.getAnnualReport)
-	mux.HandleFunc("POST /api/reports/annual/seen", s.markAnnualReportSeen)
-
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
@@ -1635,9 +1638,12 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
-	// 排队中的任务:仅设为活跃可查看,不启动引擎(维持并发上限,由 reconcile 补位)。
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+	// 排队中/已暂停/已终态任务:仅设为活跃可查看,不启动引擎循环。
+	if t, ok := s.m.Task(req.ID); ok {
+		lifecycle := t.lifecycleSnapshot()
+		if !lifecycle.Queued && !lifecycle.Paused && !s.engine.IsPaused(t.ID) && !isTerminalStatus(lifecycle.Status) {
+			s.engine.Run(s.ctx, t)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }

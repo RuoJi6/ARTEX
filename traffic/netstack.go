@@ -382,13 +382,11 @@ func (n *NetstackGateway) processTCPForward(r *tcp.ForwarderRequest, srcIP strin
 	}
 
 	// Deferred handshake: dial real destination (direct or via upstream proxy) BEFORE
-	// sending SYN-ACK to the sandbox container!
+	// sending SYN-ACK to the sandbox container! Always dial the packet's real
+	// dstIP:dstPort so rDNS never re-routes to a different IP.
 	upstream := n.backend.ResolveUpstream(src)
 	upstreamLabel := MaskProxyURL(upstream)
 	dialTarget := targetIPPort
-	if upstream != nil && dstHost != "" && dstHost != dstIP {
-		dialTarget = targetHostPort
-	}
 
 	dialTimeout := n.cfg.DialTimeout
 	if upstream != nil && dialTimeout < 5*time.Second {
@@ -492,16 +490,18 @@ func (n *NetstackGateway) processTCPForward(r *tcp.ForwarderRequest, srcIP strin
 	}
 
 	// Route sniffed HTTP/TLS into go-mitmproxy when MITM is enabled and host is not downgraded.
+	// Pass the true transport destination (dstIP:dstPort) separately from logicalHost
+	// so go-mitmproxy dials dstIP:dstPort without re-resolving Host/SNI or dropping ports (#288).
 	mitmAddr := strings.TrimSpace(n.cfg.MITMProxyAddr)
 	if mitmAddr != "" {
 		if sniff.Proto == ProtoHTTP {
 			_ = dstConn.Close()
-			n.gw.forwardHTTPToMITM(clientConn, mitmAddr, logicalHost, dstPort, src)
+			n.gw.forwardHTTPToMITM(clientConn, mitmAddr, dstIP, dstPort, src)
 			return
 		}
-		if sniff.Proto == ProtoTLS && !n.backend.IsPassthrough(logicalHost) {
+		if sniff.Proto == ProtoTLS && !n.backend.IsPassthrough(logicalHost) && !n.backend.IsPassthrough(dstIP) {
 			_ = dstConn.Close()
-			_ = n.gw.forwardTLSToMITM(clientConn, mitmAddr, logicalHost, dstPort, src)
+			_ = n.gw.forwardTLSToMITM(clientConn, mitmAddr, dstIP, dstPort, logicalHost, src)
 			return
 		}
 	}

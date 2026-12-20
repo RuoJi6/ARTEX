@@ -21,7 +21,7 @@ func pythonEnvironmentName(name string) bool {
 // Inspect only preceding shell effects, called function bodies, and already
 // captured source inputs. Merely defining a helper does not mutate Python's
 // environment. No function or source is executed to establish this fact.
-func pythonModuleShellEnvironmentUnknown(tree *syntax.File, call *syntax.CallExpr, name string, sources map[*syntax.CallExpr]reviewSourceInput, constants map[string]shellConstant, remaining *int) bool {
+func pythonModuleShellEnvironmentUnknown(fsys *scriptFS, tree *syntax.File, call *syntax.CallExpr, name string, sources map[*syntax.CallExpr]reviewSourceInput, constants map[string]shellConstant, remaining *int) bool {
 	if *remaining <= 0 {
 		return true
 	}
@@ -167,7 +167,7 @@ func pythonModuleShellEnvironmentUnknown(tree *syntax.File, call *syntax.CallExp
 					content := []byte(input.ref.content)
 					if !input.ref.inline {
 						var err error
-						content, err = readScript(input.ref.path)
+						content, err = fsys.readScript(input.ref.path)
 						if err != nil {
 							unknown = true
 							break

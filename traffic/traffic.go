@@ -290,13 +290,14 @@ func Open(dir, addr string) (*Traffic, error) {
 	// transparently so the request still reaches the target instead of being killed.
 	// Blocked destinations stay intercepted so the addon can return 403 before dial.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		var connMeta resolvedConnContext
 		if req != nil {
 			scheme := ""
 			if req.URL != nil {
 				scheme = req.URL.Scheme
 			}
-			src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
-			if t.checkOutboundForSource(req.Host, scheme, src) != nil {
+			connMeta = t.resolveConnContext(req.RemoteAddr, req.Header)
+			if t.checkOutboundTargets(req.Host, connMeta.origDst, connMeta.logicalHost, scheme, connMeta.src) != nil {
 				return true
 			}
 		}
@@ -304,12 +305,49 @@ func Open(dir, addr string) (*Traffic, error) {
 		if req != nil {
 			host = req.Host
 		}
-		_, tunnel := t.pass.Load(hostOnly(host))
-		return !tunnel
+		if _, tunnel := t.pass.Load(hostOnly(host)); tunnel {
+			return false
+		}
+		if connMeta.logicalHost != "" {
+			if _, tunnel := t.pass.Load(hostOnly(connMeta.logicalHost)); tunnel {
+				return false
+			}
+		}
+		return true
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
 	return t, nil
+}
+
+// checkOutboundTargets enforces SSRF guard, global egress blacklist, and task
+// egress rules across the logical Host, pinned transport origDst (ip:port), and
+// optional gateway logicalHost (SNI/Host).
+func (t *Traffic) checkOutboundTargets(host, origDst, logicalHost, scheme string, src SourceIdentity) *blockMatch {
+	if strings.TrimSpace(host) != "" {
+		if m := t.checkOutboundForSource(host, scheme, src); m != nil {
+			return m
+		}
+	}
+	if origDst != "" && origDst != host {
+		if m := t.checkOutboundForSource(origDst, scheme, src); m != nil {
+			return m
+		}
+	}
+	if logicalHost != "" && hostOnly(logicalHost) != hostOnly(host) && hostOnly(logicalHost) != hostOnly(origDst) {
+		target := logicalHost
+		if _, _, err := net.SplitHostPort(target); err != nil {
+			if _, p := splitHostAndPort(origDst); p != "" {
+				target = net.JoinHostPort(target, p)
+			} else if _, p := splitHostAndPort(host); p != "" {
+				target = net.JoinHostPort(target, p)
+			}
+		}
+		if m := t.checkOutboundForSource(target, scheme, src); m != nil {
+			return m
+		}
+	}
+	return nil
 }
 
 // rejectBlockedDestination refuses to dial loopback, metadata, and the hosts
@@ -330,12 +368,17 @@ func (t *Traffic) rejectBlockedDestination(req *http.Request) error {
 		scheme = req.URL.Scheme
 		rawURL = req.URL.String()
 	}
-	if strings.TrimSpace(host) == "" {
+	connMeta := t.resolveConnContext(req.RemoteAddr, req.Header)
+	if strings.TrimSpace(host) == "" && connMeta.origDst == "" {
 		return nil
 	}
-	src := t.resolveSourceForConn(req.RemoteAddr, req.Header)
-	if m := t.checkOutboundForSource(host, scheme, src); m != nil {
-		h, port := splitHostAndPort(host)
+	src := connMeta.src
+	if m := t.checkOutboundTargets(host, connMeta.origDst, connMeta.logicalHost, scheme, src); m != nil {
+		logTarget := host
+		if logTarget == "" {
+			logTarget = connMeta.origDst
+		}
+		h, port := splitHostAndPort(logTarget)
 		t.blockLog.Record(EgressBlockEvent{
 			Host:     h,
 			Port:     port,
@@ -522,8 +565,53 @@ func (t *Traffic) SetUpstreamFailureHandler(fn func(error)) {
 	t.upstreamMu.Unlock()
 }
 
+// flowUsesGlobalUpstream reports whether flow f was routed through the
+// configured global upstream proxy rather than direct or a source-specific
+// custom proxy override.
+func (t *Traffic) flowUsesGlobalUpstream(f *mproxy.Flow) bool {
+	if t == nil {
+		return false
+	}
+	global := t.upstream.Load()
+	if global == nil {
+		return false
+	}
+	if f == nil {
+		return true
+	}
+	var src SourceIdentity
+	if v, ok := t.flowAttr.Load(f.Id); ok {
+		if s, ok := v.(SourceIdentity); ok {
+			src = s
+		}
+	}
+	if src.Scope == "" && src.OwnerID == "" {
+		var hdr http.Header
+		if f.Request != nil {
+			hdr = f.Request.Header
+		}
+		isTLS := f.ConnContext != nil && f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Tls
+		src = t.resolveConnContextWithMode(flowClientAddr(f), hdr, isTLS).src
+	}
+	t.attrMu.RLock()
+	fn := t.upstreamResolver
+	t.attrMu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	u, override := fn(src)
+	if !override {
+		return true
+	}
+	return u != nil && u.String() == global.String()
+}
+
 func (t *Traffic) reportUpstreamFailure(err error) {
-	if err == nil || t.upstream.Load() == nil {
+	t.reportUpstreamFailureForFlow(nil, err)
+}
+
+func (t *Traffic) reportUpstreamFailureForFlow(f *mproxy.Flow, err error) {
+	if err == nil || !t.flowUsesGlobalUpstream(f) {
 		return
 	}
 	t.upstreamMu.RLock()
@@ -610,6 +698,8 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request == nil {
 		return
 	}
+	isTLS := f.ConnContext != nil && f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Tls
+	var connMeta resolvedConnContext
 	if s.t != nil {
 		host := ""
 		scheme := ""
@@ -622,9 +712,14 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		if host == "" && f.Request.Header != nil {
 			host = f.Request.Header.Get("Host")
 		}
-		src := s.t.resolveSourceForConn(flowClientAddr(f), f.Request.Header)
-		if m := s.t.checkOutboundForSource(host, scheme, src); m != nil {
-			h, port := splitHostAndPort(host)
+		connMeta = s.t.resolveConnContextWithMode(flowClientAddr(f), f.Request.Header, isTLS)
+		src := connMeta.src
+		if m := s.t.checkOutboundTargets(host, connMeta.origDst, connMeta.logicalHost, scheme, src); m != nil {
+			logTarget := host
+			if logTarget == "" {
+				logTarget = connMeta.origDst
+			}
+			h, port := splitHostAndPort(logTarget)
 			s.t.blockLog.Record(EgressBlockEvent{
 				Host:     h,
 				Port:     port,
@@ -658,6 +753,182 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if _, present := f.Request.Header["User-Agent"]; !present {
 		f.Request.Header.Set("User-Agent", "")
 	}
+	// Transparent plaintext HTTP requests carry an authenticated origIP:dstPort
+	// from the gateway. Execute the upstream round-trip pinned to origDst so
+	// go-mitmproxy does not re-resolve the Host header via DNS or drop non-80
+	// ports, while keeping the client's exact Host header intact (#288).
+	if s.t != nil && !isTLS && f.Request.Method != http.MethodConnect && connMeta.gwTrusted && connMeta.origDst != "" {
+		s.t.roundTripPinnedHTTP(f, connMeta.origDst, connMeta.src)
+	}
+}
+
+type eofCloseReader struct {
+	r io.Reader
+	c io.Closer
+}
+
+func (e *eofCloseReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && e.c != nil {
+		_ = e.c.Close()
+		e.c = nil
+	}
+	return n, err
+}
+
+func readUpToLimit(r io.Reader, limit int64) (buf []byte, remainder io.Reader, err error) {
+	if r == nil {
+		return nil, nil, nil
+	}
+	var b bytes.Buffer
+	_, err = io.Copy(&b, io.LimitReader(r, limit))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(b.Len()) == limit {
+		return nil, io.MultiReader(bytes.NewReader(b.Bytes()), r), nil
+	}
+	return b.Bytes(), nil, nil
+}
+
+// roundTripPinnedHTTP forwards a transparently intercepted plaintext HTTP flow
+// to the exact original transport destination dstAddr (origIP:dstPort, directly
+// or via the source's configured upstream proxy) while preserving the client's
+// Host header and recording the exchange in SQLite.
+func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src SourceIdentity) {
+	const defaultStreamLimit int64 = 5 * 1024 * 1024
+	streamLimit := defaultStreamLimit
+	if t.proxy != nil && t.proxy.Opts != nil && t.proxy.Opts.StreamLargeBodies > 0 {
+		streamLimit = t.proxy.Opts.StreamLargeBodies
+	}
+
+	raw := f.Request.Raw()
+	ctx := context.Background()
+	if raw != nil {
+		ctx = raw.Context()
+	}
+
+	var reqBody io.Reader
+	var reqContentLength int64 = -1
+	if raw != nil && raw.Body != nil {
+		reqBuf, rem, err := readUpToLimit(raw.Body, streamLimit)
+		if err != nil {
+			t.flowAttr.Delete(f.Id)
+			f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
+			return
+		}
+		if rem != nil {
+			f.Stream = true
+			reqBody = rem
+			reqContentLength = raw.ContentLength
+		} else {
+			f.Request.Body = reqBuf
+			if len(reqBuf) > 0 {
+				reqBody = bytes.NewReader(reqBuf)
+				reqContentLength = int64(len(reqBuf))
+			} else if raw.ContentLength == 0 {
+				reqContentLength = 0
+			}
+		}
+	} else if len(f.Request.Body) > 0 {
+		reqBody = bytes.NewReader(f.Request.Body)
+		reqContentLength = int64(len(f.Request.Body))
+	}
+
+	var outURL url.URL
+	if f.Request.URL != nil {
+		outURL = *f.Request.URL
+	}
+	outURL.Scheme = "http"
+	if strings.TrimSpace(outURL.Host) == "" {
+		outURL.Host = dstAddr
+	}
+	proxyReq, err := http.NewRequestWithContext(ctx, f.Request.Method, outURL.String(), reqBody)
+	if err != nil {
+		t.flowAttr.Delete(f.Id)
+		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
+		return
+	}
+	if reqContentLength >= 0 {
+		proxyReq.ContentLength = reqContentLength
+	}
+	if raw != nil && strings.TrimSpace(raw.Host) != "" {
+		proxyReq.Host = raw.Host
+	} else if outURL.Host != "" {
+		proxyReq.Host = outURL.Host
+	}
+	for k, vals := range f.Request.Header {
+		if strings.EqualFold(k, "Proxy-Connection") || strings.EqualFold(k, "Proxy-Authorization") {
+			continue
+		}
+		for _, v := range vals {
+			proxyReq.Header.Add(k, v)
+		}
+	}
+
+	upstream := t.resolveUpstreamForSource(src)
+	tr := &http.Transport{
+		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			return dialTCPThroughUpstream(dialCtx, upstream, dstAddr, 15*time.Second)
+		},
+		DisableCompression: true,
+		ForceAttemptHTTP2:  false,
+		DisableKeepAlives:  true,
+	}
+	defer tr.CloseIdleConnections()
+
+	proxyRes, err := tr.RoundTrip(proxyReq)
+	if err != nil {
+		t.reportUpstreamFailureForFlow(f, err)
+		t.flowAttr.Delete(f.Id)
+		t.maybePassthrough(f, err)
+		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
+		return
+	}
+
+	respHeader := proxyRes.Header.Clone()
+	if raw == nil || !raw.Close {
+		respHeader.Del("Connection")
+	}
+
+	isSSE := strings.Contains(respHeader.Get("Content-Type"), "text/event-stream")
+	if isSSE || f.Stream {
+		f.Stream = true
+		t.flowAttr.Delete(f.Id)
+		f.Response = &mproxy.Response{
+			StatusCode: proxyRes.StatusCode,
+			Header:     respHeader,
+			BodyReader: &eofCloseReader{r: proxyRes.Body, c: proxyRes.Body},
+		}
+		return
+	}
+
+	respBuf, respRem, err := readUpToLimit(proxyRes.Body, streamLimit)
+	if err != nil {
+		_ = proxyRes.Body.Close()
+		t.reportUpstreamFailureForFlow(f, err)
+		t.flowAttr.Delete(f.Id)
+		f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
+		return
+	}
+	if respRem != nil {
+		f.Stream = true
+		t.flowAttr.Delete(f.Id)
+		f.Response = &mproxy.Response{
+			StatusCode: proxyRes.StatusCode,
+			Header:     respHeader,
+			BodyReader: &eofCloseReader{r: respRem, c: proxyRes.Body},
+		}
+		return
+	}
+	_ = proxyRes.Body.Close()
+
+	f.Response = &mproxy.Response{
+		StatusCode: proxyRes.StatusCode,
+		Header:     respHeader,
+		Body:       respBuf,
+	}
+	t.record(f)
 }
 
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
@@ -701,14 +972,14 @@ func (s *sink) Response(f *mproxy.Flow) {
 // errors) — not a plain target-unreachable error — we flag the host for
 // transparent passthrough so future requests to it succeed instead of dying.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	s.t.reportUpstreamFailureForFlow(f, err)
 	if f != nil && s.t != nil {
 		s.t.flowAttr.Delete(f.Id)
 	}
-	s.t.reportUpstreamFailure(err)
 	s.t.maybePassthrough(f, err)
 }
-func (s *sink) HTTPConnectError(_ *mproxy.Flow, err error) {
-	s.t.reportUpstreamFailure(err)
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
+	s.t.reportUpstreamFailureForFlow(f, err)
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next
