@@ -349,14 +349,17 @@ func (g *TransparentGateway) HandleTCPConn(rawConn net.Conn) {
 	}
 
 	// Route sniffed HTTP/TLS into go-mitmproxy when available and not downgraded to passthrough.
+	// Always pass the real transport destination (dstIPStr:origPort) separately from
+	// the logical host (SNI/Host) so go-mitmproxy dials the exact original IP:port
+	// without re-resolving Host/SNI via DNS or dropping non-standard ports (#288).
 	mitmAddr := strings.TrimSpace(g.cfg.MITMProxyAddr)
 	if mitmAddr != "" {
 		if sniff.Proto == ProtoHTTP {
-			g.forwardHTTPToMITM(conn, mitmAddr, dstHost, origPort, src)
+			g.forwardHTTPToMITM(conn, mitmAddr, dstIPStr, origPort, src)
 			return
 		}
-		if sniff.Proto == ProtoTLS && !g.backend.IsPassthrough(dstHost) {
-			if err := g.forwardTLSToMITM(conn, mitmAddr, dstHost, origPort, src); err == nil {
+		if sniff.Proto == ProtoTLS && !g.backend.IsPassthrough(dstHost) && !g.backend.IsPassthrough(dstIPStr) {
+			if err := g.forwardTLSToMITM(conn, mitmAddr, dstIPStr, origPort, dstHost, src); err == nil {
 				return
 			}
 			// MITM bridge failed before handshake; fall through to L4 passthrough only if not already consumed.
@@ -379,33 +382,43 @@ func (g *TransparentGateway) resolveOrigDst(conn net.Conn) (net.IP, int, error) 
 	return originalDstTCP(conn)
 }
 
-func (g *TransparentGateway) mitmProxyAuthHeader(src SourceIdentity) string {
-	val := FormatProxyContextAuthValue(src, g.backend.GatewayToken())
+func (g *TransparentGateway) mitmProxyAuthHeader(src SourceIdentity, origDst, logicalHost string) string {
+	val := FormatTransparentProxyAuthValue(src, origDst, logicalHost, g.backend.GatewayToken())
 	if val == "" {
 		return ""
 	}
 	return "Basic " + val
 }
 
+func formatHostForURL(host string) string {
+	host = strings.TrimSpace(host)
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
 // forwardTLSToMITM bridges a transparently intercepted TLS stream into
-// go-mitmproxy via an HTTP CONNECT tunnel, replaying the sniffed ClientHello.
-func (g *TransparentGateway) forwardTLSToMITM(clientConn net.Conn, mitmAddr, dstHost string, dstPort int, src SourceIdentity) error {
+// go-mitmproxy via an HTTP CONNECT tunnel to the original dstIP:dstPort,
+// replaying the sniffed ClientHello so upstream TLS handshake and MITM cert
+// minting preserve the client's original SNI without re-resolving it via DNS.
+func (g *TransparentGateway) forwardTLSToMITM(clientConn net.Conn, mitmAddr, dstIP string, dstPort int, logicalHost string, src SourceIdentity) error {
 	dialer := &net.Dialer{Timeout: g.cfg.DialTimeout}
 	proxyConn, err := dialer.Dial("tcp", mitmAddr)
 	if err != nil {
-		log.Printf("[gateway] dial mitmproxy %s failed for TLS %s:%d: %v", mitmAddr, dstHost, dstPort, err)
+		log.Printf("[gateway] dial mitmproxy %s failed for TLS %s:%d: %v", mitmAddr, dstIP, dstPort, err)
 		return err
 	}
 	defer proxyConn.Close()
 
-	target := net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
+	target := net.JoinHostPort(dstIP, strconv.Itoa(dstPort))
 	var req strings.Builder
 	req.WriteString("CONNECT ")
 	req.WriteString(target)
 	req.WriteString(" HTTP/1.1\r\nHost: ")
 	req.WriteString(target)
 	req.WriteString("\r\n")
-	if auth := g.mitmProxyAuthHeader(src); auth != "" {
+	if auth := g.mitmProxyAuthHeader(src, target, logicalHost); auth != "" {
 		req.WriteString("Proxy-Authorization: ")
 		req.WriteString(auth)
 		req.WriteString("\r\n")
@@ -453,18 +466,22 @@ func (g *TransparentGateway) forwardTLSToMITM(clientConn net.Conn, mitmAddr, dst
 
 // forwardHTTPToMITM converts origin-form transparent HTTP/1.x requests into
 // proxy-form requests sent through go-mitmproxy so exchanges are captured in full.
-func (g *TransparentGateway) forwardHTTPToMITM(clientConn net.Conn, mitmAddr, dstHost string, dstPort int, src SourceIdentity) {
+// The client's Host header is preserved on the forwarded HTTP request while the
+// real transport destination (dstIP:dstPort) is passed via authenticated gateway
+// metadata so go-mitmproxy dials dstIP:dstPort directly without DNS re-resolution
+// or dropping non-80 ports.
+func (g *TransparentGateway) forwardHTTPToMITM(clientConn net.Conn, mitmAddr, dstIP string, dstPort int, src SourceIdentity) {
 	dialer := &net.Dialer{Timeout: g.cfg.DialTimeout}
 	proxyConn, err := dialer.Dial("tcp", mitmAddr)
 	if err != nil {
-		log.Printf("[gateway] dial mitmproxy %s failed for HTTP %s:%d: %v", mitmAddr, dstHost, dstPort, err)
+		log.Printf("[gateway] dial mitmproxy %s failed for HTTP %s:%d: %v", mitmAddr, dstIP, dstPort, err)
 		return
 	}
 	defer proxyConn.Close()
 
 	clientBR := bufio.NewReader(clientConn)
 	proxyBR := bufio.NewReader(proxyConn)
-	auth := g.mitmProxyAuthHeader(src)
+	dstAddr := net.JoinHostPort(dstIP, strconv.Itoa(dstPort))
 
 	for {
 		req, err := http.ReadRequest(clientBR)
@@ -474,17 +491,21 @@ func (g *TransparentGateway) forwardHTTPToMITM(clientConn net.Conn, mitmAddr, ds
 		host := strings.TrimSpace(req.Host)
 		if host == "" {
 			if dstPort == 80 {
-				host = dstHost
+				host = formatHostForURL(dstIP)
 			} else {
-				host = net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
+				host = dstAddr
 			}
 			req.Host = host
 		}
 		req.URL.Scheme = "http"
 		req.URL.Host = host
 		req.RequestURI = ""
-		if auth != "" {
+		// Always overwrite Proxy-Authorization so untrusted clients cannot spoof
+		// internal gateway metadata (dst / src attribution).
+		if auth := g.mitmProxyAuthHeader(src, dstAddr, hostOnly(host)); auth != "" {
 			req.Header.Set("Proxy-Authorization", auth)
+		} else {
+			req.Header.Del("Proxy-Authorization")
 		}
 		if err := req.WriteProxy(proxyConn); err != nil {
 			_ = req.Body.Close()
@@ -522,11 +543,9 @@ func (g *TransparentGateway) relayL4TCP(
 ) {
 	upstream := g.backend.ResolveUpstream(src)
 	upstreamLabel := MaskProxyURL(upstream)
+	// Always dial the real original destination IP:port so SNI/Host/rDNS never
+	// redirect L4 or TLS-passthrough flows to another host.
 	target := net.JoinHostPort(dstIP, strconv.Itoa(dstPort))
-	if upstream != nil && dstHost != "" && dstHost != dstIP {
-		// Pass hostname to SOCKS5/HTTP CONNECT so remote proxy can resolve when needed.
-		target = net.JoinHostPort(dstHost, strconv.Itoa(dstPort))
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), g.cfg.DialTimeout)
 	dstConn, err := dialTCPThroughUpstream(ctx, upstream, target, g.cfg.DialTimeout)
@@ -1274,6 +1293,14 @@ func defaultSystemDNSUpstream() string {
 // FormatProxyContextAuthValue encodes SourceIdentity (plus optional gateway
 // token for trusted src_ip/container_id forwarding) into a Basic auth value.
 func FormatProxyContextAuthValue(id SourceIdentity, gwToken string) string {
+	return FormatTransparentProxyAuthValue(id, "", "", gwToken)
+}
+
+// FormatTransparentProxyAuthValue encodes SourceIdentity plus the authoritative
+// original transport destination (origDst, literal ip:port) and optional logical
+// host (SNI/Host) into an internal Basic Proxy-Authorization value authenticated
+// by gwToken.
+func FormatTransparentProxyAuthValue(id SourceIdentity, origDst, logicalHost, gwToken string) string {
 	q := url.Values{}
 	if id.Scope != "" {
 		q.Set("sc", id.Scope)
@@ -1292,6 +1319,12 @@ func FormatProxyContextAuthValue(id SourceIdentity, gwToken string) string {
 	}
 	if id.IntentID > 0 {
 		q.Set("iid", strconv.FormatInt(id.IntentID, 10))
+	}
+	if origDst = parseValidDstIPPort(origDst); origDst != "" {
+		q.Set("dst", origDst)
+	}
+	if logicalHost = strings.TrimSpace(logicalHost); logicalHost != "" && logicalHost != hostOnly(origDst) {
+		q.Set("lh", logicalHost)
 	}
 	if len(q) == 0 {
 		return ""

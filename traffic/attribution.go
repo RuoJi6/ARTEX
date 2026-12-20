@@ -68,32 +68,63 @@ func FormatProxyContextURL(baseProxyURL string, id SourceIdentity) string {
 	return u.String()
 }
 
-// parseAndStripProxyContext extracts our internal Proxy-Authorization context
-// tag (if present) and deletes the header so it is never forwarded to targets.
-func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
+type parsedProxyContext struct {
+	id          SourceIdentity
+	pwd         string
+	origDst     string
+	logicalHost string
+}
+
+// parseValidDstIPPort strictly validates a literal ip:port string (IPv4 or IPv6
+// with numeric port 1..65535). Hostnames are rejected so transparent destination
+// metadata can never trigger DNS re-resolution.
+func parseValidDstIPPort(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	h, p, err := net.SplitHostPort(raw)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(h), "[]"))
+	if ip == nil {
+		return ""
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil || port < 1 || port > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(normalizeIP(ip).String(), strconv.Itoa(port))
+}
+
+// parseAndStripProxyContextMeta extracts our internal Proxy-Authorization context
+// tag (including optional gateway transport destination metadata) and deletes
+// the header so it is never forwarded to upstream targets.
+func parseAndStripProxyContextMeta(h http.Header) (parsedProxyContext, bool) {
 	if h == nil {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
 	raw := strings.TrimSpace(h.Get("Proxy-Authorization"))
 	if raw == "" {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
 	if !strings.HasPrefix(strings.ToLower(raw), "basic ") {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
 	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw[6:]))
 	if err != nil {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
 	user, pwd, ok := strings.Cut(string(dec), ":")
 	if !ok || !strings.HasPrefix(user, proxyContextUserPrefix) {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
-	// Strip our internal observability header before forwarding upstream.
+	// Strip our internal observability/gateway header before forwarding upstream.
 	h.Del("Proxy-Authorization")
 	vals, err := url.ParseQuery(strings.TrimPrefix(user, proxyContextUserPrefix))
 	if err != nil {
-		return SourceIdentity{}, "", false
+		return parsedProxyContext{}, false
 	}
 	var id SourceIdentity
 	id.Scope = strings.TrimSpace(vals.Get("sc"))
@@ -106,7 +137,19 @@ func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
 			id.IntentID = n
 		}
 	}
-	return id, pwd, true
+	return parsedProxyContext{
+		id:          id,
+		pwd:         pwd,
+		origDst:     parseValidDstIPPort(vals.Get("dst")),
+		logicalHost: strings.TrimSpace(vals.Get("lh")),
+	}, true
+}
+
+// parseAndStripProxyContext extracts our internal Proxy-Authorization context
+// tag (if present) and deletes the header so it is never forwarded to targets.
+func parseAndStripProxyContext(h http.Header) (SourceIdentity, string, bool) {
+	meta, ok := parseAndStripProxyContextMeta(h)
+	return meta.id, meta.pwd, ok
 }
 
 // SetSourceResolver installs a real-time container source IP -> SourceIdentity
@@ -142,20 +185,101 @@ func (t *Traffic) resolveSource(srcIP string, h http.Header) SourceIdentity {
 }
 
 type connAttrEntry struct {
-	tag SourceIdentity
-	pwd string
+	tag         SourceIdentity
+	pwd         string
+	origDst     string
+	logicalHost string
+	gwTrusted   bool
 }
 
-func (t *Traffic) resolveSourceForConn(remoteAddr string, h http.Header) SourceIdentity {
-	tag, pwd, hasTag := parseAndStripProxyContext(h)
-	if hasTag && remoteAddr != "" && t != nil {
-		t.connAttr.Store(remoteAddr, connAttrEntry{tag: tag, pwd: pwd})
-	} else if !hasTag && remoteAddr != "" && t != nil {
+type resolvedConnContext struct {
+	src         SourceIdentity
+	origDst     string // verified literal origIP:dstPort from trusted transparent gateway
+	logicalHost string // optional logical host (SNI/Host) from trusted transparent gateway
+	gwTrusted   bool
+}
+
+func isGatewayTrusted(srcIP, pwd, gwTok string) bool {
+	if gwTok != "" {
+		return len(pwd) == len(gwTok) && subtle.ConstantTimeCompare([]byte(pwd), []byte(gwTok)) == 1
+	}
+	return isLoopbackIPString(srcIP)
+}
+
+func (t *Traffic) gatewayTokenSnapshot() string {
+	if t == nil {
+		return ""
+	}
+	t.attrMu.RLock()
+	tok := t.gatewayToken
+	t.attrMu.RUnlock()
+	return tok
+}
+
+func (t *Traffic) resolveConnContext(remoteAddr string, h http.Header) resolvedConnContext {
+	return t.resolveConnContextWithMode(remoteAddr, h, false)
+}
+
+// resolveConnContextWithMode resolves source attribution and trusted gateway
+// transport destination metadata for a proxy request. When insideTLS is true,
+// any internal Proxy-Authorization header on the decrypted inner HTTP request
+// is stripped but never trusted to supply origDst or overwrite an authenticated
+// connection entry from the outer CONNECT handshake.
+func (t *Traffic) resolveConnContextWithMode(remoteAddr string, h http.Header, insideTLS bool) resolvedConnContext {
+	meta, hasTag := parseAndStripProxyContextMeta(h)
+	srcIP := normalizeIPString(remoteAddr)
+	gwTok := t.gatewayTokenSnapshot()
+
+	var (
+		tag         SourceIdentity
+		pwd         string
+		origDst     string
+		logicalHost string
+		gwTrusted   bool
+	)
+
+	if hasTag && !insideTLS {
+		tag = meta.id
+		pwd = meta.pwd
+		gwTrusted = isGatewayTrusted(srcIP, pwd, gwTok)
+		if gwTrusted {
+			origDst = meta.origDst
+			logicalHost = meta.logicalHost
+		}
+		if remoteAddr != "" && t != nil {
+			store := true
+			if prev, ok := t.connAttr.Load(remoteAddr); ok {
+				if saved, ok2 := prev.(connAttrEntry); ok2 && saved.gwTrusted && !gwTrusted {
+					// Never let an untrusted header downgrade a gateway-authenticated connection.
+					store = false
+					tag = saved.tag
+					pwd = saved.pwd
+					origDst = saved.origDst
+					logicalHost = saved.logicalHost
+					gwTrusted = saved.gwTrusted
+				}
+			}
+			if store {
+				t.connAttr.Store(remoteAddr, connAttrEntry{
+					tag:         tag,
+					pwd:         pwd,
+					origDst:     origDst,
+					logicalHost: logicalHost,
+					gwTrusted:   gwTrusted,
+				})
+			}
+		}
+	} else if remoteAddr != "" && t != nil {
 		if v, ok := t.connAttr.Load(remoteAddr); ok {
 			switch saved := v.(type) {
 			case connAttrEntry:
 				tag = saved.tag
 				pwd = saved.pwd
+				if saved.gwTrusted {
+					origDst = saved.origDst
+					logicalHost = saved.logicalHost
+					gwTrusted = true
+				}
 				hasTag = true
 			case SourceIdentity:
 				tag = saved
@@ -163,7 +287,18 @@ func (t *Traffic) resolveSourceForConn(remoteAddr string, h http.Header) SourceI
 			}
 		}
 	}
-	return t.resolveSourceWithTag(remoteAddr, nil, tag, pwd, hasTag)
+
+	src := t.resolveSourceWithTag(remoteAddr, nil, tag, pwd, hasTag)
+	return resolvedConnContext{
+		src:         src,
+		origDst:     origDst,
+		logicalHost: logicalHost,
+		gwTrusted:   gwTrusted,
+	}
+}
+
+func (t *Traffic) resolveSourceForConn(remoteAddr string, h http.Header) SourceIdentity {
+	return t.resolveConnContext(remoteAddr, h).src
 }
 
 func (t *Traffic) resolveSourceWithTag(rawRemote string, h http.Header, tag SourceIdentity, pwd string, hasTag bool) SourceIdentity {
@@ -199,8 +334,7 @@ func (t *Traffic) resolveSourceWithTag(rawRemote string, h http.Header, tag Sour
 		// Transparent gateway forwarding (loopback OR via docker-proxy bridge IP
 		// when authenticated by ARTEX_GATEWAY_TOKEN): trust forwarded SrcIP/ContainerID
 		// so transparent HTTP/TLS keeps exact sandbox container attribution.
-		gwAuthed := gwTok != "" && len(pwd) == len(gwTok) && subtle.ConstantTimeCompare([]byte(pwd), []byte(gwTok)) == 1
-		if hasTag && tag.SrcIP != "" && (gwAuthed || (gwTok == "" && isLoopbackIPString(srcIP))) {
+		if hasTag && tag.SrcIP != "" && isGatewayTrusted(srcIP, pwd, gwTok) {
 			out.SrcIP = tag.SrcIP
 			if resolver != nil {
 				if hard, ok := resolver(tag.SrcIP); ok {
