@@ -636,6 +636,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		runtime: goalRuntime, plannerRuntime: plannerRuntime, workerRuntime: workerRuntime,
 		mainRuntime: mainRuntime, pl: pl, wk: wk, main: main, pinnedWorkers: map[int64]*agent.Worker{},
 	}
+	if s.taskAgents == nil {
+		s.taskAgents = map[string]*taskAgentBundle{}
+	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
 }

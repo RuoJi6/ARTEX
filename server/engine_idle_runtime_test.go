@@ -351,6 +351,9 @@ func TestRestoreTaskRuntimesPGSkipsPausedAndResumeStartsRuntime(t *testing.T) {
 	}
 	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
 
+	if _, err := task.Store.AddNode(db.KindGoal, map[string]any{"text": "verify resume"}, 0, "open", "system", nil); err != nil {
+		t.Fatal(err)
+	}
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
 	if err := m.pg.SetPaused(id, true); err != nil {
 		t.Fatal(err)
@@ -361,7 +364,7 @@ func TestRestoreTaskRuntimesPGSkipsPausedAndResumeStartsRuntime(t *testing.T) {
 	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
 		return &agent.Planner{}, &agent.Worker{}
 	})
-	s := &Server{m: m2, engine: e, ctx: t.Context()}
+	s := &Server{m: m2, engine: e, ctx: t.Context(), taskAgents: map[string]*taskAgentBundle{}}
 	s.restoreTaskRuntimes()
 	t.Cleanup(func() {
 		for _, item := range m2.List() {
