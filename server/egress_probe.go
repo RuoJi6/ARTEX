@@ -159,6 +159,12 @@ type egressProbeResult struct {
 	LatencyMS int64           `json:"latency_ms"`
 	Error     string          `json:"error,omitempty"`
 	Probes    []egressAttempt `json:"probes"` // 每个地址的明细，便于排查
+	// proxyAlive records that probing through a proxy proved the proxy itself
+	// completed handshake and responded (e.g. an HTTPS echo site returned
+	// 429/503/HTML, or a SOCKS5 proxy returned a target-unreachable reply),
+	// with zero proxy-transport errors. Used by automatic failure confirmation
+	// when no custom egress_probe_url is configured; never alters manual UI OK.
+	proxyAlive bool
 }
 
 // egressCheck 是报告里的一行，对应一个链路形态。
@@ -213,10 +219,15 @@ func probeEgress(ctx context.Context, proxyRaw, caPEMPath string, probes []strin
 	}
 
 	attempts := make([]egressAttempt, 0, len(probes))
+	anyProxyDialErr := false
+	anyProxyAnswered := false
 	for _, target := range probes {
+		if ctx.Err() != nil {
+			break
+		}
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		t0 := time.Now()
-		ip, err := probeOne(reqCtx, client, target)
+		ip, proxyAnswered, err := probeOneWithStatus(reqCtx, client, target)
 		cancel()
 
 		a := egressAttempt{URL: maskSecrets(target), LatencyMS: time.Since(t0).Milliseconds()}
@@ -226,6 +237,13 @@ func probeEgress(ctx context.Context, proxyRaw, caPEMPath string, probes []strin
 			// 必须写进 probes[].error——界面渲染的是它，不是 result.error。
 			if caErr != nil && strings.Contains(a.Error, "certificate") {
 				a.Error = "流量捕获的 CA 不可用（" + caErr.Error() + "）：证书错误可能由此而来。" + a.Error
+			}
+			if proxyURL != nil {
+				if isGlobalProxyDialFailure(err, proxyRaw) {
+					anyProxyDialErr = true
+				} else if proxyAnswered || isSocksTargetReply(err, proxyRaw) {
+					anyProxyAnswered = true
+				}
 			}
 		} else {
 			a.OK, a.IP = true, ip
@@ -239,21 +257,23 @@ func probeEgress(ctx context.Context, proxyRaw, caPEMPath string, probes []strin
 				via, viaLabel = proxyURL.Scheme, schemeLabel(proxyURL.Scheme)
 			}
 			return egressProbeResult{
-				OK:        true,
-				ExitIP:    ip,
-				Via:       via,
-				ViaLabel:  viaLabel,
-				LatencyMS: time.Since(start).Milliseconds(),
-				Probes:    attempts,
+				OK:         true,
+				ExitIP:     ip,
+				Via:        via,
+				ViaLabel:   viaLabel,
+				LatencyMS:  time.Since(start).Milliseconds(),
+				Probes:     attempts,
+				proxyAlive: proxyURL != nil,
 			}
 		}
 	}
 
 	return egressProbeResult{
-		OK:        false,
-		Error:     "全部探测地址均失败",
-		LatencyMS: time.Since(start).Milliseconds(),
-		Probes:    attempts,
+		OK:         false,
+		Error:      "全部探测地址均失败",
+		LatencyMS:  time.Since(start).Milliseconds(),
+		Probes:     attempts,
+		proxyAlive: proxyURL != nil && ctx.Err() == nil && anyProxyAnswered && !anyProxyDialErr,
 	}
 }
 
@@ -302,25 +322,38 @@ func buildProbeTransport(proxyURL *url.URL, caPEMPath string) (*http.Transport, 
 
 // probeOne 支持 JSON（{"ip":"..."}）和纯文本；认不出就报错，绝不猜一个 IP。
 func probeOne(ctx context.Context, client *http.Client, target string) (string, error) {
+	ip, _, err := probeOneWithStatus(ctx, client, target)
+	return ip, err
+}
+
+func probeOneWithStatus(ctx context.Context, client *http.Client, target string) (string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	httpidentity.Apply(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		// 原样返回：dial refused / deadline exceeded / x509 各自对应不同故障。
-		return "", err
+		return "", false, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		return "", false, errors.New("HTTP 407 Proxy Authentication Required")
+	}
+	// For HTTPS targets, receiving any HTTP response proves proxy CONNECT +
+	// origin TLS succeeded. For plain HTTP targets, non-5xx responses (e.g. 429
+	// or an HTML error page) indicate the proxy itself answered, while 5xx may
+	// be a proxy-generated 502/503/504 gateway failure.
+	proxyAnswered := strings.EqualFold(req.URL.Scheme, "https") || resp.StatusCode < 500
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+		return "", proxyAnswered, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
 	var v struct {
@@ -328,16 +361,16 @@ func probeOne(ctx context.Context, client *http.Client, target string) (string, 
 	}
 	if json.Unmarshal(body, &v) == nil && v.IP != "" {
 		if net.ParseIP(strings.TrimSpace(v.IP)) == nil {
-			return "", errors.New("响应里的 ip 字段不是合法 IP")
+			return "", proxyAnswered, errors.New("响应里的 ip 字段不是合法 IP")
 		}
-		return strings.TrimSpace(v.IP), nil
+		return strings.TrimSpace(v.IP), true, nil
 	}
 
 	// net.ParseIP 顺便挡掉 HTML（反爬页、代理错误页）。
 	if s := strings.TrimSpace(string(body)); net.ParseIP(s) != nil {
-		return s, nil
+		return s, true, nil
 	}
-	return "", fmt.Errorf("无法从响应中解析出 IP（收到 %d 字节，可能是反爬页或代理错误页）", len(body))
+	return "", proxyAnswered, fmt.Errorf("无法从响应中解析出 IP（收到 %d 字节，可能是反爬页或代理错误页）", len(body))
 }
 
 // egressTarget 决定 ② 把请求发到哪：

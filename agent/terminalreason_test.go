@@ -2,14 +2,19 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/permission"
+	"github.com/Autumn-27/norma/tool"
 )
 
 func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
@@ -120,6 +125,139 @@ func TestTerminalTextCompletedToolNotBlamed(t *testing.T) {
 	_, detail := terminalText(ctx, &harness.Terminal{Reason: harness.ReasonAbortedStreaming}, trace)
 	if strings.Contains(detail, "未返回结果") || !strings.Contains(detail, "已正常返回") {
 		t.Fatalf("completed tool was blamed:\n%s", detail)
+	}
+}
+
+func TestTerminalTextSyntheticInterruptedToolNotMarkedNormal(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(AbortPausedByProxy)
+	trace := &runTrace{startedAt: time.Now().Add(-10 * time.Second)}
+	trace.start("tu_1", "Bash", `{"command":"nuclei -u https://target"}`)
+	trace.interrupt("tu_1")
+
+	_, detail := terminalText(ctx, &harness.Terminal{
+		Reason: harness.ReasonAbortedTools,
+		Err:    context.Canceled,
+		Turns:  5,
+	}, trace)
+	if strings.Contains(detail, "已正常返回") {
+		t.Fatalf("interrupted tool must not render as 已正常返回:\n%s", detail)
+	}
+	for _, want := range []string{"Bash", "执行被中断，未正常完成", "nuclei -u https://target"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail missing %q:\n%s", want, detail)
+		}
+	}
+
+	// Parallel tools: tu_2 finishes normally while tu_1 is interrupted.
+	par := &runTrace{startedAt: time.Now().Add(-5 * time.Second)}
+	par.start("tu_1", "Bash", `{"command":"sleep 60"}`)
+	par.start("tu_2", "Read", `{"path":"/etc/hosts"}`)
+	par.done("tu_2")
+	par.interrupt("tu_1")
+	_, parDetail := terminalText(ctx, &harness.Terminal{Reason: harness.ReasonAbortedTools, Err: context.Canceled}, par)
+	if strings.Contains(parDetail, "已正常返回") || !strings.Contains(parDetail, "Bash") || !strings.Contains(parDetail, "执行被中断，未正常完成") {
+		t.Fatalf("parallel interrupted tool was misreported:\n%s", parDetail)
+	}
+}
+
+func TestCaptureRunSyntheticToolInterruptDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		ignoreCtxUntilDone bool
+	}{
+		// Tool stays blocked past cancel so norma's drainSynthetic emits
+		// "tool execution interrupted" (IsError: true).
+		{name: "drain_synthetic", ignoreCtxUntilDone: true},
+		// Tool returns context.Canceled itself on cancel.
+		{name: "tool_returns_canceled", ignoreCtxUntilDone: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			toolStarted := make(chan struct{})
+			unblockTool := make(chan struct{})
+			t.Cleanup(func() { close(unblockTool) })
+			provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
+				events := []llm.StreamEvent{
+					{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 100}},
+					{Type: llm.SEToolUseStart, ToolID: "tu_bash_1", ToolName: "Bash"},
+					{Type: llm.SEToolInputJSON, Text: `{"command":"nmap -sV 10.0.0.1"}`},
+					{Type: llm.SEMessageDelta, StopReason: "tool_use", Usage: llm.Usage{OutputTokens: 20}},
+				}
+				for _, ev := range events {
+					if !yield(ev, nil) {
+						return
+					}
+				}
+			}}
+
+			blockingBash := tool.Build(tool.Spec{
+				Name:        "Bash",
+				Description: "blocking test tool",
+				Schema:      map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
+				Run: func(ctx context.Context, _ json.RawMessage, _ *tool.ToolContext) (tool.Result, error) {
+					close(toolStarted)
+					if tc.ignoreCtxUntilDone {
+						<-unblockTool
+						return tool.Text("late"), nil
+					}
+					<-ctx.Done()
+					return tool.Errorf("canceled"), ctx.Err()
+				},
+			})
+
+			ctx, cancel := context.WithCancelCause(context.Background())
+			var activities []db.Activity
+			done := make(chan harness.TerminalReason, 1)
+			go func() {
+				_, reason, _ := captureRun(ctx, agentcore.Options{
+					Provider:       provider,
+					Tools:          []tool.CoreTool{blockingBash},
+					PermissionMode: permission.ModeBypass,
+					WorkingDir:     t.TempDir(),
+					MaxTurns:       2,
+				}, "scan", func(a db.Activity) {
+					activities = append(activities, a)
+				})
+				done <- reason
+			}()
+
+			select {
+			case <-toolStarted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("blocking tool did not start")
+			}
+			cancel(AbortPausedByProxy)
+
+			reason := <-done
+			if reason != harness.ReasonAbortedTools {
+				t.Fatalf("terminal reason = %q, want %q", reason, harness.ReasonAbortedTools)
+			}
+
+			var resultDetail string
+			sawSynthetic := false
+			for _, a := range activities {
+				if a.Kind == "tool_result" && a.IsError && strings.TrimSpace(a.Detail) == syntheticToolInterruptText {
+					sawSynthetic = true
+				}
+				if a.Kind == "result" {
+					resultDetail = a.Detail
+				}
+			}
+			if tc.ignoreCtxUntilDone && !sawSynthetic {
+				t.Fatalf("expected synthetic %q tool_result activity", syntheticToolInterruptText)
+			}
+			if resultDetail == "" {
+				t.Fatal("no result activity emitted")
+			}
+			if strings.Contains(resultDetail, "已正常返回") {
+				t.Fatalf("aborted_tools result falsely reported 已正常返回:\n%s", resultDetail)
+			}
+			for _, want := range []string{"aborted_tools", "paused_by_proxy", "Bash", "执行被中断，未正常完成"} {
+				if !strings.Contains(resultDetail, want) {
+					t.Errorf("result detail missing %q:\n%s", want, resultDetail)
+				}
+			}
+		})
 	}
 }
 

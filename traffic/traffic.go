@@ -565,8 +565,52 @@ func (t *Traffic) SetUpstreamFailureHandler(fn func(error)) {
 	t.upstreamMu.Unlock()
 }
 
+// flowUsesGlobalUpstream reports whether flow f was routed through the
+// configured global upstream proxy rather than direct or a source-specific
+// custom proxy override.
+func (t *Traffic) flowUsesGlobalUpstream(f *mproxy.Flow) bool {
+	if t == nil {
+		return false
+	}
+	global := t.upstream.Load()
+	if global == nil {
+		return false
+	}
+	if f == nil {
+		return true
+	}
+	var src SourceIdentity
+	if v, ok := t.flowAttr.Load(f.Id); ok {
+		if s, ok := v.(SourceIdentity); ok {
+			src = s
+		}
+	}
+	if src.Scope == "" && src.OwnerID == "" {
+		var hdr http.Header
+		if f.Request != nil {
+			hdr = f.Request.Header
+		}
+		src = t.resolveSourceForConn(flowClientAddr(f), hdr)
+	}
+	t.attrMu.RLock()
+	fn := t.upstreamResolver
+	t.attrMu.RUnlock()
+	if fn == nil {
+		return true
+	}
+	u, override := fn(src)
+	if !override {
+		return true
+	}
+	return u != nil && u.String() == global.String()
+}
+
 func (t *Traffic) reportUpstreamFailure(err error) {
-	if err == nil || t.upstream.Load() == nil {
+	t.reportUpstreamFailureForFlow(nil, err)
+}
+
+func (t *Traffic) reportUpstreamFailureForFlow(f *mproxy.Flow, err error) {
+	if err == nil || !t.flowUsesGlobalUpstream(f) {
 		return
 	}
 	t.upstreamMu.RLock()
@@ -929,14 +973,14 @@ func (s *sink) Response(f *mproxy.Flow) {
 // errors) — not a plain target-unreachable error — we flag the host for
 // transparent passthrough so future requests to it succeed instead of dying.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	s.t.reportUpstreamFailureForFlow(f, err)
 	if f != nil && s.t != nil {
 		s.t.flowAttr.Delete(f.Id)
 	}
-	s.t.reportUpstreamFailure(err)
 	s.t.maybePassthrough(f, err)
 }
-func (s *sink) HTTPConnectError(_ *mproxy.Flow, err error) {
-	s.t.reportUpstreamFailure(err)
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
+	s.t.reportUpstreamFailureForFlow(f, err)
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next

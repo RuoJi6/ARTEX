@@ -141,6 +141,12 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 				// actor. Reinstall the requested cause barrier while holding
 				// concMu instead of assuming the existing barrier is sufficient.
 				s.engine.Pause(t.ID, pauseCause)
+				// Global proxy pauses deliberately leave the Main Agent chat
+				// running, so an explicit pause on an already-paused task still
+				// cancels any active chat turn.
+				if pauseCause != agent.AbortPausedByProxy {
+					s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+				}
 				out.Paused = true
 				out.Status = "paused"
 				return out, nil
@@ -176,7 +182,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		// Main Agent is independently cancellable. Only cancel its current turn
 		// after the persistent pause commits, so a failed control request is fully
 		// compensated and does not lose an otherwise valid conversation turn.
-		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		// Global proxy pauses keep Main Agent chat alive.
+		if pauseCause != agent.AbortPausedByProxy {
+			s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		}
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
