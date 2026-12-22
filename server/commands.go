@@ -71,10 +71,28 @@ func (s *Server) pgListLLMRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"records": records, "total": total})
 }
 
+// modelTokenRateDTO is the existing per-model token aggregate plus the new
+// TPS/TTFT stats for that model. Both use the same task/exploration scope as
+// /api/exploration/tokens rates.
+type modelTokenRateDTO struct {
+	db.ModelTokenStat
+	Rate db.RateStats `json:"rate"`
+}
+
 // pgTokenByModel returns a task's LLM token usage grouped by model, from the
 // always-on llm_usage metering ledger. Accurate even with per-agent model bindings,
 // pool rotation/failover, and interrupted runs (every call is metered on success or
 // error). No recording toggle required.
+//
+// Scope is unified with /api/exploration/tokens and archival: the handler
+// resolves the task's exploration id and both the legacy token fields and the
+// rate stats cover COALESCE(task_id,'') = taskID OR exploration_id = expID.
+// This includes fallback rows whose task_id is the parsed exploration id when
+// tasks.id != exploration_id, so by-model total.attempts/samples/tokens equal
+// the Sessions rates.total for the same task. A missing/unresolvable task has
+// no exploration id and falls back to task_id-only (preserving the old
+// behavior for deleted/unknown task ids). Archived tasks have no hot rows, so
+// both are empty/zero.
 func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("task"))
 	if id == "" {
@@ -83,15 +101,54 @@ func (s *Server) pgTokenByModel(w http.ResponseWriter, r *http.Request) {
 	}
 	pg := s.m.PG()
 	if pg == nil {
-		writeJSON(w, 200, map[string]any{"models": []db.ModelTokenStat{}})
+		writeJSON(w, 200, map[string]any{"models": []db.ModelTokenStat{}, "total": db.RateStats{}})
 		return
 	}
-	models, err := pg.TokenByModel(id)
+	// Resolve the task so the scope covers both its registry id and its
+	// exploration id (same predicate as TaskSessionRates). Unknown ids keep the
+	// historical task_id-only fallback.
+	rateTaskID := id
+	var expID int64
+	if t := s.m.ResolveTask(id); t != nil {
+		rateTaskID = t.ID
+		expID = t.ExpID
+	}
+	models, err := pg.TokenByModelScoped(rateTaskID, expID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"models": models})
+	total, modelRates, err := pg.TaskModelRatesScoped(rateTaskID, expID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := make([]modelTokenRateDTO, 0, len(models))
+	for _, m := range models {
+		out = append(out, modelTokenRateDTO{ModelTokenStat: m, Rate: modelRates[m.Model]})
+	}
+	writeJSON(w, 200, map[string]any{"models": out, "total": total})
+}
+
+// pgTokenRates returns global TPS/TTFT stats over the whole hot llm_usage ledger
+// plus a per-profile breakdown. The global rate is aggregated from all rows
+// directly (Σoutput/Σdecode), not averaged from the per-profile rates. Archived
+// tasks are intentionally not merged (speed is hot-data only).
+func (s *Server) pgTokenRates(w http.ResponseWriter, r *http.Request) {
+	pg := s.m.PG()
+	if pg == nil {
+		writeJSON(w, 200, map[string]any{"rate": db.RateStats{}, "by_profile": []db.ProfileRateStats{}})
+		return
+	}
+	rate, byProfile, err := pg.GlobalRates()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if byProfile == nil {
+		byProfile = []db.ProfileRateStats{}
+	}
+	writeJSON(w, 200, map[string]any{"rate": rate, "by_profile": byProfile})
 }
 
 // pgUsageStats returns global llm_usage aggregates for the dashboard's "new" token

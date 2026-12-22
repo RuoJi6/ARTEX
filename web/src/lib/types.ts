@@ -902,6 +902,65 @@ export interface TokenTotal {
   cache_write_tokens: number;
 }
 
+// Per-call output speed aggregate (TPS) shared by the global rates endpoint,
+// by-model rows/total, task session rates and conversation messages. All
+// qualification, weighted aggregation and percentiles are computed server-side;
+// the UI only formats these numbers.
+export interface RateStats {
+  samples: number; // qualified TPS calls
+  attempts: number; // every llm_usage row in scope (including failed/legacy/non-streaming attempts)
+  output_tokens: number; // raw sum over qualified calls
+  decode_ms: number; // raw sum over qualified calls (response completion − first output)
+  output_tps: number | null; // weighted: Σ output_tokens × 1000 / Σ decode_ms
+  p50_tps: number | null; // per-call percentile (linear interpolation)
+  p90_tps: number | null;
+  ttft_samples: number; // independent samples: successful streaming calls with ttft measured
+  ttft_p50_ms: number | null;
+  ttft_p90_ms: number | null;
+  e2e_samples: number; // post-upgrade end-to-end reference (same window as decode)
+  e2e_tps: number | null;
+  e2e_all_time_samples: number; // all-time reference (includes first-output wait + wrap-up)
+  e2e_all_time_tps: number | null;
+}
+
+export interface ProfileRateStats {
+  profile_name: string;
+  rate: RateStats;
+}
+
+// Response of GET /api/tokens/rates — global output speed from the llm_usage hot table.
+export interface TokenRatesResponse {
+  rate: RateStats;
+  by_profile: ProfileRateStats[];
+}
+
+// Task-scoped output speed, returned inside GET /api/exploration/tokens.
+export interface TaskTokenRates {
+  total: RateStats;
+  sessions: Record<string, RateStats>; // keys: main:<seg> | plan | intent:<id>
+  aux: RateStats; // every other task row (judge/compactor/btw/credential/unknown/empty)
+}
+
+// Response of GET /api/exploration/tokens — existing activity token totals plus rates.
+export interface TokenStatsResponse {
+  workers: TokenUsage[];
+  sessions: SessionTokenUsage[];
+  total: TokenTotal;
+  rates: TaskTokenRates;
+}
+
+// Responses of GET /api/conversations/{id}/messages (incremental tail and history page).
+export interface ConversationMessagesResponse {
+  items: Activity[];
+  cursor: number;
+  running: boolean;
+  rate: RateStats;
+}
+
+export interface ConversationHistoryResponse extends ConversationMessagesResponse {
+  hasMore: boolean;
+}
+
 // Global per-profile token spend from the llm_usage ledger (GET /api/tokens/usage).
 export interface ProfileUsage {
   profile_name: string;
@@ -937,6 +996,14 @@ export interface ModelTokenStat {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+  // Per-model output speed over this task's llm_usage calls in scope.
+  rate: RateStats;
+}
+
+// Response of GET /api/llm/records/by-model — per-model token rows plus task-level rate.
+export interface ModelTokenStatsResponse {
+  models: ModelTokenStat[];
+  total: RateStats;
 }
 
 export interface Session {

@@ -365,6 +365,18 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	running := s.chatBusy[s.convBusyKey(c.ID)]
 	s.chatMu.Unlock()
 
+	// Output-speed stats for this conversation's own calls (session conv-<id>,
+	// empty worker lane). Independent of history/incremental pagination, so both
+	// response branches below carry the same top-level "rate" object; a
+	// conversation with no metered calls gets the zero RateStats (samples=0 and
+	// all rate/percentile fields null). The legacy items/cursor/running/hasMore
+	// payload is unchanged.
+	rate, rateErr := pg.ConversationRate(c.ID)
+	if rateErr != nil {
+		writeErr(w, 500, rateErr.Error())
+		return
+	}
+
 	// Incremental tail: ?since=N returns steps after id N (ASC) — used by the live
 	// poll and the post-send fetch. A generous cap so a burst is never dropped.
 	if sv := q.Get("since"); sv != "" {
@@ -374,7 +386,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false})
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": false, "rate": rate})
 		return
 	}
 
@@ -391,7 +403,7 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	if n := len(items); n > 0 {
 		cursor = items[n-1].ID
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore, "rate": rate})
 }
 
 // pgConversationMsgDetail lazily returns one step's full detail blob.

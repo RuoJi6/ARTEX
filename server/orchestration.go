@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -23,6 +24,22 @@ func jsonResult(v any) (actool.Result, error) {
 		return actool.Errorf(err.Error()), nil
 	}
 	return actool.Text(string(b)), nil
+}
+
+// taskAutoTitleWorker is the llm_usage lane for task auto-title completions.
+// Task auto-title runs inside the create-task tool, so its context inherits the
+// calling agent's task/session (which must be preserved for token attribution);
+// without an explicit lane it would be mapped to that agent's visible session
+// (intent:N / main:0), polluting the lane's attempts and post-upgrade e2e stats.
+// Tagging worker='auto_title' makes taskSessionRateKey classify it as aux.
+const taskAutoTitleWorker = "auto_title"
+
+// taskAutoTitleContext builds the bounded context for one task auto-title
+// completion. It keeps the caller's task and session values while overriding
+// only the worker lane to aux.
+func taskAutoTitleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	titleCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	return llmrec.WithWorker(titleCtx, taskAutoTitleWorker), cancel
 }
 
 // 本文件实现 P2「跨任务编排工具集」(docs/跑分编排 §2 P2)。这些是 host 工具——需要
@@ -382,7 +399,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				} else if active == nil {
 					log.Printf("[auto-title] no active profile")
 				} else if prov, _, providerOK := s.providerForProfile(active.ID); providerOK {
-					titleCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+					titleCtx, cancel := taskAutoTitleContext(ctx)
 					defer cancel()
 					generated, titleErr := agent.GenerateAutoTitle(titleCtx, prov, a.Description+"\n"+a.Goal)
 					if err := ctx.Err(); err != nil {

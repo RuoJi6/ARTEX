@@ -23,11 +23,13 @@ import {
   WifiOffIcon,
   XIcon,
   ZapOffIcon,
+  ZapIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -55,6 +57,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
+import { formatTps, formatTtftMs, ratedTps } from "@/lib/tps";
 import type {
   Activity,
   ChatAttachment,
@@ -65,6 +68,7 @@ import type {
   TaskLLMResolution,
   TaskLLMResolutions,
   TaskNode,
+  TaskTokenRates,
   TokenTotal,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -686,6 +690,9 @@ export function SessionsTab({
   // Whole-task token total (all agents), polled from the backend aggregate.
   const [taskTokens, setTaskTokens] = React.useState<TokenTotal | null>(null);
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
+  // Task-scoped llm_usage output speed (visible sessions + aux + total). Kept
+  // separate from the activity token totals above; never used to derive tokens.
+  const [taskRates, setTaskRates] = React.useState<TaskTokenRates | null>(null);
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
 
   // Refs backing SSE/loading without re-render churn.
@@ -860,6 +867,7 @@ export function SessionsTab({
           if (!alive) return;
           setTaskTokens(r.total);
           setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
+          setTaskRates(r.rates);
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
@@ -937,6 +945,7 @@ export function SessionsTab({
     setHasLoadedOlderIntentsPage(false);
     setTaskTokens(null);
     setSessionTokens({});
+    setTaskRates(null);
     setLLMResolutions(null);
     setSseLive(false);
     if (!hasRequestedSession.current) setActiveId(MAIN_ID); // preserve an explicit session deep link
@@ -1488,6 +1497,11 @@ export function SessionsTab({
   );
 
   const activeTokens = tokenForSession(activeKey);
+  // Selected-session output speed: keyed exactly like the existing session
+  // cache (main:<seg> | plan | intent:<id>). Triggered conversations and system
+  // are aux-only in the task rate scope, so they have no session speed row.
+  const activeRate = taskRates?.sessions?.[activeKey] ?? null;
+  const showSessionRate = active.role === "mainagent" || active.role === "planner" || active.role === "worker";
   const tokenTotal = {
     i: activeTokens.input_tokens,
     o: activeTokens.output_tokens,
@@ -1921,6 +1935,29 @@ export function SessionsTab({
                       {activeTokens.cache_write_tokens.toLocaleString()}
                     </TooltipContent>
                   </Tooltip>
+                )}
+                {showSessionRate && (
+                  <RateTooltip
+                    rate={activeRate}
+                    scope="session"
+                    label={ui("overview.tpsSessionLabel", { session: activeDisplayTitle })}
+                    side="bottom"
+                    align="end"
+                  >
+                    <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 tabular-nums">
+                      <ZapIcon className="size-3 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                      <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>
+                      <span className="font-medium text-cyan-700 dark:text-cyan-300">
+                        {formatTps(ratedTps(activeRate))} tok/s
+                      </span>
+                      <LowSampleBadge samples={activeRate?.samples} className="px-1 py-0 text-[9px]" />
+                      {activeRate && activeRate.ttft_samples > 0 && activeRate.ttft_p50_ms != null && (
+                        <span className="hidden text-muted-foreground lg:inline">
+                          · {ui("overview.tpsTtftP50Inline", { value: formatTtftMs(activeRate.ttft_p50_ms) })}
+                        </span>
+                      )}
+                    </span>
+                  </RateTooltip>
                 )}
                 {runDuration != null && (
                   <span className="inline-flex items-center gap-1" title={ui("screen.f75b4a9748df01")}>

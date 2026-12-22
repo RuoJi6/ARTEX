@@ -17,8 +17,10 @@ import {
   TargetIcon,
   Trash2Icon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,11 +30,13 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { formatTps, formatTtftMs, normalizeRateStats, ratedTps } from "@/lib/tps";
 import type {
   AssetInterceptKind,
   AssetInterceptRule,
   Finding,
   ModelTokenStat,
+  RateStats,
   Stats,
   Task,
   TaskConstraint,
@@ -129,6 +133,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const [scopeErr, setScopeErr] = React.useState("");
   // 按模型的 token 用量（来自常开的 llm_usage 计量账本，逐次精确）。
   const [modelTokens, setModelTokens] = React.useState<ModelTokenStat[]>([]);
+  // 任务级输出速度（by-model total.rate）；与 token 数字来源/样本不同，只展示不换算。
+  const [taskRate, setTaskRate] = React.useState<RateStats | null>(null);
   // 目标管理：目标列表 + 新增表单 + 行内编辑状态。
   const [goals, setGoals] = React.useState<TaskGoal[]>([]);
   const [goalText, setGoalText] = React.useState("");
@@ -152,6 +158,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     try {
       const resp = await api.tokensByModel(taskId);
       setModelTokens(resp.models);
+      setTaskRate(resp.total);
     } catch {
       // 忽略：无 PG 时接口报错，卡片自然为空
     }
@@ -752,6 +759,89 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          {/* 输出速度：独立来自 llm_usage，与表内 Token 的来源/样本不同。 */}
+          {(() => {
+            const rate = normalizeRateStats(taskRate);
+            const hasSpeed = rate.samples > 0 && rate.output_tps != null;
+            const hasTtft = rate.ttft_samples > 0;
+            return (
+              <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/[0.04] p-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <ZapIcon className="size-3.5 text-cyan-600 dark:text-cyan-400" />
+                    {ui("overview.tpsTitle")}
+                    <span className="font-normal text-muted-foreground">tok/s</span>
+                  </div>
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] text-muted-foreground">
+                    {ui("overview.tpsTaskBadge")}
+                  </span>
+                  <span className="ml-auto text-[9px] text-muted-foreground">
+                    {ui("overview.tpsSourceTag")}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
+                  <RateTooltip
+                    rate={rate}
+                    scope="task"
+                    label={ui("overview.tpsTaskTotalLabel")}
+                    side="top"
+                    align="start"
+                    triggerClassName="flex-col items-start"
+                  >
+                    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                      <span className="flex items-baseline gap-1">
+                        <span className="text-2xl font-semibold tabular-nums text-cyan-700 dark:text-cyan-300">
+                          {formatTps(ratedTps(rate))}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground">tok/s</span>
+                      </span>
+                      <LowSampleBadge samples={rate.samples} />
+                    </span>
+                    <span className="text-[10px] text-muted-foreground">{ui("overview.tpsWeightedMean")}</span>
+                  </RateTooltip>
+                  <div>
+                    <div className="text-[10px] text-muted-foreground">
+                      {ui("overview.tpsPerCall")} p50 / p90
+                    </div>
+                    <div className="font-mono tabular-nums">
+                      {formatTps(hasSpeed ? rate.p50_tps : null)} / {formatTps(hasSpeed ? rate.p90_tps : null)}{" "}
+                      <span className="text-[10px] text-muted-foreground">tok/s</span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-muted-foreground">{ui("overview.tpsTtft")}</div>
+                    <div className="tabular-nums">
+                      {hasTtft
+                        ? ui("overview.tpsTtftP50P90", {
+                            p50: formatTtftMs(rate.ttft_p50_ms),
+                            p90: formatTtftMs(rate.ttft_p90_ms),
+                          })
+                        : ui("overview.tpsTtftNone")}
+                    </div>
+                    {hasTtft && (
+                      <div className="text-[9px] text-muted-foreground">
+                        {ui("overview.tpsTtftSamples", { samples: rate.ttft_samples })}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-muted-foreground">{ui("overview.tpsSamples")}</div>
+                    <div className="font-medium tabular-nums">
+                      {ui("overview.tpsSamplesValue", { samples: rate.samples, attempts: rate.attempts })}
+                    </div>
+                    {!hasSpeed && (
+                      <div className="max-w-72 text-[9px] text-muted-foreground">
+                        {ui("overview.tpsNoSamplesReason")}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
+                  {ui("overview.tpsTaskNote")}
+                </p>
+              </div>
+            );
+          })()}
           {modelTokens.length > 0 ? (
             <>
               {/* 合计总览 */}
@@ -776,12 +866,19 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </span>
               </div>
               {/* 按模型明细表 */}
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+              <p className="text-muted-foreground mb-1 text-[10px] sm:hidden">{ui("overview.tpsModelScrollHint")}</p>
+              <div className="overflow-x-auto overscroll-x-contain pb-1">
+                <table className="w-full min-w-[800px] text-sm">
                   <thead>
-                    <tr className="text-muted-foreground border-b text-left text-xs">
+                    <tr className="text-muted-foreground border-b text-left text-xs whitespace-nowrap">
                       <th className="py-1.5 pr-3 font-medium">{ui("screen.c98e118e0a43f0")}</th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.653b123c956d3b")}</th>
+                      <th
+                        className="py-1.5 pr-3 text-right font-medium"
+                        title={ui("overview.tpsModelColumnHelp")}
+                      >
+                        {ui("overview.tpsModelColumn")}
+                      </th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.2087c777c06fef")}</th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.fb04addb4c2654")}</th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.ae5090199fb03c")}</th>
@@ -795,9 +892,37 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                           {m.model}
                         </td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.input_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.output_tokens)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{fmtTokens(m.cache_read_tokens)}</td>
+                        <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
+                          <RateTooltip
+                            rate={m.rate}
+                            scope="model"
+                            label={ui("overview.tpsModelLabel", { model: m.model })}
+                            side="left"
+                            align="center"
+                          >
+                            <span className="inline-flex items-center justify-end gap-1.5">
+                              <span
+                                className={
+                                  m.rate?.samples > 0
+                                    ? "font-medium text-cyan-700 dark:text-cyan-300"
+                                    : "text-muted-foreground"
+                                }
+                              >
+                                {formatTps(ratedTps(m.rate))}
+                              </span>
+                              <LowSampleBadge samples={m.rate?.samples} className="px-1 py-0 text-[9px]" />
+                            </span>
+                          </RateTooltip>
+                        </td>
+                        <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
+                          {fmtTokens(m.input_tokens)}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
+                          {fmtTokens(m.output_tokens)}
+                        </td>
+                        <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
+                          {fmtTokens(m.cache_read_tokens)}
+                        </td>
                         <td className="py-1.5 text-right tabular-nums text-emerald-500">
                           {cacheHitRate(m.cache_read_tokens, m.input_tokens)}
                         </td>

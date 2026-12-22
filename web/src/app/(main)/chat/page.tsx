@@ -24,6 +24,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -61,7 +62,8 @@ import { api } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import { formatTps, ratedTps } from "@/lib/tps";
+import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile, RateStats } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { SessionSandboxControl } from "./_components/session-sandbox-control";
@@ -531,6 +533,8 @@ function ChatView({
   const approvalFocus = useApprovalFocus({ conversationId: conv.id });
   const [messages, setMessages] = React.useState<Activity[]>([]);
   const [running, setRunning] = React.useState(false);
+  // 本对话自身的输出速度（llm_usage，仅 worker 为空的非辅助调用）；不参与 token 计算。
+  const [rate, setRate] = React.useState<RateStats | null>(null);
   const [input, setInput] = React.useState(initial?.input ?? "");
   const [sending, setSending] = React.useState(false);
   const [stopping, setStopping] = React.useState(false);
@@ -581,12 +585,14 @@ function ChatView({
     setMessages([]);
     setHistoryLoaded(false);
     setRunning(false);
+    setRate(null);
     let live = true;
     api
       .conversationHistory(conv.id, 0, HISTORY_PAGE)
       .then((r) => {
         if (!live) return;
         setMessages((current) => mergeActivities(r.items, current));
+        setRate(r.rate);
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
         earliestRef.current = r.items.length ? r.items[0].seq : 0;
         hasMoreRef.current = r.hasMore;
@@ -623,6 +629,7 @@ function ChatView({
         if (r.items.length) {
           setMessages((prev) => mergeActivities(prev, r.items));
         }
+        setRate(r.rate);
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
         keepPolling = r.running;
         setRunning(r.running);
@@ -835,14 +842,43 @@ function ChatView({
         />
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
-            <span title={translate("overview.roundsHint")} className="tabular-nums">
+            <span
+              role="group"
+              title={translate("overview.roundsHint")}
+              aria-label={`${translate("overview.rounds", { count: tokenTotal.turns })} · ${translate("overview.roundsHint")}`}
+              className="tabular-nums"
+            >
               {translate("overview.rounds", { count: tokenTotal.turns })}
             </span>
           )}
           {tokenTotal.any && (
-            <span title="input / cache(read) / output tokens" className="min-w-0 truncate tabular-nums">
+            <span
+              role="group"
+              title="input / cache(read) / output tokens"
+              aria-label={translate("overview.tpsChatTokensAria", {
+                input: fmtTokens(tokenTotal.i),
+                cache: fmtTokens(tokenTotal.cr),
+                output: fmtTokens(tokenTotal.o),
+              })}
+              className="min-w-0 truncate tabular-nums"
+            >
               input {fmtTokens(tokenTotal.i)} · cache {fmtTokens(tokenTotal.cr)} · output {fmtTokens(tokenTotal.o)}
             </span>
+          )}
+          {rate && rate.samples > 0 && rate.output_tps != null && (
+            <RateTooltip rate={rate} scope="chat" label={translate("overview.tpsChatLabel")} side="bottom" align="end">
+              <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 tabular-nums">
+                <ZapIcon className="size-3 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                <span className="text-muted-foreground">
+                  {tokenTotal.any ? "· " : ""}
+                  {translate("overview.tpsTitle")}
+                </span>
+                <span className="font-medium text-cyan-700 dark:text-cyan-300">
+                  {formatTps(ratedTps(rate))} tok/s
+                </span>
+                <LowSampleBadge samples={rate.samples} />
+              </span>
+            </RateTooltip>
           )}
         </div>
       </div>

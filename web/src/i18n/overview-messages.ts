@@ -240,4 +240,125 @@ export const overviewMessages = {
   "overview.sandboxUnavailable": ["Docker 不可用", "Docker unavailable"],
   "overview.sandboxLocal": ["本地模式", "Local mode"],
   "overview.activeRetests": ["复测中 {{count}}", "{{count}} retesting"],
+
+  // ── LLM 输出速度（tok/s）：独立来自 llm_usage，与旧版/新版 Token 数据源无关 ──
+  "overview.tpsTitle": ["输出速度", "Output speed"],
+  "overview.tpsAllModelsMixed": ["全部模型混合", "All models combined"],
+  "overview.tpsSourceTag": ["来自 llm_usage · 升级后 · 热数据", "From llm_usage · post-upgrade · hot data"],
+  "overview.tpsWeightedMean": ["加权均值", "Weighted mean"],
+  "overview.tpsPerCall": ["单次调用", "Per-call"],
+  "overview.tpsTtft": ["TTFT 首输出延迟", "TTFT to first output"],
+  "overview.tpsSamples": ["样本", "Samples"],
+  "overview.tpsSamplesValue": ["{{samples}} / {{attempts}} 次调用", "{{samples}} / {{attempts}} calls"],
+  "overview.tpsTtftSamples": ["{{samples}} 个独立样本", "{{samples}} independent samples"],
+  "overview.tpsTtftP50P90": ["p50 {{p50}} · p90 {{p90}}", "p50 {{p50}} · p90 {{p90}}"],
+  "overview.tpsTtftNone": ["TTFT 无样本", "No TTFT samples"],
+  "overview.tpsTtftP50Inline": ["TTFT p50 {{value}}", "TTFT p50 {{value}}"],
+  "overview.tpsLowSample": ["样本少 · n={{samples}}", "Low confidence · n={{samples}}"],
+  "overview.tpsNoSamplesReason": [
+    "无样本：仅升级后的流式成功调用可计入（收到最终 usage、输出 tokens > 0、首输出与 decode 可测）",
+    "No samples: only post-upgrade successful streaming calls qualify (final usage received, output tokens > 0, first-output and decode timing measurable)",
+  ],
+  "overview.tpsDashboardIndependence": [
+    "速度独立于上方数据源开关：即使当前显示旧版（activity）Token，速度仍来自 llm_usage，来源与样本不同，不能相除或反推。",
+    "Speed is independent of the data-source switch above: even when legacy (activity) tokens are shown, speed still comes from llm_usage. Sources and samples differ; do not divide one by the other or derive one from the other.",
+  ],
+  "overview.tpsE2eLabel": ["端到端参考", "End-to-end reference"],
+  "overview.tpsE2eUpgraded": [
+    "升级后 {{value}} tok/s · 样本 {{samples}}（独立参考，不与输出速度混算）",
+    "Post-upgrade {{value}} tok/s · {{samples}} samples (independent reference; not combined with output speed)",
+  ],
+  "overview.tpsE2eAllTime": [
+    "全时 {{value}} tok/s · 样本 {{samples}}（含首输出等待与收尾，非 TPS）",
+    "All-time {{value}} tok/s · {{samples}} samples (includes wait for first output and wrap-up; not TPS)",
+  ],
+  "overview.tpsE2eHelp": [
+    "端到端参考为独立统计：成功调用、输出 tokens > 0、耗时 > 0；升级后口径与 decode 同窗；无升级后样本时展示全时（含首输出等待与收尾，不是 TPS）。不能与输出速度混算或相除。",
+    "End-to-end reference is independent: successful calls with output tokens > 0 and duration > 0. The post-upgrade figure uses the same window as decode; when no post-upgrade samples exist, the all-time figure is shown (includes wait for first output and wrap-up; not TPS). Never combine or divide it with output speed.",
+  ],
+  "overview.tpsGlobalLabel": ["输出速度 · 全部模型混合", "Output speed · all models combined"],
+  "overview.tpsProfileLabel": ["输出速度 · {{name}}", "Output speed · {{name}}"],
+  "overview.tpsTaskTotalLabel": [
+    "输出速度 · 任务合计（全部模型，含流式辅助调用）",
+    "Output speed · task total (all models, includes streaming auxiliary calls)",
+  ],
+  "overview.tpsTaskBadge": ["全部模型 · 含流式辅助调用", "All models · includes streaming auxiliary calls"],
+  "overview.tpsTaskNote": [
+    "含任务内 llm_usage 调用（judge/goals 等流式辅助调用计入速度；compactor/credential 等非流式或失败调用仅计入 attempts，不计入速度；重试各次尝试均计入覆盖；不含 reporter 任务归属）；与 Sessions Token（activity 成功结果）来源不同，不能相除或反推。",
+    "Covers llm_usage calls in this task (streaming auxiliary calls such as judge/goals count toward speed; non-streaming or failed calls such as compactor/credential count only toward attempts, not speed; each retry attempt counts toward coverage; no reporter task attribution). Sessions tokens come from successful activity results, a different source — do not divide one by the other or derive one from the other.",
+  ],
+  "overview.tpsModelColumn": ["输出速度 (tok/s)", "Output speed (tok/s)"],
+  "overview.tpsModelScrollHint": [
+    "左右滑动查看完整模型表",
+    "Swipe horizontally to see the full model table",
+  ],
+  "overview.tpsModelColumnHelp": [
+    "按模型的本任务 llm_usage 调用：Token/调用次数为全部尝试；速度只取其中合格流式调用（judge/goals 等流式辅助调用计入速度；非流式/失败调用仅计入 attempts，不计入速度；重试各次尝试均计入覆盖）。Sessions Token 来源不同，不能相除。",
+    "Per-model llm_usage calls in this task: tokens/calls include every attempt; speed uses only qualified streaming calls (streaming auxiliary calls such as judge/goals count toward speed; non-streaming/failed calls count only toward attempts, not speed; each retry attempt counts toward coverage). Sessions tokens come from a different source; do not divide.",
+  ],
+  "overview.tpsModelLabel": ["输出速度 · {{model}}", "Output speed · {{model}}"],
+  "overview.tpsSessionLabel": ["输出速度 · {{session}}", "Output speed · {{session}}"],
+  "overview.tpsChatLabel": ["输出速度 · 本对话自身调用", "Output speed · this conversation only"],
+  "overview.tpsChatTokensAria": [
+    "输入 {{input}} tokens · 缓存读 {{cache}} tokens · 输出 {{output}} tokens",
+    "Input {{input}} tokens · cache read {{cache}} tokens · output {{output}} tokens",
+  ],
+
+  // ── 输出速度 tooltip：口径、加权、分位、TTFT、样本、来源与范围 ──
+  "overview.tpsTtLowSample": [
+    "样本少，不代表典型速度（n={{samples}}）：合格调用过少，样本积累后请复看。",
+    "Low confidence — not a typical speed (n={{samples}}): too few qualified calls to be representative; recheck as samples accumulate.",
+  ],
+  "overview.tpsTtCaliber": [
+    "口径：首输出 → 响应完成（含最终收尾）；不含预填充首等待与工具执行。",
+    "Basis: first output → response completion (including final wrap-up). Excludes prefill wait and tool execution.",
+  ],
+  "overview.tpsTtWeighted": [
+    "加权均值 {{weighted}} tok/s（Σ 输出 tokens × 1000 / Σ decode；decode = 响应完成 − 首输出，含最终收尾）",
+    "Weighted mean {{weighted}} tok/s (Σ output tokens × 1000 / Σ decode; decode = response completion − first output, including final wrap-up)",
+  ],
+  "overview.tpsTtPercentiles": [
+    "单次调用分位 p50 {{p50}} · p90 {{p90}} tok/s（线性插值）",
+    "Per-call percentiles p50 {{p50}} · p90 {{p90}} tok/s (linear interpolation)",
+  ],
+  "overview.tpsTtTtft": [
+    "TTFT 首输出延迟（独立样本 {{ttftSamples}}）：p50 {{ttftP50}} · p90 {{ttftP90}}。成功流式调用从发起请求到首个非空输出的耗时；含限流、建连/空响应重试，不含外层任务重试或故障转移的先前失败尝试。",
+    "TTFT to first output (independent samples {{ttftSamples}}): p50 {{ttftP50}} · p90 {{ttftP90}}. Time from request start to the first non-empty output of a successful streaming call; includes rate limiting and connection/empty-response retries, excludes earlier failed attempts from outer task retries or failover.",
+  ],
+  "overview.tpsTtQualified": [
+    "仅计升级后的流式成功调用：finish_kind=ok、usage_final、输出 tokens > 0、ttft 非空、decode > 0；不设样本数或 decode 时长门槛。输出 tokens 含思考与工具调用参数，不含输入/缓存。",
+    "Counts only post-upgrade successful streaming calls: finish_kind=ok, usage_final, output tokens > 0, ttft present, decode > 0. No minimum sample count or decode duration. Output tokens include reasoning and tool-call arguments; exclude input/cache.",
+  ],
+  "overview.tpsTtSamples": [
+    "样本与覆盖：{{samples}} / {{attempts}} 次调用合格（合格样本数 / 范围内全部 llm_usage 行数）。",
+    "Samples and coverage: {{samples}} of {{attempts}} calls qualified (qualified samples / all llm_usage rows in scope).",
+  ],
+  "overview.tpsTtSource": [
+    "来源：llm_usage · 升级后 · 热数据；不按任务/会话墙钟计算。",
+    "Source: llm_usage · post-upgrade · hot data; never derived from task/session wall-clock time.",
+  ],
+  "overview.tpsTtScopeGlobal": [
+    "全局范围覆盖全部热数据 llm_usage 行（含各配置与未归属行）；其中仅合格流式调用计入速度，非流式/失败调用只计入 attempts。全部模型混合是按输出 tokens 加权的整体比值，不是各配置速率的平均。Token 与速度的数据源、样本不同，不能相除或互相反推。",
+    "The global scope covers every llm_usage row in hot data (all profiles and unattributed rows); only qualified streaming calls count toward speed, while non-streaming/failed calls count only toward attempts. \"All models combined\" is an output-token-weighted ratio, not an average of profile rates. Tokens and speed have different sources and samples; never divide one by the other or derive one from the other.",
+  ],
+  "overview.tpsTtScopeTask": [
+    "任务范围覆盖任务内 llm_usage 调用（judge/goals 等流式辅助调用计入速度；compactor/credential 等非流式或失败调用仅计入 attempts，不计入速度；重试各次尝试均计入覆盖；不做 reporter 任务归属）；与 Sessions Token（activity 成功结果）来源不同，不能相除或反推。",
+    "Task scope covers llm_usage calls in the task (streaming auxiliary calls such as judge/goals count toward speed; non-streaming or failed calls such as compactor/credential count only toward attempts, not speed; each retry attempt counts toward coverage; no reporter task attribution). Sessions tokens come from successful activity results, a different source — do not divide one by the other or derive one from the other.",
+  ],
+  "overview.tpsTtScopeModel": [
+    "该模型在本任务内的 llm_usage 调用：Token/调用次数为全部尝试；速度只取其中合格流式调用（judge/goals 等流式辅助调用计入速度；非流式/失败调用仅计入 attempts，不计入速度；重试各次尝试均计入覆盖）。",
+    "llm_usage calls for this model in this task: tokens/calls include every attempt; speed uses only qualified streaming calls (streaming auxiliary calls such as judge/goals count toward speed; non-streaming/failed calls count only toward attempts, not speed; each retry attempt counts toward coverage).",
+  ],
+  "overview.tpsTtScopeSession": [
+    "该会话的可见 agent 调用（按会话归属映射；仅合格流式调用计入速度）。aux（judge/compactor/btw/credential/未知）不在会话行展示，只计入任务总速度/覆盖（非流式或失败仅计入 attempts）。与 activity Token、runDuration 口径不同，不能相除或反推。",
+    "Visible agent calls attributed to this session (only qualified streaming calls count toward speed). Auxiliary calls (judge/compactor/btw/credential/unknown) are not shown on session rows and only count toward the task total/coverage (non-streaming or failed calls count only toward attempts). Activity tokens and runDuration use a different basis; never divide or derive across them.",
+  ],
+  "overview.tpsTtScopeChat": [
+    "仅本对话自身的调用（session_id=conv-<id> 且 worker 为空）中合格的流式调用计入速度；非流式/失败调用仅计入 attempts。不含 judge、任务内其他 agent 或辅助调用。与对话 Token（conversation_activities 成功结果）来源不同，不能相除或反推。",
+    "Only qualified streaming calls among this conversation's own calls (session_id=conv-<id> with empty worker) count toward speed; non-streaming/failed calls count only toward attempts. Excludes judge, task agents and auxiliary calls. Conversation tokens come from successful conversation_activities results, a different source — never divide or derive across them.",
+  ],
+  "overview.tpsTtE2e": [
+    "端到端参考（独立，不与输出速度混算）：升级后仅取成功、输出 > 0、耗时 > 0 且 finish_kind 非空的升级后计时行，与 decode 同窗；全时含旧行与首输出等待/收尾，不是 TPS。",
+    "End-to-end reference (independent; never combined with output speed): the post-upgrade figure uses successful calls with output > 0, duration > 0 and non-null finish_kind, in the same window as decode; the all-time figure also includes legacy rows and first-output wait/wrap-up and is not TPS.",
+  ],
 } satisfies Record<string, readonly [string, string]>;

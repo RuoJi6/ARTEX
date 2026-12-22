@@ -27,6 +27,8 @@ import type {
   ContainerProxyRoute,
   ContainerRouteStatusItem,
   Conversation,
+  ConversationHistoryResponse,
+  ConversationMessagesResponse,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageGraphData,
@@ -77,6 +79,7 @@ import type {
   MCPTool,
   MissingSkill,
   ModelTokenStat,
+  ModelTokenStatsResponse,
   NotificationChannel,
   NotificationDelivery,
   NotificationFilter,
@@ -86,6 +89,7 @@ import type {
   ProxyPoolEntry,
   ProxyRoutesState,
   ProxySwitchLog,
+  RateStats,
   RepeaterSendRequest,
   RepeaterSendResponse,
   SandboxContainerInfo,
@@ -115,7 +119,10 @@ import type {
   TaskSchedule,
   TaskScopeRow,
   TaskTemplate,
+  TaskTokenRates,
   TokenTotal,
+  TokenRatesResponse,
+  TokenStatsResponse,
   TokenUsage,
   Tool,
   ToolStat,
@@ -370,6 +377,49 @@ const del = <T>(p: string, body?: unknown) =>
 
 // Go serializes nil slices as JSON null — coerce to [].
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
+
+// LLM output-speed aggregates are additive fields on existing responses.
+// Normalize them at the boundary so an older backend (fields absent) or a
+// partial payload surfaces as "no samples" instead of undefined values. No
+// statistical math happens here: every field is copied from the server.
+const finiteNumber = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const nullableNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+function asRateStats(raw: Partial<RateStats> | null | undefined): RateStats {
+  const r = raw ?? {};
+  return {
+    samples: finiteNumber(r.samples),
+    attempts: finiteNumber(r.attempts),
+    output_tokens: finiteNumber(r.output_tokens),
+    decode_ms: finiteNumber(r.decode_ms),
+    output_tps: nullableNumber(r.output_tps),
+    p50_tps: nullableNumber(r.p50_tps),
+    p90_tps: nullableNumber(r.p90_tps),
+    ttft_samples: finiteNumber(r.ttft_samples),
+    ttft_p50_ms: nullableNumber(r.ttft_p50_ms),
+    ttft_p90_ms: nullableNumber(r.ttft_p90_ms),
+    e2e_samples: finiteNumber(r.e2e_samples),
+    e2e_tps: nullableNumber(r.e2e_tps),
+    e2e_all_time_samples: finiteNumber(r.e2e_all_time_samples),
+    e2e_all_time_tps: nullableNumber(r.e2e_all_time_tps),
+  };
+}
+
+function asRateStatsMap(raw: Record<string, Partial<RateStats>> | null | undefined): Record<string, RateStats> {
+  const out: Record<string, RateStats> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [key, value] of Object.entries(raw)) out[key] = asRateStats(value);
+  return out;
+}
+
+function asTaskTokenRates(raw: Partial<TaskTokenRates> | null | undefined): TaskTokenRates {
+  return {
+    total: asRateStats(raw?.total),
+    sessions: asRateStatsMap(raw?.sessions),
+    aux: asRateStats(raw?.aux),
+  };
+}
 
 // Empty Go slices can arrive as null from older servers. Keep proxy-pool
 // consumers safe across initial load, import, and health-check refreshes.
@@ -749,6 +799,17 @@ export const api = {
     get<{ running: boolean; conversation_id?: number }>(`/tasks/${id}/topology-mapping/status`),
   // 全局 llm_usage 聚合（仪表盘新版 token 视图）：按 profile 总量 + 按天分桶。
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
+  // 全局输出速度（tok/s）：来自 llm_usage 热数据，独立于旧版/新版 Token 数据源。
+  tokenRates: (): Promise<TokenRatesResponse> =>
+    get<{
+      rate?: Partial<RateStats> | null;
+      by_profile?: ({ profile_name?: string; rate?: Partial<RateStats> | null } | null)[] | null;
+    }>("/tokens/rates").then((r) => ({
+      rate: asRateStats(r?.rate),
+      by_profile: arr(r?.by_profile)
+        .filter((item): item is { profile_name?: string; rate?: Partial<RateStats> | null } => !!item)
+        .map((item) => ({ profile_name: item.profile_name ?? "", rate: asRateStats(item.rate) })),
+    })),
   // ---- 目标管理（总览）----
   // 本任务全部目标（text/vulnclass/state）。
   taskGoals: (id: string) =>
@@ -1194,13 +1255,17 @@ export const api = {
   deepenFinding: (id: string, description: string) =>
     post<FindingDeepenResponse>(`/exploration/findings/${id}/deepen`, { description }),
   intents: (task?: string) => get<TaskNode[]>(`/exploration/intents${tq(task)}`).then(arr),
-  tokenStats: (task?: string) =>
-    get<{ workers: TokenUsage[]; sessions: SessionTokenUsage[]; total: TokenTotal }>(
-      `/exploration/tokens${tq(task)}`,
-    ).then((r) => ({
+  tokenStats: (task?: string): Promise<TokenStatsResponse> =>
+    get<{
+      workers: TokenUsage[];
+      sessions: SessionTokenUsage[];
+      total: TokenTotal;
+      rates?: Partial<TaskTokenRates> | null;
+    }>(`/exploration/tokens${tq(task)}`).then((r) => ({
       workers: arr(r.workers),
       sessions: arr(r.sessions),
       total: r.total,
+      rates: asTaskTokenRates(r.rates),
     })),
   tokenDaily: (days = 30) => get<DailyTokenBucket[]>(`/tokens/daily?days=${days}`).then(arr),
   conversationTokens: () =>
@@ -1654,18 +1719,35 @@ export const api = {
   deleteConversations: (ids: number[]) =>
     post<{ items: { id: number; ok: boolean; error?: string }[] }>("/conversations/delete/batch", { ids }),
   // Incremental tail: steps after `since` (id ASC) — live poll + post-send fetch.
-  conversationMessages: (id: number, since = 0) =>
-    get<{ items: Activity[]; cursor: number; running: boolean }>(`/conversations/${id}/messages?since=${since}`).then(
-      (r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running }),
-    ),
+  // Both the incremental tail and the history page carry the conversation's
+  // own output-speed aggregate (`rate`), computed from llm_usage.
+  conversationMessages: (id: number, since = 0): Promise<ConversationMessagesResponse> =>
+    get<{ items: Activity[]; cursor: number; running: boolean; rate?: Partial<RateStats> | null }>(
+      `/conversations/${id}/messages?since=${since}`,
+    ).then((r) => ({
+      items: arr(r.items),
+      cursor: r.cursor ?? 0,
+      running: !!r.running,
+      rate: asRateStats(r.rate),
+    })),
   // Reverse pagination: the latest `limit` steps (before=0) or the page of older
   // steps ending before id `before`. hasMore = still-older steps exist.
-  conversationHistory: (id: number, before = 0, limit = 200) => {
+  conversationHistory: (id: number, before = 0, limit = 200): Promise<ConversationHistoryResponse> => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (before > 0) q.set("before", String(before));
-    return get<{ items: Activity[]; cursor: number; running: boolean; hasMore: boolean }>(
-      `/conversations/${id}/messages?${q.toString()}`,
-    ).then((r) => ({ items: arr(r.items), cursor: r.cursor ?? 0, running: !!r.running, hasMore: !!r.hasMore }));
+    return get<{
+      items: Activity[];
+      cursor: number;
+      running: boolean;
+      hasMore: boolean;
+      rate?: Partial<RateStats> | null;
+    }>(`/conversations/${id}/messages?${q.toString()}`).then((r) => ({
+      items: arr(r.items),
+      cursor: r.cursor ?? 0,
+      running: !!r.running,
+      hasMore: !!r.hasMore,
+      rate: asRateStats(r.rate),
+    }));
   },
   conversationMsgDetail: (id: number, seq: number) =>
     get<{ detail: string }>(`/conversations/${id}/messages/${seq}`).then((r) => r.detail ?? ""),
@@ -1963,9 +2045,15 @@ export const api = {
   llmTasks: () => get<{ tasks: LLMTask[] }>(`/llm/records/tasks`),
   llmRecordsDeleteTask: (task: string) => del<{ deleted: number }>(`/llm/records?task=${encodeURIComponent(task)}`),
   // 按模型聚合本任务的 token 用量（来自常开的 llm_usage 计量账本，逐次调用精确，
-  // per-agent 绑定 / 轮询 / 中断消耗都覆盖）。
-  tokensByModel: (task: string) =>
-    get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+  // per-agent 绑定 / 轮询 / 中断消耗都覆盖）；每个模型行与顶层 total 附带输出速度。
+  tokensByModel: (task: string): Promise<ModelTokenStatsResponse> =>
+    get<{
+      models?: (Omit<ModelTokenStat, "rate"> & { rate?: Partial<RateStats> | null })[];
+      total?: Partial<RateStats> | null;
+    }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`).then((r) => ({
+      models: arr(r.models).map((model) => ({ ...model, rate: asRateStats(model.rate) })),
+      total: asRateStats(r.total),
+    })),
 
   // ---- 一键更新 ----
   // 检查以后端为准：下载是后端做的，浏览器能连 GitHub 而服务器连不上的情况很常见

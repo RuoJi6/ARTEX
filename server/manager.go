@@ -671,7 +671,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		log.Printf("[llmrec] create table: %v", err)
 	}
 	if err := pg.EnsureLLMUsageTable(); err != nil {
-		log.Printf("[llmusage] create table: %v", err)
+		// The metering ledger is written by every LLM call with the current
+		// explicit column list. Starting against an old/un-migrated table would
+		// silently fail every INSERT (token stats, task tokens, judge usage all
+		// going dark), so a failed llm_usage migration is fatal at startup.
+		_ = pg.Close()
+		return nil, fmt.Errorf("ensure llm_usage table: %w", err)
 	}
 	m := &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
 	if fp, ferr := newDynamicForwardProxy(func() string { return m.GlobalProxy() }); ferr == nil {
