@@ -275,15 +275,15 @@ func TestExplorationDirectSourceReadView(t *testing.T) {
 	if err != nil || len(trace) != 1 || trace[0].ID != sourceStep || !trace[0].Inherited || trace[0].SourceTaskID != source.ID {
 		t.Fatalf("source trace lookup: trace=%+v err=%v", trace, err)
 	}
-	hits, err := currentStore.ActivityTraceSearchAllWithSources(0, "source-secret", 20)
+	hits, err := currentStore.ActivityTraceSearchAllWithSources(0, "source-secret", 20, true)
 	if err != nil || len(hits) != 1 || hits[0].ID != sourceStep || !hits[0].Inherited {
 		t.Fatalf("source trace search: hits=%+v err=%v", hits, err)
 	}
-	grandHits, err := currentStore.ActivityTraceSearchAllWithSources(0, "grand-only", 20)
+	grandHits, err := currentStore.ActivityTraceSearchAllWithSources(0, "grand-only", 20, true)
 	if err != nil || len(grandHits) != 0 {
 		t.Fatalf("indirect source trace leaked: hits=%+v err=%v", grandHits, err)
 	}
-	liveHits, err := currentStore.ActivityTraceSearchAllWithSources(0, "private live source", 20)
+	liveHits, err := currentStore.ActivityTraceSearchAllWithSources(0, "private live source", 20, true)
 	if err != nil || len(liveHits) != 0 {
 		t.Fatalf("live source trace leaked: hits=%+v err=%v", liveHits, err)
 	}

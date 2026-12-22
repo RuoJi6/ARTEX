@@ -1891,11 +1891,25 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 	return scanTrace(rows)
 }
 
-// ActivityTraceSearch finds steps whose summary OR detail matches q
-// (case-insensitive), returning summaries only. nodeID != nil scopes to one work;
-// nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
-// node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
-func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int) ([]Activity, error) {
+// traceMatch is the keyword predicate for a trace search. detail=false matches
+// the summary only, which the pg_trgm index on activity.summary can serve;
+// detail=true also matches the full step output, which no index can serve and
+// which therefore scans (and TOAST-decompresses) every worker step of the
+// exploration. Production numbers for the cross-work search: 15-28 s and
+// 0.5-1.4 GB read per call with detail, milliseconds with the summary index.
+func traceMatch(detail bool, arg string) string {
+	if detail {
+		return "(summary ILIKE " + arg + " OR detail ILIKE " + arg + ")"
+	}
+	return "summary ILIKE " + arg
+}
+
+// ActivityTraceSearch finds steps whose summary (and, when detail is true, full
+// output) matches q (case-insensitive), returning summaries only. nodeID != nil
+// scopes to one work; nil searches across ALL works (node_id IS NOT NULL —
+// planner/main steps have no node_id, so this cleanly means "worker traces").
+// thinking/usage rows dropped.
+func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int, detail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -1905,11 +1919,11 @@ func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit in
 	if nodeID != nil {
 		rows, err = s.db.Query(`SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
+AND `+traceMatch(detail, "$3")+` ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
 	} else {
 		rows, err = s.db.Query(`SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 OR detail ILIKE $2) ORDER BY id LIMIT $3`, s.expID, like, limit)
+AND `+traceMatch(detail, "$2")+` ORDER BY id LIMIT $3`, s.expID, like, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -1942,7 +1956,7 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
-func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int, detail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -1953,7 +1967,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2)
+	  AND `+traceMatch(detail, "$2")+`
 	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
 	if err != nil {
 		return nil, err
@@ -2013,9 +2027,9 @@ ORDER BY en.id DESC`, assetID, s.expID)
 // exploration EXCEPT one node's own (excludeNodeID) — so a worker's
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
-func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int, detail bool) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.ActivityTraceSearch(nil, q, limit)
+		return s.ActivityTraceSearch(nil, q, limit, detail)
 	}
 	if limit <= 0 {
 		limit = 100
@@ -2024,7 +2038,7 @@ func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q s
 	rows, err := s.db.Query(`SELECT `+traceCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
+AND `+traceMatch(detail, "$3")+` ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
 	if err != nil {
 		return nil, err
 	}
