@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -293,6 +294,176 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1, host, "GET", "/", "http://"+host+"/", 200
 	var count int
 	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("restored index count=%d err=%v, want 1", count, err)
+	}
+}
+
+func TestStageDeleteHostsForTaskDefersRowsAndPreservesNewTraffic(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	const (
+		host      = "async-delete.example.com"
+		otherHost = "other.example.com"
+	)
+	legacyDir := filepath.Join(dir, sanitize(host), "GET", "old-1")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(legacyDir, "request.http")
+	if err := os.WriteFile(marker, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().Unix() - 10
+	insertDeferredTaskTraffic(t, tr, "old-1", host, oldTS, "oldentrytoken")
+	insertDeferredTaskTraffic(t, tr, "old-2", host, oldTS, "oldentrytoken")
+	insertDeferredTaskTraffic(t, tr, "other-1", otherHost, oldTS, "otherentrytoken")
+
+	stage, err := tr.StageDeleteHostsForTask([]string{host, host}, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Deleted() != 2 {
+		t.Fatalf("staged deleted=%d, want 2", stage.Deleted())
+	}
+	if _, err := os.Stat(filepath.Join(dir, sanitize(host))); !os.IsNotExist(err) {
+		t.Fatalf("legacy host tree was not staged: %v", err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("deferred stage already deleted rows: count=%d err=%v", count, err)
+	}
+
+	insertDeferredTaskTraffic(t, tr, "new-1", host, time.Now().Unix(), "newentrytoken")
+	if err := stage.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("post-cleanup host count=%d err=%v, want 1", count, err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE id='new-1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("new traffic row count=%d err=%v, want 1", count, err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=?`, otherHost).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("other host count=%d err=%v, want 1", count, err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchange_bodies WHERE id IN ('old-1','old-2')`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("old bodies count=%d err=%v, want 0", count, err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM blob_refs WHERE exchange_id IN ('old-1','old-2')`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("old blob refs count=%d err=%v, want 0", count, err)
+	}
+	if tr.fts {
+		if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM ex_fts WHERE ex_fts MATCH 'oldentrytoken'`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("old FTS entries count=%d err=%v, want 0", count, err)
+		}
+		if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM ex_fts WHERE ex_fts MATCH 'newentrytoken'`).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("new FTS entries count=%d err=%v, want 1", count, err)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(dir, "_delete_staging")); err != nil || len(entries) != 0 {
+		t.Fatalf("staging dir not cleaned: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestStageDeleteHostsForTaskRollbackRestoresTreeAndRows(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	const host = "async-rollback.example.com"
+	legacyDir := filepath.Join(dir, sanitize(host), "GET", "old-1")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(legacyDir, "request.http")
+	if err := os.WriteFile(marker, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insertDeferredTaskTraffic(t, tr, "old-1", host, time.Now().Unix()-10, "rollbacktoken")
+	stage, err := tr.StageDeleteHostsForTask([]string{host}, 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "original" {
+		t.Fatalf("restored marker=%q err=%v", got, err)
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=?`, host).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("rollback count=%d err=%v, want 1", count, err)
+	}
+}
+
+func TestRecoverTaskHostDeleteStageHonorsCutoffAfterCommit(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	const host = "async-recover.example.com"
+	legacyDir := filepath.Join(dir, sanitize(host), "GET", "old-1")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insertDeferredTaskTraffic(t, tr, "old-1", host, time.Now().Unix()-10, "recoveroldtoken")
+	if _, err := tr.StageDeleteHostsForTask([]string{host}, 44); err != nil {
+		t.Fatal(err)
+	}
+	insertDeferredTaskTraffic(t, tr, "new-1", host, time.Now().Unix(), "recovernewtoken")
+
+	if err := tr.RecoverHostDeleteStages(func(archiveID, taskID int64) (bool, error) {
+		if archiveID != 0 || taskID != 44 {
+			t.Fatalf("recovery callback got archive=%d task=%d, want 0/44", archiveID, taskID)
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var oldCount, newCount int
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE id='old-1'`).Scan(&oldCount); err != nil || oldCount != 0 {
+		t.Fatalf("old exchange count=%d err=%v, want 0", oldCount, err)
+	}
+	if err := tr.DB().QueryRow(`SELECT COUNT(*) FROM exchanges WHERE id='new-1'`).Scan(&newCount); err != nil || newCount != 1 {
+		t.Fatalf("new exchange count=%d err=%v, want 1", newCount, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "_delete_staging")); !os.IsNotExist(err) {
+		if entries, rerr := os.ReadDir(filepath.Join(dir, "_delete_staging")); rerr != nil || len(entries) != 0 {
+			t.Fatalf("recovery left staging dir: entries=%v err=%v", entries, rerr)
+		}
+	}
+}
+
+func insertDeferredTaskTraffic(t *testing.T, tr *Traffic, id, host string, ts int64, token string) {
+	t.Helper()
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", "/", "http://"+host+"/"+id, 200, "text/plain", 0, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
+VALUES(?,?,?,?,?)`, id, "GET / HTTP/1.1\n", []byte(token), "HTTP/1.1 200 OK\n", []byte(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO blob_refs(hash,exchange_id) VALUES(?,?)`, "hash-"+id, id); err != nil {
+		t.Fatal(err)
+	}
+	if tr.fts {
+		var rowid int64
+		if err := tr.DB().QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, id).Scan(&rowid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.DB().Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, token+" "+token); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
