@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestResolveConfinedBlocksTraversalAndSymlinkEscape(t *testing.T) {
@@ -397,4 +400,59 @@ func TestConfigDockerProxyNeedsUpgrade(t *testing.T) {
 			t.Errorf("%s: DockerProxyNeedsUpgrade() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+// A timed-out exec must leave nothing behind. The old script used
+// `kill -TERM -- -PGID`, which debian dash rejects ("Illegal number: -"), so it
+// fell through to killing the leader alone and the pipeline children survived
+// for hours. This runs the real script against a real process group.
+func TestKillProcessGroupScriptTakesDownTheWholeGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no process groups on windows")
+	}
+	pgidFile := filepath.Join(t.TempDir(), "exec.pgid")
+	c := exec.Command("sh", "-c", "sleep 30 | head -1")
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // docker exec: PID == PGID
+	if err := c.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	pgid := c.Process.Pid
+	defer func() {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = c.Wait()
+	}()
+	if err := os.WriteFile(pgidFile, []byte(strconv.Itoa(pgid)), 0o600); err != nil {
+		t.Fatalf("write pgid file: %v", err)
+	}
+
+	out, err := exec.Command("sh", "-c", killProcessGroupScript(pgidFile)).CombinedOutput()
+	if err != nil {
+		t.Fatalf("kill script failed: %v (out=%q)", err, string(out))
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for groupHasLiveProcess(t, pgid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("process group %d survived the kill script (out=%q)", pgid, string(out))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// groupHasLiveProcess reports whether the group still holds a process that is
+// not a zombie (an unreaped leader keeps showing up in ps after it is killed).
+func groupHasLiveProcess(t *testing.T, pgid int) bool {
+	t.Helper()
+	out, err := exec.Command("ps", "-eo", "pgid=,stat=").Output()
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	want := strconv.Itoa(pgid)
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == want && !strings.HasPrefix(f[1], "Z") {
+			return true
+		}
+	}
+	return false
 }
