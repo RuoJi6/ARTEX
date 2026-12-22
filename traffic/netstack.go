@@ -492,8 +492,10 @@ func (n *NetstackGateway) processTCPForward(r *tcp.ForwarderRequest, srcIP strin
 	// Route sniffed HTTP/TLS into go-mitmproxy when MITM is enabled and host is not downgraded.
 	// Pass the true transport destination (dstIP:dstPort) separately from logicalHost
 	// so go-mitmproxy dials dstIP:dstPort without re-resolving Host/SNI or dropping ports (#288).
+	// Gated on the capture switch: with capture off the flow is relayed at L4 below, so
+	// nothing is written to the exchange/full-text index (#270).
 	mitmAddr := strings.TrimSpace(n.cfg.MITMProxyAddr)
-	if mitmAddr != "" {
+	if mitmAddr != "" && n.backend.CaptureEnabled() {
 		if sniff.Proto == ProtoHTTP {
 			_ = dstConn.Close()
 			n.gw.forwardHTTPToMITM(clientConn, mitmAddr, dstIP, dstPort, src)
