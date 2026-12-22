@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,39 +38,73 @@ func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage str
 
 func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
-	used := map[string]int{}
 	evidencePaths := map[string]bool{}
+	// entries owns every path written by this export. archive/zip stores a
+	// duplicated name twice and extractors keep only the last copy, so a repeated
+	// screenshot or manifest path would silently drop evidence.
+	entries := newZipEntryIndex()
 	for _, f := range findings {
-		base := report.FindingFilename(f)
-		name := base
-		if n := used[base]; n > 0 {
-			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
-		}
-		used[base]++
 		reportText, screenshots, err := prepareFindingExportReport(report.SingleFindingMarkdown(f, now), f.ID, workspaceDir)
 		if err != nil {
 			return err
 		}
-		w, err := zw.Create(name)
-		if err != nil {
-			return err
+		// Screenshot paths are allocated before the report is written: a path
+		// already holding different content gets a suffix, and the Markdown link
+		// must name the entry that really ends up in the archive.
+		type pendingScreenshot struct {
+			path string
+			src  string
 		}
-		if _, err = io.WriteString(w, reportText); err != nil {
-			return err
-		}
+		var pending []pendingScreenshot
+		manifestShots := make([]exportedScreenshot, 0, len(screenshots))
+		manifestSeen := map[string]bool{}
 		for _, screenshot := range screenshots {
-			if err := copyZipFile(zw, screenshot.ArchivePath, screenshot.SourcePath); err != nil {
-				return err
-			}
-		}
-		if len(screenshots) > 0 {
-			manifestPath := fmt.Sprintf("screenshots/%d/manifest.json", f.ID)
-			w, err := zw.Create(manifestPath)
+			sum, err := fileSum(screenshot.SourcePath)
 			if err != nil {
 				return err
 			}
-			if err := json.NewEncoder(w).Encode(map[string]any{"finding_id": f.ID, "screenshots": screenshots}); err != nil {
+			finalPath, needWrite := entries.plan(screenshot.ArchivePath, sum)
+			if finalPath != screenshot.ArchivePath {
+				reportText = strings.ReplaceAll(reportText, "]("+screenshot.ArchivePath+")", "]("+finalPath+")")
+				screenshot.ArchivePath = finalPath
+			}
+			if needWrite {
+				pending = append(pending, pendingScreenshot{path: finalPath, src: screenshot.SourcePath})
+			}
+			if !manifestSeen[finalPath] {
+				manifestSeen[finalPath] = true
+				manifestShots = append(manifestShots, screenshot)
+			}
+		}
+		name, needWrite := entries.plan(report.FindingFilename(f), contentSum([]byte(reportText)))
+		if needWrite {
+			w, err := zw.Create(name)
+			if err != nil {
 				return err
+			}
+			if _, err = io.WriteString(w, reportText); err != nil {
+				return err
+			}
+		}
+		for _, screenshot := range pending {
+			if err := writeFileEntry(zw, screenshot.path, screenshot.src); err != nil {
+				return err
+			}
+		}
+		if len(manifestShots) > 0 {
+			manifest, err := json.Marshal(map[string]any{"finding_id": f.ID, "screenshots": manifestShots})
+			if err != nil {
+				return err
+			}
+			manifestPath, needWrite := entries.plan(fmt.Sprintf("screenshots/%d/manifest.json", f.ID), contentSum(manifest))
+			if needWrite {
+				w, err := zw.Create(manifestPath)
+				if err != nil {
+					return err
+				}
+				if _, err = w.Write(manifest); err != nil {
+					return err
+				}
 			}
 		}
 		for _, b := range f.TrafficBindings {
@@ -155,7 +190,58 @@ func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage strin
 	return nil
 }
 
-func copyZipFile(zw *zip.Writer, archivePath, sourcePath string) error {
+// zipEntryIndex owns every path written by one export. archive/zip stores a
+// duplicated name twice and extractors keep only the last copy, so a repeated
+// screenshot or manifest path silently drops evidence. The content hash tells a
+// harmless repeat apart from a real collision, where two different files would
+// otherwise share one name.
+type zipEntryIndex struct {
+	byPath map[string]string // archive path -> content hash
+}
+
+func newZipEntryIndex() *zipEntryIndex {
+	return &zipEntryIndex{byPath: map[string]string{}}
+}
+
+// plan decides where content goes without writing it. needWrite is false when
+// the path already holds identical content; a path holding different content is
+// renamed to a free one so the earlier entry is never overwritten.
+func (z *zipEntryIndex) plan(path, sum string) (string, bool) {
+	if prev, ok := z.byPath[path]; ok {
+		if prev == sum {
+			return path, false
+		}
+		ext := filepath.Ext(path)
+		stem := strings.TrimSuffix(path, ext)
+		for n := 2; ; n++ {
+			if _, taken := z.byPath[fmt.Sprintf("%s-%d%s", stem, n, ext)]; !taken {
+				path = fmt.Sprintf("%s-%d%s", stem, n, ext)
+				break
+			}
+		}
+	}
+	z.byPath[path] = sum
+	return path, true
+}
+
+func contentSum(content []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(content))
+}
+
+func fileSum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func writeFileEntry(zw *zip.Writer, archivePath, sourcePath string) error {
 	in, err := os.Open(sourcePath)
 	if err != nil {
 		return err
