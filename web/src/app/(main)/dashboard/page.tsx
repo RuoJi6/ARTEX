@@ -33,6 +33,7 @@ import type {
   Agent,
   ConvTokenSummary,
   Finding,
+  FindingStats,
   InterceptPending,
   LLMProfile,
   MCPServer,
@@ -185,6 +186,9 @@ export default function DashboardPage() {
   const [taskTotal, setTaskTotal] = React.useState(0);
   const [taskStatusCounts, setTaskStatusCounts] = React.useState<Record<string, number> | null>(null);
   const [findings, setFindings] = React.useState<Finding[]>([]);
+  // findingStats is a server-side aggregate, so the cards stay correct past the
+  // bounded findings list (which caps at 500).
+  const [findingStats, setFindingStats] = React.useState<FindingStats | null>(null);
   const [stats, setStats] = React.useState<Stats | null>(null);
   const [settings, setSettings] = React.useState<Settings | null>(null);
   const [pending, setPending] = React.useState<InterceptPending[]>([]);
@@ -194,6 +198,8 @@ export default function DashboardPage() {
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
+  // Global traffic total from the server; `traffic` itself is only the latest page.
+  const [trafficTotal, setTrafficTotal] = React.useState<number | null>(null);
   const [agents, setAgents] = React.useState<Agent[]>([]);
   const [mcpServers, setMcpServers] = React.useState<MCPServer[]>([]);
   const [skills, setSkills] = React.useState<SkillItem[]>([]);
@@ -309,18 +315,21 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests] = await Promise.all([
-          api.findings(),
-          api.stats(),
-          api.settings(),
-          api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
-          api.tokenStats(),
-          api.conversationTokens(),
-          api.activeFindingRetests().catch(() => [] as ActiveFindingRetest[]),
-        ]);
+        const [findings, stats, settings, pending, activity, tokens, conversationTokens, retests, fstats] =
+          await Promise.all([
+            api.findings(),
+            api.stats(),
+            api.settings(),
+            api.interceptPending(),
+            api.activity(undefined, { limit: 30 }),
+            api.tokenStats(),
+            api.conversationTokens(),
+            api.activeFindingRetests().catch(() => [] as ActiveFindingRetest[]),
+            api.findingStats().catch(() => null),
+          ]);
         if (!alive) return;
         setFindings(findings);
+        setFindingStats(fstats);
         setStats(stats);
         setSettings(settings);
         setPending(pending);
@@ -359,6 +368,7 @@ export default function DashboardPage() {
         ]);
         if (!alive) return;
         setTraffic(traf.exchanges ?? []);
+        setTrafficTotal(traf.count ?? null);
         setAssetCounts(counts ?? {});
         setAgents(agentList);
         setMcpServers(mcpList);
@@ -388,12 +398,24 @@ export default function DashboardPage() {
   }, [tasks, taskStatusCounts]);
 
   const findingsBySev = React.useMemo(() => {
+    // Prefer the server-side aggregate: the findings list is capped, so its
+    // length undercounts once there are more rows than the cap.
+    if (findingStats) {
+      return {
+        critical: findingStats.critical,
+        high: findingStats.high,
+        medium: findingStats.medium,
+        low: findingStats.low,
+      };
+    }
     const m = { critical: 0, high: 0, medium: 0, low: 0 };
     for (const f of findings) {
       if (f.severity in m) m[f.severity as keyof typeof m]++;
     }
     return m;
-  }, [findings]);
+  }, [findings, findingStats]);
+
+  const findingTotal = findingStats?.total ?? findings.length;
 
   const sortedTasks = React.useMemo(
     () =>
@@ -670,7 +692,7 @@ export default function DashboardPage() {
               <BugIcon className="size-3" />
               {translate("overview.confirmedFindings")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{findings.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{findingTotal}</div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2.5 text-[10px]">
             <span className="text-rose-500">
@@ -709,7 +731,7 @@ export default function DashboardPage() {
               <ActivityIcon className="size-3" />
               {translate("overview.trafficExchanges")}
             </div>
-            <div className="text-2xl font-semibold tabular-nums">{traffic.length}</div>
+            <div className="text-2xl font-semibold tabular-nums">{trafficTotal ?? traffic.length}</div>
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             {settings?.traffic_capture ? (
