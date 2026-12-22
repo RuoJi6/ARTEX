@@ -8,6 +8,7 @@ import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, Paus
 import { toast } from "sonner";
 
 import { IntelligencePanel } from "@/components/intelligence-panel";
+import { RemarkEditor } from "@/components/remark-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TrafficHistory } from "@/components/traffic-history";
@@ -422,6 +423,12 @@ function TaskDetailInner() {
     }
   }
 
+  async function updateRemark(remark: string) {
+    if (!task) return;
+    const updated = await api.updateTask(task.id, { remark });
+    setTask((current) => (current ? { ...current, remark: updated.remark } : current));
+  }
+
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
@@ -593,12 +600,10 @@ function TaskDetailInner() {
             )}
           </div>
         )}
-        {task.remark ? (
-          <p className="truncate text-xs text-muted-foreground" title={task.remark}>
-            {ui("screen.73226759270d3a")}
-            {task.remark}
-          </p>
-        ) : null}
+        <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
+          <span className="shrink-0">{ui("screen.73226759270d3a")}</span>
+          <RemarkEditor value={task.remark} label={ui("taskUI.taskId", { id: task.id })} onSave={updateRemark} />
+        </div>
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
