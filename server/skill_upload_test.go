@@ -261,6 +261,80 @@ func TestUploadSkillRejectsTraversal(t *testing.T) {
 	}
 }
 
+// One archive carrying several skills must install all of them, not just the
+// shallowest SKILL.md.
+func TestUploadSkillMultiSkillArchive(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "alpha/SKILL.md", body: "---\nname: alpha\n---\nA\n", method: zip.Deflate},
+		zipFile{name: "alpha/scripts/a.sh", body: "echo a", method: zip.Deflate},
+		zipFile{name: "beta/SKILL.md", body: "---\nname: beta\n---\nB\n", method: zip.Deflate},
+		zipFile{name: "beta/ref/b.md", body: "ref", method: zip.Deflate},
+	)
+	rr, out := uploadZip(t, dir, "pack.zip", data)
+	if rr.Code != 201 {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+	}
+	skills, _ := out["skills"].([]any)
+	if len(skills) != 2 {
+		t.Fatalf("skills = %v, want 2 entries", out["skills"])
+	}
+	if out["name"] != "alpha" {
+		t.Fatalf("name = %v, want alpha (shallowest first)", out["name"])
+	}
+	for _, rel := range []string{"alpha/SKILL.md", "alpha/scripts/a.sh", "beta/SKILL.md", "beta/ref/b.md"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Errorf("missing extracted file %q: %v", rel, err)
+		}
+	}
+}
+
+// A nested skill keeps its own files: the outer skill must not swallow them.
+func TestUploadSkillNestedRootsDoNotOverlap(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "outer/SKILL.md", body: "---\nname: outer\n---\n", method: zip.Deflate},
+		zipFile{name: "outer/notes.md", body: "outer notes", method: zip.Deflate},
+		zipFile{name: "outer/inner/SKILL.md", body: "---\nname: inner\n---\n", method: zip.Deflate},
+		zipFile{name: "outer/inner/tool.py", body: "print(1)", method: zip.Deflate},
+	)
+	rr, out := uploadZip(t, dir, "nested.zip", data)
+	if rr.Code != 201 {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+	}
+	if skills, _ := out["skills"].([]any); len(skills) != 2 {
+		t.Fatalf("skills = %v, want 2 entries", out["skills"])
+	}
+	if _, err := os.Stat(filepath.Join(dir, "outer", "notes.md")); err != nil {
+		t.Errorf("outer lost its own file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "outer", "inner", "tool.py")); err == nil {
+		t.Errorf("inner skill files leaked into outer")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "inner", "tool.py")); err != nil {
+		t.Errorf("inner skill not installed: %v", err)
+	}
+}
+
+// Duplicate names inside one archive are refused before anything is written.
+func TestUploadSkillDuplicateNames(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "a/SKILL.md", body: "---\nname: dup\n---\n", method: zip.Deflate},
+		zipFile{name: "b/SKILL.md", body: "---\nname: dup\n---\n", method: zip.Deflate},
+	)
+	rr, out := uploadZip(t, dir, "dup.zip", data)
+	if rr.Code != 400 {
+		t.Fatalf("status = %d, want 400 (body %s)", rr.Code, rr.Body)
+	}
+	if msg, _ := out["error"].(string); !strings.Contains(msg, "重名") {
+		t.Fatalf("error = %q, want 重名", msg)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("upload left files behind: %v", entries)
+	}
+}
+
 func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
 	got := skillNameFromFrontmatter([]byte("---\nname: \"中文技能\"\ndescription: x\n---\n"))
 	if got != "中文技能" {

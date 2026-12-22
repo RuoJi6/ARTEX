@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"text/template"
@@ -1311,12 +1312,22 @@ func skillNameFromFrontmatter(md []byte) string {
 	return ""
 }
 
-// fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
-// SKILL.md (at the root or under a single top-level dir); the skill name is taken
-// from that file's `name:` frontmatter (falling back to the top dir / zip name).
+// skillZipRoot is one skill found in an uploaded archive: the directory holding
+// its SKILL.md (prefix "" when that file is at the zip root) and its derived name.
+type skillZipRoot struct {
+	prefix string
+	name   string
+	md     *skillZipEntry
+}
+
+// fsUploadSkill installs the skills contained in an uploaded .zip. Every directory
+// that holds a SKILL.md is a skill root, so one archive may carry several skills;
+// each name is taken from its SKILL.md `name:` frontmatter (falling back to the
+// directory / zip name). A root's files are the entries under its prefix, minus
+// any entry that belongs to a deeper root.
 // Zip-slip is defeated by validating every entry path with skillRelPath, and a set
-// of size/count caps guard against zip bombs. POST ?overwrite=true replaces an
-// existing skill of the same name.
+// of size/count caps guard against zip bombs. POST ?overwrite=true replaces
+// existing skills of the same name.
 func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSkillZipBytes)
 	file, hdr, err := r.FormFile("file")
@@ -1342,131 +1353,188 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// locate the shallowest SKILL.md → its directory is the skill root inside the zip.
-	var skillMD *skillZipEntry
-	for i := range entriesAll {
-		e := &entriesAll[i]
-		if path.Base(e.name) != "SKILL.md" {
-			continue
-		}
-		if skillMD == nil || strings.Count(e.name, "/") < strings.Count(skillMD.name, "/") {
-			skillMD = e
-		}
-	}
-	if skillMD == nil {
+	// Every SKILL.md marks a skill root, so one archive can carry several skills.
+	roots := skillZipRoots(entriesAll)
+	if len(roots) == 0 {
 		writeErr(w, 400, "压缩包内未找到 SKILL.md")
 		return
 	}
-	root := path.Dir(skillMD.name) // "." when SKILL.md is at the zip root
-	prefix := ""
-	if root != "." {
-		prefix = root + "/"
+	base := path.Base(filepath.ToSlash(hdr.Filename))
+	base = strings.TrimSuffix(base, path.Ext(base))
+	for i := range roots {
+		rt := &roots[i]
+		md, err := readZipEntry(rt.md.f)
+		if err != nil {
+			writeErr(w, 400, "读取 SKILL.md 失败："+err.Error())
+			return
+		}
+		name := skillNameFromFrontmatter(md)
+		if name == "" && rt.prefix != "" {
+			name = path.Base(strings.TrimSuffix(rt.prefix, "/"))
+		}
+		if name == "" {
+			name = base
+		}
+		if !validSkillName(name) {
+			writeErr(w, 400, "skill 名称无效（取自 SKILL.md 的 name 字段）："+name+
+				"（≤64 字符，字母开头，只能用小写字母/数字/连字符或中文等非 ASCII 字母，不能有空格、点、路径分隔符）")
+			return
+		}
+		rt.name = name
 	}
 
-	// derive + validate the skill name from the SKILL.md frontmatter.
-	md, err := readZipEntry(skillMD.f)
-	if err != nil {
-		writeErr(w, 400, "读取 SKILL.md 失败："+err.Error())
-		return
-	}
-	name := skillNameFromFrontmatter(md)
-	if name == "" && prefix != "" {
-		name = path.Base(strings.TrimSuffix(prefix, "/"))
-	}
-	if name == "" {
-		base := path.Base(filepath.ToSlash(hdr.Filename))
-		name = strings.TrimSuffix(base, path.Ext(base))
-	}
-	if !validSkillName(name) {
-		writeErr(w, 400, "skill 名称无效（取自 SKILL.md 的 name 字段）："+name+
-			"（≤64 字符，字母开头，只能用小写字母/数字/连字符或中文等非 ASCII 字母，不能有空格、点、路径分隔符）")
-		return
-	}
-
-	skillPath := filepath.Join(s.skillDir, name)
 	overwrite := r.URL.Query().Get("overwrite") == "true"
-	if _, err := os.Stat(skillPath); err == nil && !overwrite {
-		writeErr(w, 409, "skill 已存在："+name+"（如需覆盖请确认后重试）")
-		return
+	seen := make(map[string]bool, len(roots))
+	for _, rt := range roots {
+		if seen[rt.name] {
+			writeErr(w, 400, "压缩包内有重名 skill："+rt.name)
+			return
+		}
+		seen[rt.name] = true
+		if _, err := os.Stat(filepath.Join(s.skillDir, rt.name)); err == nil && !overwrite {
+			writeErr(w, 409, "skill 已存在："+rt.name+"（如需覆盖请确认后重试）")
+			return
+		}
 	}
 
-	// extract into a temp dir first, then atomically swap in — a bad entry aborts
-	// the whole upload without leaving a half-written skill.
+	// extract into temp dirs first, then atomically swap them in — a bad entry
+	// aborts the whole upload without leaving a half-written skill.
 	_ = os.MkdirAll(s.skillDir, 0o755)
-	tmp, err := os.MkdirTemp(s.skillDir, ".upload-*")
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+	type stagedSkill struct {
+		tmp, dst string
+		files    int
 	}
-	defer os.RemoveAll(tmp) // no-op after a successful rename
+	var staged []stagedSkill
+	defer func() {
+		for _, st := range staged {
+			if st.tmp != "" {
+				_ = os.RemoveAll(st.tmp) // no-op after a successful rename
+			}
+		}
+	}()
 
 	var total int64
 	entries := 0
-	for _, e := range entriesAll {
-		f := e.f
-		// only files under the skill root; skip anything outside it.
-		if prefix != "" && !strings.HasPrefix(e.name, prefix) {
-			continue
-		}
-		rel := strings.TrimPrefix(e.name, prefix)
-		if rel == "" {
-			continue
-		}
-		clean, msg := skillRelPath(rel)
-		if msg != "" {
-			writeErr(w, 400, "压缩包含非法路径 "+e.name+"："+msg)
-			return
-		}
-		if entries++; entries > maxSkillEntries {
-			writeErr(w, 400, "压缩包文件过多")
-			return
-		}
-		if f.UncompressedSize64 > maxSkillFileBytes {
-			writeErr(w, 400, "文件过大："+rel)
-			return
-		}
-		dst := filepath.Join(tmp, clean)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		rc, err := f.Open()
+	for _, rt := range roots {
+		tmp, err := os.MkdirTemp(s.skillDir, ".upload-*")
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		out, err := os.Create(dst)
-		if err != nil {
+		st := stagedSkill{tmp: tmp, dst: filepath.Join(s.skillDir, rt.name)}
+		for _, e := range entriesAll {
+			f := e.f
+			// only files under this skill root; deeper roots and anything
+			// outside it are skipped.
+			if !skillRootOwns(rt, roots, e.name) {
+				continue
+			}
+			rel := strings.TrimPrefix(e.name, rt.prefix)
+			if rel == "" {
+				continue
+			}
+			clean, msg := skillRelPath(rel)
+			if msg != "" {
+				writeErr(w, 400, "压缩包含非法路径 "+e.name+"："+msg)
+				return
+			}
+			if entries++; entries > maxSkillEntries {
+				writeErr(w, 400, "压缩包文件过多")
+				return
+			}
+			if f.UncompressedSize64 > maxSkillFileBytes {
+				writeErr(w, 400, "文件过大："+rel)
+				return
+			}
+			dst := filepath.Join(tmp, clean)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			rc, err := f.Open()
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			out, err := os.Create(dst)
+			if err != nil {
+				rc.Close()
+				writeErr(w, 500, err.Error())
+				return
+			}
+			n, err := io.Copy(out, io.LimitReader(rc, maxSkillFileBytes+1))
+			out.Close()
 			rc.Close()
-			writeErr(w, 500, err.Error())
+			if err != nil {
+				writeErr(w, 500, err.Error())
+				return
+			}
+			total += n
+			if total > maxSkillTotalBytes {
+				writeErr(w, 400, "压缩包解压后过大")
+				return
+			}
+			st.files++
+		}
+		if _, err := os.Stat(filepath.Join(tmp, "SKILL.md")); err != nil {
+			writeErr(w, 400, "解压后缺少 SKILL.md："+rt.name)
 			return
 		}
-		n, err := io.Copy(out, io.LimitReader(rc, maxSkillFileBytes+1))
-		out.Close()
-		rc.Close()
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		total += n
-		if total > maxSkillTotalBytes {
-			writeErr(w, 400, "压缩包解压后过大")
-			return
-		}
-	}
-	if _, err := os.Stat(filepath.Join(tmp, "SKILL.md")); err != nil {
-		writeErr(w, 400, "解压后缺少 SKILL.md")
-		return
+		staged = append(staged, st)
 	}
 
-	if overwrite {
-		_ = os.RemoveAll(skillPath)
+	installed := make([]map[string]any, 0, len(staged))
+	for i := range staged {
+		if overwrite {
+			_ = os.RemoveAll(staged[i].dst)
+		}
+		if err := os.Rename(staged[i].tmp, staged[i].dst); err != nil {
+			writeErr(w, 500, "安装失败："+err.Error())
+			return
+		}
+		staged[i].tmp = "" // consumed
+		installed = append(installed, map[string]any{"name": roots[i].name, "files": staged[i].files})
 	}
-	if err := os.Rename(tmp, skillPath); err != nil {
-		writeErr(w, 500, "安装失败："+err.Error())
-		return
+	// name/files stay for older clients; skills lists every installed skill.
+	writeJSON(w, 201, map[string]any{
+		"name":   roots[0].name,
+		"files":  staged[0].files,
+		"skills": installed,
+	})
+}
+
+// skillZipRoots returns one root per SKILL.md entry in the archive, shallowest
+// first. A root's prefix is the directory holding its SKILL.md ("" at the zip root).
+func skillZipRoots(entries []skillZipEntry) []skillZipRoot {
+	var roots []skillZipRoot
+	for i := range entries {
+		e := &entries[i]
+		if path.Base(e.name) != "SKILL.md" {
+			continue
+		}
+		dir := path.Dir(e.name) // "." when SKILL.md is at the zip root
+		prefix := ""
+		if dir != "." {
+			prefix = dir + "/"
+		}
+		roots = append(roots, skillZipRoot{prefix: prefix, md: e})
 	}
-	writeJSON(w, 201, map[string]any{"name": name, "files": entries})
+	sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].prefix) < len(roots[j].prefix) })
+	return roots
+}
+
+// skillRootOwns reports whether the entry name belongs to root rt: it lies under
+// rt's prefix and not under the prefix of a deeper root (a nested skill).
+func skillRootOwns(rt skillZipRoot, roots []skillZipRoot, name string) bool {
+	if !strings.HasPrefix(name, rt.prefix) {
+		return false
+	}
+	for _, other := range roots {
+		if len(other.prefix) > len(rt.prefix) && strings.HasPrefix(name, other.prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // readZipEntry reads a single entry's bytes (capped). Takes the *zip.File rather than
