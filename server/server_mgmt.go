@@ -1422,6 +1422,10 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		st := stagedSkill{tmp: tmp, dst: filepath.Join(s.skillDir, rt.name)}
+		// register for cleanup before anything can fail, so an aborted upload
+		// never leaves the temp dir behind.
+		staged = append(staged, st)
+		idx := len(staged) - 1
 		for _, e := range entriesAll {
 			f := e.f
 			// only files under this skill root; deeper roots and anything
@@ -1474,13 +1478,12 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "压缩包解压后过大")
 				return
 			}
-			st.files++
+			staged[idx].files++
 		}
 		if _, err := os.Stat(filepath.Join(tmp, "SKILL.md")); err != nil {
 			writeErr(w, 400, "解压后缺少 SKILL.md："+rt.name)
 			return
 		}
-		staged = append(staged, st)
 	}
 
 	installed := make([]map[string]any, 0, len(staged))
@@ -1519,7 +1522,9 @@ func skillZipRoots(entries []skillZipEntry) []skillZipRoot {
 		}
 		roots = append(roots, skillZipRoot{prefix: prefix, md: e})
 	}
-	sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].prefix) < len(roots[j].prefix) })
+	sort.SliceStable(roots, func(i, j int) bool {
+		return strings.Count(roots[i].prefix, "/") < strings.Count(roots[j].prefix, "/")
+	})
 	return roots
 }
 
