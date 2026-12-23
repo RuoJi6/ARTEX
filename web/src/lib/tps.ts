@@ -13,10 +13,6 @@ export function isLowSampleCount(samples: number | null | undefined): boolean {
   return typeof samples === "number" && samples > 0 && samples < LOW_SAMPLE_THRESHOLD;
 }
 
-export function isLowSample(rate: Pick<RateStats, "samples"> | null | undefined): boolean {
-  return isLowSampleCount(rate?.samples);
-}
-
 export function emptyRateStats(): RateStats {
   return {
     samples: 0,
@@ -27,6 +23,7 @@ export function emptyRateStats(): RateStats {
     p50_tps: null,
     p90_tps: null,
     ttft_samples: 0,
+    ttft_avg_ms: null,
     ttft_p50_ms: null,
     ttft_p90_ms: null,
     e2e_samples: 0,
@@ -53,6 +50,7 @@ export function normalizeRateStats(value: Partial<RateStats> | null | undefined)
     p50_tps: nullableNumber(raw.p50_tps),
     p90_tps: nullableNumber(raw.p90_tps),
     ttft_samples: finiteNumber(raw.ttft_samples),
+    ttft_avg_ms: nullableNumber(raw.ttft_avg_ms),
     ttft_p50_ms: nullableNumber(raw.ttft_p50_ms),
     ttft_p90_ms: nullableNumber(raw.ttft_p90_ms),
     e2e_samples: finiteNumber(raw.e2e_samples),
@@ -69,10 +67,19 @@ export function formatTps(value: number | null | undefined): string {
   return Math.abs(value) >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
-// formatTtftMs renders a TTFT percentile in integer milliseconds; missing → "—".
+// formatTtftMs renders a TTFT value in integer milliseconds; missing → "—".
 export function formatTtftMs(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
   return `${Math.round(value)} ms`;
+}
+
+// ttftAvgMs returns the average TTFT to first output only when the payload
+// carries the new `ttft_avg_ms` field and at least one independent TTFT sample
+// exists. Older payloads without the field never fall back to percentiles.
+export function ttftAvgMs(rate: RateStats | null | undefined): number | null {
+  if (!rate || rate.ttft_samples <= 0) return null;
+  const value = rate.ttft_avg_ms;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 // ratedTps is the only value safe to render as a speed: a rate without any
@@ -80,33 +87,4 @@ export function formatTtftMs(value: number | null | undefined): string {
 export function ratedTps(rate: RateStats | null | undefined): number | null {
   if (!rate || rate.samples <= 0) return null;
   return rate.output_tps;
-}
-
-export function hasTtftSamples(rate: RateStats | null | undefined): boolean {
-  return !!rate && rate.ttft_samples > 0;
-}
-
-export type E2eReference = {
-  kind: "upgraded" | "all_time";
-  value: number;
-  samples: number;
-};
-
-// e2eReference picks the auxiliary end-to-end reference: the post-upgrade
-// figure (same window as decode) whenever it has samples, otherwise the
-// all-time figure (explicitly labelled as including first-output wait and
-// wrap-up, not TPS). Never used as the primary output speed.
-export function e2eReference(rate: RateStats | null | undefined): E2eReference | null {
-  if (!rate) return null;
-  if (rate.e2e_samples > 0 && rate.e2e_tps != null) {
-    return { kind: "upgraded", value: rate.e2e_tps, samples: rate.e2e_samples };
-  }
-  if (rate.e2e_all_time_samples > 0 && rate.e2e_all_time_tps != null) {
-    return {
-      kind: "all_time",
-      value: rate.e2e_all_time_tps,
-      samples: rate.e2e_all_time_samples,
-    };
-  }
-  return null;
 }

@@ -130,6 +130,9 @@ func TestRateQualificationAndWeightedTPS(t *testing.T) {
 	}
 	approxFloat(t, "ttft_p50_ms", got.TTFTP50Ms, 60)
 	approxFloat(t, "ttft_p90_ms", got.TTFTP90Ms, 104)
+	// Equal-weight mean over the same 9 independent TTFT samples:
+	// (10+30+40+50+60+100+100+100+120)/9 = 610/9.
+	approxFloat(t, "ttft_avg_ms", got.TTFTAvgMs, 610.0/9.0)
 
 	// E2E since upgrade: 4 qualified + Complete ok + usage_final false + usage_final
 	// NULL + ttft NULL + decode zero + decode negative = 10 rows; output 1043,
@@ -148,7 +151,7 @@ func TestRateEmptyStatsMarshalNulls(t *testing.T) {
 		t.Fatalf("empty stats counters not zero: %+v", got)
 	}
 	if got.OutputTPS != nil || got.P50TPS != nil || got.P90TPS != nil ||
-		got.TTFTP50Ms != nil || got.TTFTP90Ms != nil || got.E2ETPS != nil || got.E2EAllTimeTPS != nil {
+		got.TTFTP50Ms != nil || got.TTFTP90Ms != nil || got.TTFTAvgMs != nil || got.E2ETPS != nil || got.E2EAllTimeTPS != nil {
 		t.Fatalf("empty stats must have nil pointers: %+v", got)
 	}
 
@@ -161,12 +164,12 @@ func TestRateEmptyStatsMarshalNulls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"samples", "attempts", "output_tokens", "decode_ms", "output_tps", "p50_tps", "p90_tps",
-		"ttft_samples", "ttft_p50_ms", "ttft_p90_ms", "e2e_samples", "e2e_tps", "e2e_all_time_samples", "e2e_all_time_tps"} {
+		"ttft_samples", "ttft_p50_ms", "ttft_p90_ms", "ttft_avg_ms", "e2e_samples", "e2e_tps", "e2e_all_time_samples", "e2e_all_time_tps"} {
 		if _, ok := obj[key]; !ok {
 			t.Errorf("JSON field %q missing from empty RateStats: %s", key, raw)
 		}
 	}
-	for _, key := range []string{"output_tps", "p50_tps", "p90_tps", "ttft_p50_ms", "ttft_p90_ms", "e2e_tps", "e2e_all_time_tps"} {
+	for _, key := range []string{"output_tps", "p50_tps", "p90_tps", "ttft_p50_ms", "ttft_p90_ms", "ttft_avg_ms", "e2e_tps", "e2e_all_time_tps"} {
 		if obj[key] != nil {
 			t.Errorf("JSON %q = %v, want null", key, obj[key])
 		}
@@ -189,7 +192,7 @@ func TestRateEmptyStatsMarshalNulls(t *testing.T) {
 	}
 	wantKeys := map[string]float64{
 		"samples": 1, "attempts": 1, "output_tokens": 100, "decode_ms": 200, "output_tps": 500,
-		"p50_tps": 500, "p90_tps": 500, "ttft_samples": 1, "ttft_p50_ms": 100, "ttft_p90_ms": 100,
+		"p50_tps": 500, "p90_tps": 500, "ttft_samples": 1, "ttft_p50_ms": 100, "ttft_p90_ms": 100, "ttft_avg_ms": 100,
 		"e2e_samples": 1, "e2e_tps": 100000.0 / 300.0, "e2e_all_time_samples": 1, "e2e_all_time_tps": 100000.0 / 300.0,
 	}
 	for key, want := range wantKeys {
@@ -365,6 +368,10 @@ func TestAggregateTaskSessionRatesGrouping(t *testing.T) {
 	approxFloat(t, "main:0 output_tps", m0.OutputTPS, 200000.0/1200.0)
 	approxFloat(t, "main:0 p50", m0.P50TPS, 300)
 	approxFloat(t, "main:0 p90", m0.P90TPS, 460)
+	if m0.TTFTSamples != 2 {
+		t.Fatalf("main:0 ttft samples=%d, want 2", m0.TTFTSamples)
+	}
+	approxFloat(t, "main:0 ttft_avg_ms", m0.TTFTAvgMs, 100) // (100+100)/2
 
 	m2 := got.Sessions["main:2"]
 	if m2.Attempts != 1 || m2.Samples != 1 || m2.OutputTokens != 200 || m2.DecodeMs != 200 {
@@ -380,12 +387,14 @@ func TestAggregateTaskSessionRatesGrouping(t *testing.T) {
 	approxFloat(t, "plan output_tps", plan.OutputTPS, 500)
 	approxFloat(t, "plan p50", plan.P50TPS, 500)
 	approxFloat(t, "plan p90", plan.P90TPS, 580)
+	approxFloat(t, "plan ttft_avg_ms", plan.TTFTAvgMs, 25) // (30+20)/2
 
 	intent := got.Sessions["intent:42"]
 	if intent.Attempts != 1 || intent.Samples != 1 || intent.OutputTokens != 80 || intent.DecodeMs != 100 {
 		t.Fatalf("intent:42 = %+v", intent)
 	}
 	approxFloat(t, "intent:42 tps", intent.OutputTPS, 800)
+	approxFloat(t, "intent:42 ttft_avg_ms", intent.TTFTAvgMs, 40)
 
 	// aux: 8 rows; judge + the otherwise-qualified exp8/bad-segment/mainagent rows
 	// aggregate there (4 samples) but never enter a visible session.
@@ -397,12 +406,22 @@ func TestAggregateTaskSessionRatesGrouping(t *testing.T) {
 		t.Fatalf("aux = %+v", got.Aux)
 	}
 	approxFloat(t, "aux tps", got.Aux.OutputTPS, 57000.0/333.0)
+	if got.Aux.TTFTSamples != 4 {
+		t.Fatalf("aux ttft samples=%d, want 4", got.Aux.TTFTSamples)
+	}
+	approxFloat(t, "aux ttft_avg_ms", got.Aux.TTFTAvgMs, 37.0/4.0) // (10+9+9+9)/4 = 9.25
 
 	// Total is the union of all rows, not an average of sessions.
 	if got.Total.Attempts != 15 || got.Total.Samples != 10 || got.Total.OutputTokens != 637 || got.Total.DecodeMs != 2033 {
 		t.Fatalf("total = %+v", got.Total)
 	}
 	approxFloat(t, "total output_tps (weighted)", got.Total.OutputTPS, 637000.0/2033.0)
+	// Total TTFT avg is the equal-weight mean over all 10 TTFT samples:
+	// (100+100+50+30+20+40+10+9+9+9)/10 = 377/10 = 37.7 (not a mean of bucket means).
+	if got.Total.TTFTSamples != 10 {
+		t.Fatalf("total ttft samples=%d, want 10", got.Total.TTFTSamples)
+	}
+	approxFloat(t, "total ttft_avg_ms", got.Total.TTFTAvgMs, 377.0/10.0)
 	// moments of individual sessions must reconcile with the total, never average.
 	sumSamples := got.Aux.Samples
 	sumOutput, sumDecode := got.Aux.OutputTokens, got.Aux.DecodeMs
@@ -832,6 +851,7 @@ func TestConversationRateFromDB(t *testing.T) {
 	}
 	approxFloat(t, "conversation ttft p50", got.TTFTP50Ms, 20)
 	approxFloat(t, "conversation ttft p90", got.TTFTP90Ms, 20)
+	approxFloat(t, "conversation ttft avg", got.TTFTAvgMs, 20)
 	// E2E since = 1 (first row), all-time = 2 (first + old chat row); sums 100/220 and 150/370.
 	if got.E2ESamples != 1 || got.E2EAllTimeSamples != 2 {
 		t.Fatalf("e2e since/all=%d/%d, want 1/2", got.E2ESamples, got.E2EAllTimeSamples)
@@ -844,7 +864,7 @@ func TestConversationRateFromDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if missing.Attempts != 0 || missing.Samples != 0 || missing.OutputTPS != nil || missing.P50TPS != nil || missing.TTFTP50Ms != nil || missing.E2ETPS != nil || missing.E2EAllTimeTPS != nil {
+	if missing.Attempts != 0 || missing.Samples != 0 || missing.OutputTPS != nil || missing.P50TPS != nil || missing.TTFTP50Ms != nil || missing.TTFTAvgMs != nil || missing.E2ETPS != nil || missing.E2EAllTimeTPS != nil {
 		t.Fatalf("missing conversation rate=%+v", missing)
 	}
 	if zero, err := d.ConversationRate(0); err != nil || zero.Attempts != 0 || zero.Samples != 0 || zero.OutputTPS != nil {

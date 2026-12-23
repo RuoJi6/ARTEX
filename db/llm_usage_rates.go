@@ -35,6 +35,7 @@ type RateStats struct {
 	TTFTSamples       int      `json:"ttft_samples"`
 	TTFTP50Ms         *float64 `json:"ttft_p50_ms"`
 	TTFTP90Ms         *float64 `json:"ttft_p90_ms"`
+	TTFTAvgMs         *float64 `json:"ttft_avg_ms"`
 	E2ESamples        int      `json:"e2e_samples"`
 	E2ETPS            *float64 `json:"e2e_tps"`
 	E2EAllTimeSamples int      `json:"e2e_all_time_samples"`
@@ -122,6 +123,7 @@ type rateAccumulator struct {
 	tpsValues   []float64
 	ttftSamples int
 	ttftValues  []float64
+	ttftSumMs   int64
 
 	e2eSamples int
 	e2eOutput  int64
@@ -162,6 +164,7 @@ func (a *rateAccumulator) add(r *rateRow) {
 	if streaming && finishKind == FinishKindOK && r.ttftMs.Valid {
 		a.ttftSamples++
 		a.ttftValues = append(a.ttftValues, float64(r.ttftMs.Int64))
+		a.ttftSumMs += r.ttftMs.Int64
 	}
 
 	// End-to-end output rate reference (never mixed into TPS): successful calls
@@ -202,6 +205,9 @@ func (a *rateAccumulator) finish() RateStats {
 		sort.Float64s(a.ttftValues)
 		s.TTFTP50Ms = rateFloatPtr(linearPercentile(a.ttftValues, 0.50))
 		s.TTFTP90Ms = rateFloatPtr(linearPercentile(a.ttftValues, 0.90))
+		// Equal-weight mean over the same independent TTFT sample set (DSH's
+		// TTFT average semantics). Kept alongside p50/p90 for compatibility.
+		s.TTFTAvgMs = rateFloatPtr(float64(a.ttftSumMs) / float64(a.ttftSamples))
 	}
 	if a.e2eSamples > 0 && a.e2eLatency > 0 {
 		s.E2ETPS = rateFloatPtr(float64(a.e2eOutput) * 1000 / float64(a.e2eLatency))

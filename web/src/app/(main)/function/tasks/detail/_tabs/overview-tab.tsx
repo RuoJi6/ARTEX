@@ -780,15 +780,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     {cacheHitRate(tokenTotals.cacheRead, tokenTotals.input)}
                   </span>
                 </span>
-                {/* 输出速度：只常驻一项 tok/s；口径/分位/TTFT/样本/参考在 hover/tap 中。 */}
-                <RateTooltip
-                  rate={taskRate}
-                  scope="task"
-                  label={ui("overview.tpsTaskTotalLabel")}
-                  side="top"
-                  align="end"
-                  triggerClassName="inline-flex items-baseline gap-1"
-                >
+                {/* 输出速度：只常驻一项 tok/s；hover/tap 仅显示 TTFT 首输出延迟平均。 */}
+                <RateTooltip rate={taskRate} side="top" align="end" triggerClassName="inline-flex items-baseline gap-1">
                   <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>
                   <span className="font-semibold tabular-nums text-cyan-700 underline decoration-dotted underline-offset-2 dark:text-cyan-300">
                     {formatTps(ratedTps(taskRate))}
@@ -805,10 +798,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <tr className="text-muted-foreground border-b text-left text-xs whitespace-nowrap">
                       <th className="py-1.5 pr-3 font-medium">{ui("screen.c98e118e0a43f0")}</th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.653b123c956d3b")}</th>
-                      <th
-                        className="py-1.5 pr-3 text-right font-medium"
-                        title={ui("overview.tpsModelColumnHelp")}
-                      >
+                      <th className="py-1.5 pr-3 text-right font-medium">
                         {ui("overview.tpsModelColumn")}
                       </th>
                       <th className="py-1.5 pr-3 text-right font-medium">{ui("screen.2087c777c06fef")}</th>
@@ -825,13 +815,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         </td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls}</td>
                         <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
-                          <RateTooltip
-                            rate={m.rate}
-                            scope="model"
-                            label={ui("overview.tpsModelLabel", { model: m.model })}
-                            side="left"
-                            align="center"
-                          >
+                          <RateTooltip rate={m.rate} side="left" align="center">
                             <span className="inline-flex items-center justify-end gap-1.5">
                               <span
                                 className={

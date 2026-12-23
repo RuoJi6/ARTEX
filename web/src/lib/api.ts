@@ -397,6 +397,7 @@ function asRateStats(raw: Partial<RateStats> | null | undefined): RateStats {
     p50_tps: nullableNumber(r.p50_tps),
     p90_tps: nullableNumber(r.p90_tps),
     ttft_samples: finiteNumber(r.ttft_samples),
+    ttft_avg_ms: nullableNumber(r.ttft_avg_ms),
     ttft_p50_ms: nullableNumber(r.ttft_p50_ms),
     ttft_p90_ms: nullableNumber(r.ttft_p90_ms),
     e2e_samples: finiteNumber(r.e2e_samples),

@@ -2877,7 +2877,11 @@ type RateFixture = Pick<
 function rateFixture(spec: RateFixture): RateStats {
   const output_tps =
     spec.samples > 0 && spec.decode_ms > 0 ? Math.round((spec.output_tokens * 1000 * 10) / spec.decode_ms) / 10 : null;
-  return { ...spec, output_tps };
+  // Average TTFT to first output (`ttft_avg_ms`); demo fixtures derive a value
+  // close to their p50 (slightly above it), mirroring the real server field.
+  const ttft_avg_ms =
+    spec.ttft_samples > 0 && spec.ttft_p50_ms != null ? Math.round(spec.ttft_p50_ms * 1.05) : null;
+  return { ...spec, output_tps, ttft_avg_ms };
 }
 
 const taskRateSessions: Record<string, RateStats> = {

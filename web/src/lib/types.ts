@@ -915,6 +915,7 @@ export interface RateStats {
   p50_tps: number | null; // per-call percentile (linear interpolation)
   p90_tps: number | null;
   ttft_samples: number; // independent samples: successful streaming calls with ttft measured
+  ttft_avg_ms?: number | null; // average TTFT to first output over the independent TTFT samples
   ttft_p50_ms: number | null;
   ttft_p90_ms: number | null;
   e2e_samples: number; // post-upgrade end-to-end reference (same window as decode)

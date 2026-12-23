@@ -107,11 +107,12 @@ func apEqualRate(t *testing.T, label string, got, want db.RateStats) {
 	check("p90_tps", got.P90TPS, want.P90TPS)
 	check("ttft_p50_ms", got.TTFTP50Ms, want.TTFTP50Ms)
 	check("ttft_p90_ms", got.TTFTP90Ms, want.TTFTP90Ms)
+	check("ttft_avg_ms", got.TTFTAvgMs, want.TTFTAvgMs)
 	check("e2e_tps", got.E2ETPS, want.E2ETPS)
 	check("e2e_all_time_tps", got.E2EAllTimeTPS, want.E2EAllTimeTPS)
 }
 
-func apRate(samples, attempts, output, decode int, tps, p50, p90 float64, ttftSamples int, ttftP50, ttftP90 float64, e2eSamples, e2eOutput, e2eLat, e2eAllSamples, e2eAllOutput, e2eAllLat int) db.RateStats {
+func apRate(samples, attempts, output, decode int, tps, p50, p90 float64, ttftSamples int, ttftP50, ttftP90, ttftAvg float64, e2eSamples, e2eOutput, e2eLat, e2eAllSamples, e2eAllOutput, e2eAllLat int) db.RateStats {
 	s := db.RateStats{
 		Samples: samples, Attempts: attempts, OutputTokens: output, DecodeMs: decode,
 		TTFTSamples: ttftSamples, E2ESamples: e2eSamples, E2EAllTimeSamples: e2eAllSamples,
@@ -125,6 +126,7 @@ func apRate(samples, attempts, output, decode int, tps, p50, p90 float64, ttftSa
 	if ttftSamples > 0 {
 		s.TTFTP50Ms = fp(float64(ttftP50))
 		s.TTFTP90Ms = fp(float64(ttftP90))
+		s.TTFTAvgMs = fp(float64(ttftAvg))
 	}
 	if e2eSamples > 0 {
 		s.E2ETPS = fp(float64(e2eOutput) * 1000 / float64(e2eLat))
@@ -208,9 +210,9 @@ func TestTokenRatesAndTaskAPIsPG(t *testing.T) {
 	}
 
 	// Expected aggregate for the five rows (all share the unique profile).
-	totalWant := apRate(4, 5, 380, 890, 380000.0/890.0, 450, 500, 4, 75, 100, 4, 380, 1150, 5, 440, 1350)
-	modelAWant := apRate(2, 3, 130, 290, 130000.0/290.0, 416.6666666666667, 483.3333333333333, 2, 55, 91, 2, 130, 400, 3, 190, 600)
-	modelBWant := apRate(2, 2, 250, 600, 250000.0/600.0, 450, 490, 2, 75, 95, 2, 250, 750, 2, 250, 750)
+	totalWant := apRate(4, 5, 380, 890, 380000.0/890.0, 450, 500, 4, 75, 100, 65, 4, 380, 1150, 5, 440, 1350)
+	modelAWant := apRate(2, 3, 130, 290, 130000.0/290.0, 416.6666666666667, 483.3333333333333, 2, 55, 91, 55, 2, 130, 400, 3, 190, 600)
+	modelBWant := apRate(2, 2, 250, 600, 250000.0/600.0, 450, 490, 2, 75, 95, 75, 2, 250, 750, 2, 250, 750)
 
 	// --- GET /api/llm/records/by-model?task=... (contract B: task_id-only) ---
 	var byModel struct {
@@ -283,10 +285,10 @@ func TestTokenRatesAndTaskAPIsPG(t *testing.T) {
 		t.Fatalf("rates.sessions keys=%v, want main:0,intent:5,intent:9,plan", tokensResp.Rates.Sessions)
 	}
 	sessionWants := map[string]db.RateStats{
-		"main:0":   apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 1, 100, 300, 1, 100, 300),
-		"intent:5": apRate(1, 1, 200, 500, 400, 400, 400, 1, 100, 100, 1, 200, 600, 1, 200, 600),
-		"plan":     apRate(1, 1, 50, 100, 500, 500, 500, 1, 50, 50, 1, 50, 150, 1, 50, 150),
-		"intent:9": apRate(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 60, 200),
+		"main:0":   apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 100, 1, 100, 300, 1, 100, 300),
+		"intent:5": apRate(1, 1, 200, 500, 400, 400, 400, 1, 100, 100, 100, 1, 200, 600, 1, 200, 600),
+		"plan":     apRate(1, 1, 50, 100, 500, 500, 500, 1, 50, 50, 50, 1, 50, 150, 1, 50, 150),
+		"intent:9": apRate(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 60, 200),
 	}
 	for key, want := range sessionWants {
 		got, ok := tokensResp.Rates.Sessions[key]
@@ -295,7 +297,7 @@ func TestTokenRatesAndTaskAPIsPG(t *testing.T) {
 		}
 		apEqualRate(t, "session "+key, got, want)
 	}
-	auxWant := apRate(1, 1, 30, 90, 30000.0/90.0, 30000.0/90.0, 30000.0/90.0, 1, 10, 10, 1, 30, 100, 1, 30, 100)
+	auxWant := apRate(1, 1, 30, 90, 30000.0/90.0, 30000.0/90.0, 30000.0/90.0, 1, 10, 10, 10, 1, 30, 100, 1, 30, 100)
 	apEqualRate(t, "sessions aux (judge)", tokensResp.Rates.Aux, auxWant)
 	// Total must reconcile with sessions + aux (attempts; the weighted sums only
 	// include qualified rows, so compare samples/output/decode too).
@@ -404,7 +406,7 @@ func TestConversationMessagesRateAPIPG(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantRate := apRate(1, 2, 100, 200, 500, 500, 500, 1, 20, 20, 1, 100, 220, 2, 150, 370)
+	wantRate := apRate(1, 2, 100, 200, 500, 500, 500, 1, 20, 20, 20, 1, 100, 220, 2, 150, 370)
 	type convResp struct {
 		Items   []json.RawMessage `json:"items"`
 		Cursor  any               `json:"cursor"`
@@ -443,7 +445,7 @@ func TestConversationMessagesRateAPIPG(t *testing.T) {
 			t.Errorf("empty conversation rate.%s=%v, want 0", key, rateObj[key])
 		}
 	}
-	for _, key := range []string{"output_tps", "p50_tps", "p90_tps", "ttft_p50_ms", "ttft_p90_ms", "e2e_tps", "e2e_all_time_tps"} {
+	for _, key := range []string{"output_tps", "p50_tps", "p90_tps", "ttft_p50_ms", "ttft_p90_ms", "ttft_avg_ms", "e2e_tps", "e2e_all_time_tps"} {
 		if v, exists := rateObj[key]; !exists || v != nil {
 			t.Errorf("empty conversation rate.%s=%v (exists=%v), want null", key, v, exists)
 		}
@@ -647,9 +649,9 @@ func TestTaskScopeConsistencyAPIWithMismatchedIDsPG(t *testing.T) {
 	// Scoped expectations: r1,r2,r3,r4,r5,r7 = 6 attempts, 5 qualified samples.
 	// output=420, decode=990 → 424.2424 weighted (old task_id-only scope would
 	// see only r1,r3,r5,r7 = 4 attempts / 340 output / 800 decode).
-	totalWant := apRate(5, 6, 420, 990, 420000.0/990.0, 400, 500, 5, 50, 100, 5, 420, 1290, 6, 480, 1490)
-	m1Want := apRate(3, 4, 340, 800, 425, 400, 480, 3, 100, 100, 3, 340, 1040, 4, 400, 1240)
-	m2Want := apRate(2, 2, 80, 190, 80000.0/190.0, 416.6666666666667, 483.3333333333333, 2, 30, 46, 2, 80, 250, 2, 80, 250)
+	totalWant := apRate(5, 6, 420, 990, 420000.0/990.0, 400, 500, 5, 50, 100, 60, 5, 420, 1290, 6, 480, 1490)
+	m1Want := apRate(3, 4, 340, 800, 425, 400, 480, 3, 100, 100, 80, 3, 340, 1040, 4, 400, 1240)
+	m2Want := apRate(2, 2, 80, 190, 80000.0/190.0, 416.6666666666667, 483.3333333333333, 2, 30, 46, 30, 2, 80, 250, 2, 80, 250)
 
 	// --- by-model API ---
 	var byModel struct {
@@ -701,10 +703,10 @@ func TestTaskScopeConsistencyAPIWithMismatchedIDsPG(t *testing.T) {
 		t.Fatalf("sessions keys=%v, want main:0, intent:5, plan, intent:9", sessions.Sessions)
 	}
 	wantSessions := map[string]db.RateStats{
-		"main:0":   apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 1, 100, 300, 1, 100, 300),
-		"intent:5": apRate(1, 1, 200, 500, 400, 400, 400, 1, 100, 100, 1, 200, 600, 1, 200, 600),
-		"plan":     apRate(1, 1, 50, 100, 500, 500, 500, 1, 50, 50, 1, 50, 150, 1, 50, 150),
-		"intent:9": apRate(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 60, 200),
+		"main:0":   apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 100, 1, 100, 300, 1, 100, 300),
+		"intent:5": apRate(1, 1, 200, 500, 400, 400, 400, 1, 100, 100, 100, 1, 200, 600, 1, 200, 600),
+		"plan":     apRate(1, 1, 50, 100, 500, 500, 500, 1, 50, 50, 50, 1, 50, 150, 1, 50, 150),
+		"intent:9": apRate(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 60, 200),
 	}
 	for key, want := range wantSessions {
 		got, ok := sessions.Sessions[key]
@@ -714,7 +716,7 @@ func TestTaskScopeConsistencyAPIWithMismatchedIDsPG(t *testing.T) {
 		apEqualRate(t, "session "+key, got, want)
 	}
 	// aux = judge fallback r2 + goals other-exp r5 (70 output / 190 decode).
-	auxWant := apRate(2, 2, 70, 190, 70000.0/190.0, 366.6666666666667, 393.3333333333333, 2, 25, 37, 2, 70, 240, 2, 70, 240)
+	auxWant := apRate(2, 2, 70, 190, 70000.0/190.0, 366.6666666666667, 393.3333333333333, 2, 25, 37, 25, 2, 70, 240, 2, 70, 240)
 	apEqualRate(t, "sessions aux", sessions.Aux, auxWant)
 	// sessions + aux attempts reconcile with total and with by-model calls.
 	sumAttempts, sumSamples, sumOutput, sumDecode := sessions.Aux.Attempts, sessions.Aux.Samples, sessions.Aux.OutputTokens, sessions.Aux.DecodeMs
@@ -850,7 +852,7 @@ func TestTaskAutoTitleLaneIsAuxPG(t *testing.T) {
 		t.Fatalf("sessions=%v, want only main:0", r.Sessions)
 	}
 	main := r.Sessions["main:0"]
-	mainWant := apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 1, 100, 300, 1, 100, 300)
+	mainWant := apRate(1, 1, 100, 200, 500, 500, 500, 1, 100, 100, 100, 1, 100, 300, 1, 100, 300)
 	apEqualRate(t, "main:0 must exclude auto-title", main, mainWant)
 	if main.Attempts != 1 || main.E2ESamples != 1 || main.E2EAllTimeSamples != 1 {
 		t.Fatalf("main:0 polluted by auto-title: %+v", main)

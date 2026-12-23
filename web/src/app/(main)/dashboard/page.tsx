@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
-import { RateSummaryRow } from "@/components/rate-tooltip";
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,6 +28,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { formatTps, normalizeRateStats } from "@/lib/tps";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -74,6 +75,38 @@ function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1000) return (n / 1000).toFixed(1) + "k";
   return String(n);
+}
+
+// Compact dashboard speed row: only the label + tok/s value (+ a small
+// low-sample hint). Hover/focus/tap shows a single TTFT-average line.
+function RateSummaryRow({ rate, className }: { rate?: Partial<RateStats> | null; className?: string }) {
+  const { t: translate } = useLiveTranslation();
+  const normalized = normalizeRateStats(rate);
+  const hasSpeed = normalized.samples > 0 && normalized.output_tps != null;
+  return (
+    <RateTooltip rate={normalized} triggerClassName="w-full">
+      <span
+        className={cn(
+          "flex w-full items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-[10px]",
+          className,
+        )}
+      >
+        <span className="text-muted-foreground">{translate("overview.tpsTitle")}</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "font-semibold tabular-nums underline decoration-dotted underline-offset-2",
+              hasSpeed ? "text-cyan-700 dark:text-cyan-300" : "text-muted-foreground",
+            )}
+          >
+            {hasSpeed ? formatTps(normalized.output_tps) : "—"}
+          </span>
+          {hasSpeed && <span className="text-[9px] font-normal text-muted-foreground">tok/s</span>}
+          <LowSampleBadge samples={normalized.samples} short className="px-1 py-0 text-[9px]" />
+        </span>
+      </span>
+    </RateTooltip>
+  );
 }
 
 const ASSET_COLORS: Record<string, string> = {
@@ -639,15 +672,6 @@ export default function DashboardPage() {
     );
     return mapped.length === 1 ? mapped[0].rate : null;
   }, [tokenRates, tokenTab, llmProfiles, profileIdByName, defaultProfileId]);
-  const rateProfileName =
-    tokenTab === "all" ? null : (llmProfiles.find((p) => Number(p.id) === tokenTab)?.name ?? null);
-  const rateScopeLabel =
-    tokenTab === "all" ? translate("overview.tpsAllModelsMixed") : (rateProfileName ?? "—");
-  const rateTooltipLabel =
-    tokenTab === "all"
-      ? translate("overview.tpsGlobalLabel")
-      : translate("overview.tpsProfileLabel", { name: rateProfileName ?? "—" });
-
   // activity kind label
   function kindLabel(a: Activity): string {
     if (a.kind === "tool_use") return a.tool ?? "tool_use";
@@ -961,11 +985,7 @@ export default function DashboardPage() {
             })()}
             {/* Output speed: compact TPS row; definitions, percentiles, TTFT and
                 coverage live in the accessible hover/tap disclosure. */}
-            <RateSummaryRow
-              rate={selectedRate}
-              scope={tokenTab === "all" ? "global" : "profile"}
-              label={rateTooltipLabel}
-            />
+            <RateSummaryRow rate={selectedRate} />
           </div>
 
           {/* Right: daily bar chart */}
