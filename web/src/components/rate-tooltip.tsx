@@ -9,8 +9,9 @@ import type { RateStats } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // LowSampleBadge is the small visible low-confidence hint shown next to the
-// speed value whenever 0 < samples < 5. It is display-only and does not change
-// the metric or its qualification. `short` renders just "样本少 / Low sample".
+// speed value whenever 0 < samples < 5. "samples" are qualified speed calls
+// (not sessions/conversations). It is display-only and does not change the
+// metric or its qualification. `short` renders just "有效调用少 / Few valid calls".
 export function LowSampleBadge({
   samples,
   className,

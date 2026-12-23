@@ -243,8 +243,8 @@ export const overviewMessages = {
 
   // ── LLM 输出速度（tok/s）──
   "overview.tpsTitle": ["输出速度", "Output speed"],
-  "overview.tpsLowSample": ["样本少 · n={{samples}}", "Low confidence · n={{samples}}"],
-  "overview.tpsLowSampleShort": ["样本少", "Low sample"],
+  "overview.tpsLowSample": ["有效调用少 · n={{samples}}", "Few valid calls · n={{samples}}"],
+  "overview.tpsLowSampleShort": ["有效调用少", "Few valid calls"],
   "overview.tpsModelColumn": ["输出速度 (tok/s)", "Output speed (tok/s)"],
   "overview.tpsModelScrollHint": [
     "左右滑动查看完整模型表",
