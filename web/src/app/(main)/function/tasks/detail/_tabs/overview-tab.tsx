@@ -781,7 +781,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                 </span>
                 {/* 输出速度：只常驻一项 tok/s；hover/tap 仅显示 TTFT 首输出延迟平均。 */}
-                <RateTooltip rate={taskRate} side="top" align="end" triggerClassName="inline-flex items-baseline gap-1">
+                <RateTooltip rate={taskRate} triggerClassName="inline-flex items-baseline gap-1">
                   <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>
                   <span className="font-semibold tabular-nums text-cyan-700 dark:text-cyan-300">
                     {formatTps(ratedTps(taskRate))}
@@ -815,7 +815,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         </td>
                         <td className="py-1.5 pr-3 text-right tabular-nums">{m.calls}</td>
                         <td className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
-                          <RateTooltip rate={m.rate} side="left" align="center">
+                          <RateTooltip rate={m.rate}>
                             <span className="inline-flex items-center justify-end gap-1.5">
                               <span
                                 className={

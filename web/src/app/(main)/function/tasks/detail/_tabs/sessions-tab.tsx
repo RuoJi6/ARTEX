@@ -1937,7 +1937,7 @@ export function SessionsTab({
                   </Tooltip>
                 )}
                 {showSessionRate && (
-                  <RateTooltip rate={activeRate} side="bottom" align="end">
+                  <RateTooltip rate={activeRate}>
                     <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 tabular-nums">
                       <ZapIcon className="size-3 shrink-0 text-cyan-600 dark:text-cyan-400" />
                       <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>

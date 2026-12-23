@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { formatTtftMs, isLowSampleCount, normalizeRateStats, ttftAvgMs } from "@/lib/tps";
 import type { RateStats } from "@/lib/types";
@@ -41,18 +41,18 @@ export function LowSampleBadge({
 
 // RateTooltip is the minimal speed companion: its only hover/focus/click/tap
 // content is one line — average TTFT to first output from `ttft_avg_ms`.
+// It uses the same project Tooltip primitive/content as the token metrics hint
+// (same dark surface, 12px text, arrow, default top placement) so every inline
+// metric in a row gets the same hover-hint treatment. Click/tap is layered on
+// via controlled open state so touch users get the hint too.
 // When the field is absent/null or there are no TTFT samples, children render
 // as a plain non-interactive element (no overlay, no tab stop).
 export function RateTooltip({
   rate,
-  side = "top",
-  align = "center",
   triggerClassName,
   children,
 }: {
   rate?: Partial<RateStats> | null;
-  side?: "top" | "right" | "bottom" | "left";
-  align?: "start" | "center" | "end";
   triggerClassName?: string;
   children: React.ReactNode;
 }) {
@@ -60,7 +60,6 @@ export function RateTooltip({
   const avgMs = ttftAvgMs(normalizeRateStats(rate));
   const label = avgMs == null ? "" : ui("overview.tpsTtftAvg", { value: formatTtftMs(avgMs) });
   const [open, setOpen] = React.useState(false);
-  const contentId = React.useId();
   const closeTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerDown = React.useRef(false);
 
@@ -75,7 +74,6 @@ export function RateTooltip({
     closeTimer.current = setTimeout(() => setOpen(false), 140);
   }, [cancelClose]);
   React.useEffect(() => cancelClose, [cancelClose]);
-
   const handleOpenChange = React.useCallback(
     (next: boolean) => {
       cancelClose();
@@ -94,14 +92,11 @@ export function RateTooltip({
   }
 
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
+    <Tooltip open={open} onOpenChange={handleOpenChange}>
+      <TooltipTrigger asChild>
         <button
           type="button"
           aria-label={label}
-          aria-expanded={open}
-          aria-controls={open ? contentId : undefined}
-          aria-describedby={open ? contentId : undefined}
           className={cn(
             "inline-flex max-w-full cursor-help appearance-none items-center rounded-sm border-0 bg-transparent p-0 text-left align-top font-[inherit] leading-[inherit] text-inherit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500",
             triggerClassName ?? "items-center",
@@ -134,8 +129,6 @@ export function RateTooltip({
             setOpen(true);
           }}
           onBlur={(event) => {
-            // Tabbing away closes; pointer interaction outside is dismissed by
-            // Radix, while taps/clicks inside the panel must not close it.
             if (event.relatedTarget) scheduleClose();
           }}
           onKeyDown={(event) => {
@@ -144,18 +137,22 @@ export function RateTooltip({
               setOpen(false);
             }
           }}
+          onClick={(event) => {
+            // Radix Tooltip opens on hover/focus only. Keep tap/click support
+            // by holding it open here; its built-in outside/Escape/leave logic
+            // still closes it. Note touch tapping also fires a synthesized focus
+            // which Radix handles as an open, so this must force-open (not toggle)
+            // or the click would immediately flip that focus-open back to closed.
+            // preventDefault stops Radix's click-to-close handler from undoing it.
+            event.preventDefault();
+            cancelClose();
+            setOpen(true);
+          }}
         >
           {children}
         </button>
-      </PopoverTrigger>
-      <PopoverContent
-        id={contentId}
-        role="tooltip"
-        side={side}
-        align={align}
-        sideOffset={6}
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
+      </TooltipTrigger>
+      <TooltipContent
         onPointerEnter={(event) => {
           if (!isHoverPointer(event)) return;
           cancelClose();
@@ -165,10 +162,9 @@ export function RateTooltip({
           if (!isHoverPointer(event)) return;
           scheduleClose();
         }}
-        className="block w-auto max-w-[calc(100vw-16px)] rounded-md bg-foreground px-2.5 py-1.5 text-[11px] leading-none whitespace-nowrap text-background shadow-lg ring-0"
       >
         {label}
-      </PopoverContent>
-    </Popover>
+      </TooltipContent>
+    </Tooltip>
   );
 }
