@@ -57,7 +57,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
-import { formatTps, ratedTps } from "@/lib/tps";
+import { formatTps, formatTtftMs, ratedTps, ttftAvgMs } from "@/lib/tps";
 import type {
   Activity,
   ChatAttachment,
@@ -1501,6 +1501,7 @@ export function SessionsTab({
   // cache (main:<seg> | plan | intent:<id>). Triggered conversations and system
   // are aux-only in the task rate scope, so they have no session speed row.
   const activeRate = taskRates?.sessions?.[activeKey] ?? null;
+  const taskRate = taskRates?.total ?? null;
   const showSessionRate = active.role === "mainagent" || active.role === "planner" || active.role === "worker";
   const tokenTotal = {
     i: activeTokens.input_tokens,
@@ -1737,11 +1738,24 @@ export function SessionsTab({
                   </div>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {ui("screen.2087c777c06fef")}
-                  {taskTokens.input_tokens.toLocaleString()} {ui("screen.ac01baaa43d42b")}
-                  {taskTokens.output_tokens.toLocaleString()} {ui("screen.a32617219732b2")}
-                  {taskTokens.cache_read_tokens.toLocaleString()} {ui("screen.e7791e5f91bbd5")}{" "}
-                  {taskTokens.cache_write_tokens.toLocaleString()}
+                  <div className="flex flex-col gap-1">
+                    <span>
+                      {ui("screen.2087c777c06fef")}
+                      {taskTokens.input_tokens.toLocaleString()} {ui("screen.ac01baaa43d42b")}
+                      {taskTokens.output_tokens.toLocaleString()} {ui("screen.a32617219732b2")}
+                      {taskTokens.cache_read_tokens.toLocaleString()} {ui("screen.e7791e5f91bbd5")}{" "}
+                      {taskTokens.cache_write_tokens.toLocaleString()}
+                    </span>
+                    {taskRate && (
+                      <span className="tabular-nums">
+                        {ui("overview.tpsTitle")}{" "}
+                        {ratedTps(taskRate) == null ? "—" : `${formatTps(ratedTps(taskRate))} tok/s`}
+                        {ttftAvgMs(taskRate) != null && (
+                          <> · {ui("overview.tpsTtftAvg", { value: formatTtftMs(ttftAvgMs(taskRate)) })}</>
+                        )}
+                      </span>
+                    )}
+                  </div>
                 </TooltipContent>
               </Tooltip>
             )}
