@@ -31,6 +31,7 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
+  ClashSubscriptionState,
   EgressBlacklistRule,
   EgressBlacklistState,
   EgressReport,
@@ -40,6 +41,7 @@ import type {
 } from "@/lib/types";
 
 import { useEgressIp } from "../../_components/egress-ip-banner";
+import { ClashSubscriptionPanel } from "./_components/clash-subscription-panel";
 import { ContainerRoutesTab } from "./_components/container-routes-tab";
 export default function ProxyEgressPage() {
   const { t, isEn, locale } = useLiveTranslation();
@@ -100,6 +102,7 @@ export default function ProxyEgressPage() {
   const [addingRule, setAddingRule] = React.useState(false);
   const [routesState, setRoutesState] = React.useState<ProxyRoutesState | null>(null);
   const [savingStoreErrorTraffic, setSavingStoreErrorTraffic] = React.useState(false);
+  const [clashState, setClashState] = React.useState<ClashSubscriptionState | null>(null);
 
   const applySettings = React.useCallback((s: Settings) => {
     setGlobalProxyInput(s.global_proxy ?? "");
@@ -122,14 +125,17 @@ export default function ProxyEgressPage() {
   const loadAll = React.useCallback(async () => {
     setRefreshing(true);
     try {
-      const [s, bl, rt] = await Promise.all([
+      const [s, bl, rt, cs] = await Promise.all([
         api.settings(),
         api.egressBlacklist(),
         api.proxyRoutes().catch(() => null),
+        // 订阅状态加载失败不应阻塞整页——代理池等其余功能仍要可用。
+        api.clashSubscription().catch(() => null),
       ]);
       applySettings(s);
       setBlacklist(bl);
       if (rt) setRoutesState(rt);
+      if (cs) setClashState(cs);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -526,6 +532,13 @@ export default function ProxyEgressPage() {
 
         {/* Tab 1: Proxy Pool & Global Egress */}
         <TabsContent value="pool" className="min-w-0 space-y-4">
+          <ClashSubscriptionPanel
+            state={clashState}
+            onChange={setClashState}
+            onPoolChanged={() => void refreshProxyPool()}
+            L={L}
+            t={t}
+          />
           <Card>
             <CardHeader>
               <CardTitle className="text-base">{t("settings.globalProxy")}</CardTitle>

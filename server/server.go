@@ -323,6 +323,20 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.ensureProxySupervisor()
 	s.proxyPoolWG.Add(1)
 	go func() { defer s.proxyPoolWG.Done(); s.runProxyPoolSupervisor(s.ctx) }()
+	s.proxyPoolWG.Add(1)
+	go func() { defer s.proxyPoolWG.Done(); s.runClashSubscriptionSupervisor(s.ctx) }()
+	// 订阅节点的本地监听是进程内资源，重启后全部失效，而代理池里持久化的
+	// 订阅条目仍指向旧端口。启动时必须立刻重建一次，否则健康探测会全部失败。
+	s.proxyPoolWG.Add(1)
+	go func() {
+		defer s.proxyPoolWG.Done()
+		if _, enabled, _ := s.m.clashSubscriptionConfig(); !enabled {
+			return
+		}
+		if err := s.SyncClashSubscription(s.ctx); err != nil {
+			log.Printf("[clash] 启动同步失败: %s", redactSubscriptionURL(err.Error()))
+		}
+	}()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	if m.pg != nil {
@@ -1081,6 +1095,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/internal/gateway/policy", s.getGatewayPolicy)
 	mux.HandleFunc("POST /api/internal/gateway/events", s.postGatewayEvents)
 	mux.HandleFunc("POST /api/settings/proxy-pool/{id}/activate", s.activateProxyPool)
+	mux.HandleFunc("GET /api/settings/clash-subscription", s.getClashSubscription)
+	mux.HandleFunc("PUT /api/settings/clash-subscription", s.putClashSubscription)
+	mux.HandleFunc("POST /api/settings/clash-subscription/sync", s.syncClashSubscriptionHandler)
 	mux.HandleFunc("GET /api/report", s.getReport)
 	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
 	mux.HandleFunc("POST /api/chat", s.chat)

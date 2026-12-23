@@ -1098,6 +1098,39 @@ export interface ProxySwitchLog {
   reason: string;
 }
 
+// ---- Clash 订阅（Agent 目标流量的统一出口）----
+
+// ClashNodeView 是订阅里的一个节点。凭据不下发到前端。
+export interface ClashNodeView {
+  key: string;
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+  network: string;
+  tls: boolean;
+  supported: boolean;
+  unsupported?: string;
+  pool_id?: string;
+  enabled: boolean;
+  health?: string;
+  egress_ip?: string;
+  latency_ms?: number;
+  last_error?: string;
+}
+
+export interface ClashSubscriptionState {
+  // url 始终是脱敏后的值（token 已隐去）；留空表示未配置。
+  url: string;
+  enabled: boolean;
+  interval_seconds: number;
+  last_sync?: string;
+  last_error?: string;
+  nodes: ClashNodeView[];
+  total: number;
+  supported: number;
+}
+
 export interface WorkerPool {
   profile_id: string;
   workers: number;

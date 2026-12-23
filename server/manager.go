@@ -286,9 +286,9 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
-	taskStateMu         sync.Mutex
-	controlMu           *sync.Mutex // Server's admission/task-control mutex, when attached.
-	mu                  sync.RWMutex
+	taskStateMu               sync.Mutex
+	controlMu                 *sync.Mutex // Server's admission/task-control mutex, when attached.
+	mu                        sync.RWMutex
 	tasks                     map[string]*Task
 	workerConfigChanged       func()
 	taskTerminal              func(taskID, status string)
@@ -314,6 +314,8 @@ type Manager struct {
 	proxyPool           *proxyPoolState
 	forwardProxy        *dynamicForwardProxy
 	proxyPoolConfigured atomic.Bool
+	// clashSub 持有 Clash 订阅节点在进程内起的本地代理监听。
+	clashSub *clashSubscriptionRuntime
 }
 
 // SetTaskControlMutex lets lifecycle operations that originate in Manager
@@ -748,6 +750,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.globalProxy = strings.TrimSpace(v)
 	}
 	m.initProxyPool()
+	m.initClashSubscription()
+	// 订阅节点的本地监听是进程内资源，重启后全部失效。启动阶段还没有重建，
+	// 此刻留在池里的订阅条目只会指向已关闭的端口，让健康探测集体失败。
+	// 这里先清掉，等 Server 启动后的首次订阅同步重新建立。
+	m.dropStaleClashEntries()
 	if m.traffic != nil {
 		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
@@ -1255,6 +1262,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 }
 
 func (m *Manager) Close() error {
+	m.closeClashProxies()
 	if m.forwardProxy != nil {
 		_ = m.forwardProxy.Close()
 	}
@@ -2161,6 +2169,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2223,6 +2232,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is

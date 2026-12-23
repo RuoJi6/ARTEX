@@ -20,6 +20,8 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   ChatAttachment,
+  ClashNodeView,
+  ClashSubscriptionState,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -1421,6 +1423,14 @@ export const api = {
       {},
     ),
   testTaskProxy: (taskID: string) => post<{ ok: boolean; error?: string }>(`/tasks/${taskID}/proxy/test`, {}),
+
+  // ---- Clash 订阅 ----
+  // url 传脱敏值（含 ***）表示未修改，后端会沿用已保存的原始链接。
+  clashSubscription: () => get<ClashSubscriptionState>(`/settings/clash-subscription`),
+  saveClashSubscription: (payload: { url: string; enabled: boolean; interval_seconds: number }) =>
+    put<{ state: ClashSubscriptionState; sync_error?: string }>(`/settings/clash-subscription`, payload),
+  syncClashSubscription: () =>
+    post<{ state: ClashSubscriptionState }>(`/settings/clash-subscription/sync`, {}),
 
   // ---- 漏洞 IM 推送 ----
   // 渠道是多实例资源（同一类型可配多个机器人、各有过滤规则），因此独立成组，
