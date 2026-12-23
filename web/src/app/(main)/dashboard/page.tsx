@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
-import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
+import { RateSummaryRow } from "@/components/rate-tooltip";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,7 +28,6 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
-import { e2eReference, formatTps, formatTtftMs, normalizeRateStats, ratedTps } from "@/lib/tps";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -960,6 +959,13 @@ export default function DashboardPage() {
                 </div>
               );
             })()}
+            {/* Output speed: compact TPS row; definitions, percentiles, TTFT and
+                coverage live in the accessible hover/tap disclosure. */}
+            <RateSummaryRow
+              rate={selectedRate}
+              scope={tokenTab === "all" ? "global" : "profile"}
+              label={rateTooltipLabel}
+            />
           </div>
 
           {/* Right: daily bar chart */}
@@ -1055,112 +1061,6 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* ── 输出速度：独立数据源，不随旧版/新版 Token 数据源切换 ── */}
-        {(() => {
-          const rate = normalizeRateStats(selectedRate);
-          const hasSpeed = rate.samples > 0 && rate.output_tps != null;
-          const hasTtft = rate.ttft_samples > 0;
-          const e2e = e2eReference(rate);
-          return (
-            <div className="mt-4 rounded-lg border border-cyan-500/25 bg-cyan-500/[0.04] p-3">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <div className="flex items-center gap-1.5 text-xs font-semibold">
-                  <ZapIcon className="size-3.5 text-cyan-600 dark:text-cyan-400" />
-                  {translate("overview.tpsTitle")}
-                  <span className="font-normal text-muted-foreground">tok/s</span>
-                </div>
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] text-muted-foreground">
-                  {rateScopeLabel}
-                </span>
-                <span className="ml-auto text-[9px] text-muted-foreground">
-                  {translate("overview.tpsSourceTag")}
-                </span>
-              </div>
-              <div className="mt-2 flex flex-wrap items-start gap-x-6 gap-y-2 text-xs">
-                <RateTooltip
-                  rate={rate}
-                  scope="global"
-                  label={rateTooltipLabel}
-                  side="top"
-                  align="start"
-                  triggerClassName="flex-col items-start"
-                >
-                  <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                    <span className="flex items-baseline gap-1">
-                      <span className="text-2xl font-semibold tabular-nums text-cyan-700 dark:text-cyan-300">
-                        {formatTps(ratedTps(rate))}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground">tok/s</span>
-                    </span>
-                    <LowSampleBadge samples={rate.samples} />
-                  </span>
-                  <span className="text-[10px] text-muted-foreground">{translate("overview.tpsWeightedMean")}</span>
-                </RateTooltip>
-                <div>
-                  <div className="text-[10px] text-muted-foreground">
-                    {translate("overview.tpsPerCall")} p50 / p90
-                  </div>
-                  <div className="font-mono tabular-nums">
-                    {formatTps(hasSpeed ? rate.p50_tps : null)} / {formatTps(hasSpeed ? rate.p90_tps : null)}{" "}
-                    <span className="text-[10px] text-muted-foreground">tok/s</span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-muted-foreground">{translate("overview.tpsTtft")}</div>
-                  <div className="tabular-nums">
-                    {hasTtft
-                      ? translate("overview.tpsTtftP50P90", {
-                          p50: formatTtftMs(rate.ttft_p50_ms),
-                          p90: formatTtftMs(rate.ttft_p90_ms),
-                        })
-                      : translate("overview.tpsTtftNone")}
-                  </div>
-                  {hasTtft && (
-                    <div className="text-[9px] text-muted-foreground">
-                      {translate("overview.tpsTtftSamples", { samples: rate.ttft_samples })}
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <div className="text-[10px] text-muted-foreground">{translate("overview.tpsSamples")}</div>
-                  <div className="font-medium tabular-nums">
-                    {translate("overview.tpsSamplesValue", { samples: rate.samples, attempts: rate.attempts })}
-                  </div>
-                  {!hasSpeed && (
-                    <div className="max-w-80 text-[9px] text-muted-foreground">
-                      {translate("overview.tpsNoSamplesReason")}
-                    </div>
-                  )}
-                </div>
-              </div>
-              {e2e && (
-                <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted-foreground">
-                  <span
-                    className="rounded border px-1.5 py-0.5 text-[9px] font-medium"
-                    title={translate("overview.tpsE2eHelp")}
-                  >
-                    {translate("overview.tpsE2eLabel")}
-                  </span>
-                  <span title={translate("overview.tpsE2eHelp")}>
-                    {e2e.kind === "upgraded"
-                      ? translate("overview.tpsE2eUpgraded", {
-                          value: formatTps(e2e.value),
-                          samples: e2e.samples,
-                        })
-                      : translate("overview.tpsE2eAllTime", {
-                          value: formatTps(e2e.value),
-                          samples: e2e.samples,
-                        })}
-                  </span>
-                  <LowSampleBadge samples={e2e.samples} className="px-1 py-0 text-[9px]" />
-                </div>
-              )}
-              <p className="mt-2 text-[10px] leading-relaxed text-muted-foreground">
-                {translate("overview.tpsDashboardIndependence")}
-              </p>
-            </div>
-          );
-        })()}
       </Card>
 
       {/* ── Row 3: 漏洞、容器与生命周期趋势 ── */}

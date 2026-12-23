@@ -57,7 +57,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
-import { formatTps, formatTtftMs, ratedTps } from "@/lib/tps";
+import { formatTps, ratedTps } from "@/lib/tps";
 import type {
   Activity,
   ChatAttachment,
@@ -1950,12 +1950,7 @@ export function SessionsTab({
                       <span className="font-medium text-cyan-700 dark:text-cyan-300">
                         {formatTps(ratedTps(activeRate))} tok/s
                       </span>
-                      <LowSampleBadge samples={activeRate?.samples} className="px-1 py-0 text-[9px]" />
-                      {activeRate && activeRate.ttft_samples > 0 && activeRate.ttft_p50_ms != null && (
-                        <span className="hidden text-muted-foreground lg:inline">
-                          · {ui("overview.tpsTtftP50Inline", { value: formatTtftMs(activeRate.ttft_p50_ms) })}
-                        </span>
-                      )}
+                      <LowSampleBadge samples={activeRate?.samples} short className="px-1 py-0 text-[9px]" />
                     </span>
                   </RateTooltip>
                 )}

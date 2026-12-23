@@ -4,11 +4,11 @@ import * as React from "react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
-import { formatTps, formatTtftMs, isLowSample, isLowSampleCount, normalizeRateStats } from "@/lib/tps";
+import { e2eReference, formatTps, formatTtftMs, isLowSample, isLowSampleCount, normalizeRateStats } from "@/lib/tps";
 import type { RateStats } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export type RateScope = "global" | "task" | "model" | "session" | "chat";
+export type RateScope = "global" | "profile" | "task" | "model" | "session" | "chat";
 
 type DisclosureLine = { text: string; kind?: "label" | "warning" };
 
@@ -23,7 +23,6 @@ function rateDisclosureLines(ui: UITranslate, rate: RateStats, scope: RateScope,
   } else if (isLowSample(rate)) {
     lines.push({ text: ui("overview.tpsTtLowSample", { samples: rate.samples }), kind: "warning" });
   }
-  lines.push({ text: ui("overview.tpsTtCaliber") });
   lines.push({ text: ui("overview.tpsTtWeighted", { weighted: formatTps(rate.output_tps) }) });
   lines.push({
     text: ui("overview.tpsTtPercentiles", { p50: formatTps(rate.p50_tps), p90: formatTps(rate.p90_tps) }),
@@ -35,15 +34,22 @@ function rateDisclosureLines(ui: UITranslate, rate: RateStats, scope: RateScope,
       ttftP90: formatTtftMs(rate.ttft_p90_ms),
     }),
   });
-  lines.push({ text: ui("overview.tpsTtQualified") });
   lines.push({ text: ui("overview.tpsTtSamples", { samples: rate.samples, attempts: rate.attempts }) });
   lines.push({ text: ui("overview.tpsTtSource") });
   if (scope === "global") lines.push({ text: ui("overview.tpsTtScopeGlobal") });
+  if (scope === "profile") lines.push({ text: ui("overview.tpsTtScopeProfile") });
   if (scope === "task") lines.push({ text: ui("overview.tpsTtScopeTask") });
   if (scope === "model") lines.push({ text: ui("overview.tpsTtScopeModel") });
   if (scope === "session") lines.push({ text: ui("overview.tpsTtScopeSession") });
   if (scope === "chat") lines.push({ text: ui("overview.tpsTtScopeChat") });
-  if (scope === "global") lines.push({ text: ui("overview.tpsTtE2e") });
+  const e2e = e2eReference(rate);
+  if (e2e) {
+    const detail =
+      e2e.kind === "upgraded"
+        ? ui("overview.tpsE2eUpgraded", { value: formatTps(e2e.value), samples: e2e.samples })
+        : ui("overview.tpsE2eAllTime", { value: formatTps(e2e.value), samples: e2e.samples });
+    lines.push({ text: `${ui("overview.tpsE2eLabel")}：${detail}` });
+  }
   return lines;
 }
 
@@ -88,9 +94,11 @@ export function RateTooltipContent({
 export function LowSampleBadge({
   samples,
   className,
+  short = false,
 }: {
   samples: number | null | undefined;
   className?: string;
+  short?: boolean;
 }) {
   const { ui } = useUITranslation();
   if (!isLowSampleCount(samples)) return null;
@@ -101,7 +109,9 @@ export function LowSampleBadge({
         className,
       )}
     >
-      {ui("overview.tpsLowSample", { samples: samples as number })}
+      {short
+        ? ui("overview.tpsLowSampleShort")
+        : ui("overview.tpsLowSample", { samples: samples as number })}
     </span>
   );
 }
@@ -240,5 +250,56 @@ export function RateTooltip({
         <RateTooltipContent rate={normalized} scope={scope} label={label} />
       </PopoverContent>
     </Popover>
+  );
+}
+
+// RateSummaryRow is the compact, dashboard-style TPS display used inside the
+// existing token cards: label + weighted tok/s only (plus a small low-sample
+// hint when relevant). All diagnostics stay in the accessible hover/tap popover
+// so the speed metric does not dominate the original token cards.
+export function RateSummaryRow({
+  rate,
+  scope,
+  label,
+  className,
+}: {
+  rate?: Partial<RateStats> | null;
+  scope: RateScope;
+  label?: string;
+  className?: string;
+}) {
+  const { ui } = useUITranslation();
+  const normalized = normalizeRateStats(rate);
+  const hasSpeed = normalized.samples > 0 && normalized.output_tps != null;
+  return (
+    <RateTooltip
+      rate={normalized}
+      scope={scope}
+      label={label}
+      side="top"
+      align="end"
+      triggerClassName="w-full"
+    >
+      <span
+        className={cn(
+          "flex w-full items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-[10px]",
+          className,
+        )}
+      >
+        <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "font-semibold tabular-nums underline decoration-dotted underline-offset-2",
+              hasSpeed ? "text-cyan-700 dark:text-cyan-300" : "text-muted-foreground",
+            )}
+          >
+            {hasSpeed ? formatTps(normalized.output_tps) : "—"}
+          </span>
+          {hasSpeed && <span className="text-[9px] font-normal text-muted-foreground">tok/s</span>}
+          <LowSampleBadge samples={normalized.samples} short className="px-1 py-0 text-[9px]" />
+        </span>
+      </span>
+    </RateTooltip>
   );
 }

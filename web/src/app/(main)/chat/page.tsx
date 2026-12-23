@@ -876,7 +876,7 @@ function ChatView({
                 <span className="font-medium text-cyan-700 dark:text-cyan-300">
                   {formatTps(ratedTps(rate))} tok/s
                 </span>
-                <LowSampleBadge samples={rate.samples} />
+                <LowSampleBadge samples={rate.samples} short />
               </span>
             </RateTooltip>
           )}
