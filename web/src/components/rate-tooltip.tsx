@@ -11,7 +11,9 @@ import { cn } from "@/lib/utils";
 // LowSampleBadge is the small visible low-confidence hint shown next to the
 // speed value whenever 0 < samples < 5. "samples" are qualified speed calls
 // (not sessions/conversations). It is display-only and does not change the
-// metric or its qualification. `short` renders just "有效调用少 / Few valid calls".
+// metric or its qualification. `short` renders just "模型有效调用次数少 / Few valid calls".
+// The badge is visible in the row (not inside the TTFT-only disclosure), and is
+// used only while 0 < samples < 5 (samples = qualified model calls, not sessions).
 export function LowSampleBadge({
   samples,
   className,

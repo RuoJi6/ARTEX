@@ -95,7 +95,7 @@ function RateSummaryRow({ rate, className }: { rate?: Partial<RateStats> | null;
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span
             className={cn(
-              "font-semibold tabular-nums underline decoration-dotted underline-offset-2",
+              "font-semibold tabular-nums",
               hasSpeed ? "text-cyan-700 dark:text-cyan-300" : "text-muted-foreground",
             )}
           >
