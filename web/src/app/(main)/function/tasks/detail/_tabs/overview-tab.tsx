@@ -787,7 +787,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     {formatTps(ratedTps(taskRate))}
                     <span className="ml-1 text-[10px] font-normal text-muted-foreground">tok/s</span>
                   </span>
-                  <LowSampleBadge samples={taskRate?.samples} short className="px-1 py-0 text-[9px]" />
+                  <LowSampleBadge samples={taskRate?.samples} className="px-1 py-0 text-[9px]" />
                 </RateTooltip>
               </div>
               {/* 按模型明细表 */}
@@ -826,7 +826,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                               >
                                 {formatTps(ratedTps(m.rate))}
                               </span>
-                              <LowSampleBadge samples={m.rate?.samples} short className="px-1 py-0 text-[9px]" />
+                              <LowSampleBadge samples={m.rate?.samples} className="px-1 py-0 text-[9px]" />
                             </span>
                           </RateTooltip>
                         </td>

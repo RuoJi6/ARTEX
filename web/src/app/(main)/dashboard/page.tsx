@@ -102,7 +102,7 @@ function RateSummaryRow({ rate, className }: { rate?: Partial<RateStats> | null;
             {hasSpeed ? formatTps(normalized.output_tps) : "—"}
           </span>
           {hasSpeed && <span className="text-[9px] font-normal text-muted-foreground">tok/s</span>}
-          <LowSampleBadge samples={normalized.samples} short className="px-1 py-0 text-[9px]" />
+          <LowSampleBadge samples={normalized.samples} className="px-1 py-0 text-[9px]" />
         </span>
       </span>
     </RateTooltip>

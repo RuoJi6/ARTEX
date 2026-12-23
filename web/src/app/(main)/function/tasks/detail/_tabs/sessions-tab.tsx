@@ -1944,7 +1944,7 @@ export function SessionsTab({
                       <span className="font-medium text-cyan-700 dark:text-cyan-300">
                         {formatTps(ratedTps(activeRate))} tok/s
                       </span>
-                      <LowSampleBadge samples={activeRate?.samples} short className="px-1 py-0 text-[9px]" />
+                      <LowSampleBadge samples={activeRate?.samples} className="px-1 py-0 text-[9px]" />
                     </span>
                   </RateTooltip>
                 )}
