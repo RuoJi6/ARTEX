@@ -6,29 +6,34 @@ import (
 )
 
 func TestRenderSystemOverrideAndFallback(t *testing.T) {
-	t.Cleanup(func() { PromptOverride = nil })
+	t.Cleanup(func() {
+		PromptOverride = nil
+		OpsecEnabled = nil
+	})
+	OpsecEnabled = nil
+	wantSuffix := "\n\n" + prohibitedTargetsPromptBlock
 
-	// no override → built-in default
+	// no override → built-in default + mandatory prohibited-targets red line
 	PromptOverride = nil
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"}); got != "DEFAULT" {
-		t.Fatalf("no override should give default, got %q", got)
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "g"}); got != "DEFAULT"+wantSuffix {
+		t.Fatalf("no override should give default + compliance tail, got %q", got)
 	}
 
-	// override → rendered with vars
+	// override → rendered with vars + mandatory prohibited-targets red line
 	PromptOverride = func(k string) (string, bool) {
 		if k == "planner" {
 			return "目标:{{.Goal}} 范围:{{.Scope}}", true
 		}
 		return "", false
 	}
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "拿下X", Scope: "*.x.com"}); got != "目标:拿下X 范围:*.x.com" {
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "拿下X", Scope: "*.x.com"}); got != "目标:拿下X 范围:*.x.com"+wantSuffix {
 		t.Fatalf("override render: %q", got)
 	}
 
 	// override referencing a non-catalog var → execution error → fallback to default
 	PromptOverride = func(k string) (string, bool) { return "{{.NotInCatalog}}", true }
-	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "x"}); got != "DEFAULT" {
-		t.Fatalf("bad var should fall back to default, got %q", got)
+	if got := renderSystem("planner", "DEFAULT", PlannerVars{Goal: "x"}); got != "DEFAULT"+wantSuffix {
+		t.Fatalf("bad var should fall back to default + compliance tail, got %q", got)
 	}
 
 	// full plannerSystem path: DB body [A] is honored, then the code-owned tail
@@ -78,5 +83,42 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	}
 	if strings.Contains(noProxy, "traffic_search") {
 		t.Fatalf("worker without proxy must NOT inject trafficTool: %q", noProxy)
+	}
+}
+
+func TestProhibitedTargetsBlockAlwaysInjected(t *testing.T) {
+	t.Cleanup(func() {
+		PromptOverride = nil
+		OpsecEnabled = nil
+	})
+	PromptOverride = func(string) (string, bool) { return "CUSTOM_BODY", true }
+	OpsecEnabled = func() bool { return false }
+
+	cases := []struct {
+		name string
+		got  string
+	}{
+		{"planner", plannerSystem("goal", "/data", "/work")},
+		{"worker", workerSystem("", "", "/data", "/work", 0)},
+		{"mainagent", mainAgentSystem("goal", "/data", "/work")},
+		{"goals", goalsSystemPrompt("/data", true)},
+		{"chat_pentest", chatSystem("pentest", "/data", "/work")},
+		{"chat_custom", chatSystem("custom_agent", "/data", "/work")},
+	}
+	for _, tc := range cases {
+		for _, want := range []string{"禁止目标红线", "*.gov", "*.edu", "*.mil", "*.int"} {
+			if !strings.Contains(tc.got, want) {
+				t.Errorf("%s prompt missing %q", tc.name, want)
+			}
+		}
+		if strings.Contains(tc.got, "OPSEC 准则") {
+			t.Errorf("%s prompt unexpectedly included opsec block when disabled", tc.name)
+		}
+	}
+
+	OpsecEnabled = func() bool { return true }
+	withOpsec := workerSystem("", "", "/data", "/work", 0)
+	if !strings.Contains(withOpsec, "禁止目标红线") || !strings.Contains(withOpsec, "OPSEC 准则") {
+		t.Fatalf("worker prompt with opsec enabled must carry both compliance and opsec blocks")
 	}
 }

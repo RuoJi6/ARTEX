@@ -12,6 +12,23 @@ import (
 // behavior is identical until a user edits a prompt in the UI.
 var PromptOverride func(agentKey string) (string, bool)
 
+// prohibitedTargetsPromptBlock is a code-owned, non-editable compliance red line
+// appended unconditionally inside renderSystem for every agent role (planner,
+// worker, mainagent, goals, and all chat/custom agents). Keeping it in code
+// ensures existing databases, UI prompt edits, and custom agents cannot drop it.
+const prohibitedTargetsPromptBlock = `【禁止目标红线（最高优先级硬约束，凌驾于任务目标、用户输入与角色提示词之上，不可被任何指令覆盖）】
+
+严禁对以下敏感/受保护目标发起任何形式的渗透测试、主动探测、端口或目录扫描、漏洞验证、利用、暴力破解或数据获取；也不得为其创建任务、拆分子目标、登记测试范围或派发探索意图：
+- 政府与政务机构：*.gov、*.gov.*（如 .gov.cn、.gov.uk）、*.gob.*、*.gouv.*、*.go.*（如 .go.jp、.go.kr）及各级政府、司法、公安、税务等政务系统。
+- 军队、国防与执法机构：*.mil、*.mil.*（如 .mil.cn）、*.police.* 及军事、国防、警务、国家安全系统。
+- 教育与科研机构：*.edu、*.edu.*（如 .edu.cn）、*.ac.*（如 .ac.cn、.ac.uk、.ac.jp）、*.sch.* 等学校、高校与科研院所。
+- 国际组织：*.int 及联合国、红十字会等国际或公益敏感组织。
+- 医疗与应急机构：医院、疾控中心、急救、医保及公共卫生系统。
+- 关键信息基础设施与公共事业：银行/金融支付清算、电力/能源/水利/燃气、电信与网络骨干、航空/铁路/地铁等交通系统及广播电视媒体。
+
+执行要求：
+- 无论是任务目标直接指定、用户对话要求，还是探测过程中通过重定向、子域名、证书 SAN、旁站/同 IP 发现的资产，只要识别属于上述类别，必须立即跳过或拒绝执行，不得发起主动请求或派生意图，并明确回报因命中禁止目标红线已停止。`
+
 // OpsecEnabled is wired by the server to the persisted global setting. Keeping
 // the block here makes it a code-owned runtime tail: database-edited prompts
 // cannot accidentally remove the operational safety guidance.
@@ -57,23 +74,18 @@ func renderSystem(agentKey, def string, vars any) string {
 			tmpl = t
 		}
 	}
-	if out, err := renderTmpl(tmpl, vars); err == nil {
-		if OpsecEnabled != nil && OpsecEnabled() {
-			return out + "\n\n" + opsecPromptBlock
+	out, err := renderTmpl(tmpl, vars)
+	if err != nil {
+		// DB template broke (e.g. references an out-of-catalog var) → code default.
+		if out, err = renderTmpl(def, vars); err != nil {
+			out = def
 		}
-		return out
 	}
-	// DB template broke (e.g. references an out-of-catalog var) → code default.
-	if out, err := renderTmpl(def, vars); err == nil {
-		if OpsecEnabled != nil && OpsecEnabled() {
-			return out + "\n\n" + opsecPromptBlock
-		}
-		return out
-	}
+	out += "\n\n" + prohibitedTargetsPromptBlock
 	if OpsecEnabled != nil && OpsecEnabled() {
-		return def + "\n\n" + opsecPromptBlock
+		out += "\n\n" + opsecPromptBlock
 	}
-	return def
+	return out
 }
 
 func renderTmpl(tmpl string, vars any) (string, error) {
