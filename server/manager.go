@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/webfetch"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -369,6 +370,11 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	// settingWebFetchDirectFallback 控制 WebFetch 在代理失败（EOF/CONNECT 失败/
+	// TLS 或 HTTP2 错配）时是否允许直连重试。默认关：代理是 Agent 流量的统一出口，
+	// 直连会泄露宿主真实 IP、丢失归因并绕过按任务的路由；仅在目标拒绝代理出口 IP
+	// （例如只对国内开放）时显式开启。每次调用读取，开启/关闭即时生效。
+	settingWebFetchDirectFallback = "webfetch_direct_fallback"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -720,6 +726,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	// WebFetch 代理失败时的直连回退开关（默认关 = 严格走代理）。
+	webfetch.SetDirectFallbackEnabled(pg.GetBool(settingWebFetchDirectFallback, false))
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// LLM 轮询与绑定兜底开关（默认关），写入时同步更新内存缓存避免热路径查库。
@@ -773,6 +781,23 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+// WebFetchDirectFallbackEnabled reports whether a failed proxied WebFetch may
+// retry directly (setting webfetch_direct_fallback; default off).
+func (m *Manager) WebFetchDirectFallbackEnabled() bool {
+	return webfetch.DirectFallbackEnabled()
+}
+
+// SetWebFetchDirectFallback persists and applies the WebFetch direct-fallback
+// toggle. The WebFetch runner reads the flag per call, so no agent rebuild is
+// needed for the change to take effect.
+func (m *Manager) SetWebFetchDirectFallback(on bool) error {
+	if err := m.pg.SetBool(settingWebFetchDirectFallback, on); err != nil {
+		return err
+	}
+	webfetch.SetDirectFallbackEnabled(on)
+	return nil
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must

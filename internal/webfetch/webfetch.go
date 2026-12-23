@@ -1,8 +1,9 @@
 // Adapted from github.com/Autumn-27/norma/tool/webfetch.go at v0.4.3.
 // Keep the SDK tool metadata and fetch/render behavior; use ARTEX's explicit
-// HTTP identity (and strict egress: a configured proxy is always honored, never
-// silently bypassed by a direct retry). This local adapter is needed until the
-// SDK exposes request headers in actool.WebFetchConfig.
+// HTTP identity and strict egress: a configured proxy is always honored.
+// A direct retry after a proxy failure exists only as an explicit opt-in
+// (SetDirectFallbackEnabled, off by default). This local adapter is needed
+// until the SDK exposes request headers in actool.WebFetchConfig.
 package webfetch
 
 import (
@@ -17,6 +18,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/internal/httpidentity"
@@ -24,6 +26,19 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 	"golang.org/x/net/html"
 )
+
+// directFallback is the opt-in "retry direct when the proxy fails" switch
+// (setting webfetch_direct_fallback; default off = strict proxy egress).
+var directFallback atomic.Bool
+
+// DirectFallbackEnabled reports whether a failed proxied fetch may retry
+// directly. Off by default: the proxy is the unified egress, so going direct
+// leaks the host IP, drops traffic attribution and ignores per-task routing.
+func DirectFallbackEnabled() bool { return directFallback.Load() }
+
+// SetDirectFallbackEnabled toggles the opt-in direct fallback. The runner reads
+// it per call, so a change takes effect immediately without rebuilding sessions.
+func SetDirectFallbackEnabled(on bool) { directFallback.Store(on) }
 
 // New keeps the SDK's schema, permission checks and tool metadata.
 func New(cfg actool.WebFetchConfig) actool.CoreTool {
@@ -79,6 +94,33 @@ func newFetchClient(cfg actool.WebFetchConfig) (*http.Client, error) {
 	return &http.Client{Transport: tr}, nil
 }
 
+// proxyLikelyErr reports whether a fetch error is the kind a recording/MITM
+// proxy introduces — a closed tunnel (EOF / connection reset), a failed
+// CONNECT, or a TLS/HTTP2 mismatch — rather than a target-side failure. Only
+// these trigger the opt-in direct fallback. Name-resolution failures and
+// caller cancellation/timeout are not proxy-caused, so they return false.
+func proxyLikelyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, n := range []string{"no such host", "context canceled", "context deadline", "timeout"} {
+		if strings.Contains(s, n) {
+			return false
+		}
+	}
+	for _, p := range []string{
+		"eof", "connection reset", "connection refused", "proxyconnect",
+		"broken pipe", "forcibly closed", "malformed", "http2", "http/2",
+		"tls:", "protocol error",
+	} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // staticAssetExts are file extensions WebFetch refuses: linked resources (scripts,
 // styles, source maps, images, fonts, media, wasm) that are not page content.
 var staticAssetExts = map[string]bool{
@@ -112,6 +154,16 @@ func staticAssetExt(rawURL string) string {
 
 func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
 	client, clientErr := newFetchClient(cfg)
+	// direct is the opt-in no-proxy client used when DirectFallbackEnabled() is on
+	// and the proxied attempt failed for a proxy-caused reason (closed tunnel /
+	// failed CONNECT / TLS or HTTP2 mismatch). nil when no proxy is configured
+	// (nothing to fall back from) or the proxy config itself is invalid.
+	var direct *http.Client
+	if cfg.Proxy != "" && clientErr == nil {
+		if dc, derr := newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS}); derr == nil {
+			direct = dc
+		}
+	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {
 			URL     string `json:"url"`
@@ -138,10 +190,21 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 		userAgent := httpidentity.UserAgent()
 		req.Header.Set("User-Agent", userAgent)
 		resp, err := client.Do(req)
-		// No direct retry: the configured proxy is the unified egress for agent
-		// traffic. A proxy failure is surfaced to the caller instead of being
-		// bypassed with a direct connection (which would leak the host IP, drop
-		// traffic attribution and ignore per-task proxy routing).
+		// Opt-in direct retry when the proxy failed for a proxy-caused reason.
+		// Default off: the proxy is the unified egress for agent traffic, so a
+		// direct retry leaks the host IP, drops attribution and ignores per-task
+		// proxy routing. Turned on via setting webfetch_direct_fallback for
+		// targets that refuse the proxy's exit IP.
+		if err != nil && direct != nil && DirectFallbackEnabled() && proxyLikelyErr(err) {
+			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
+				r2.Header.Set("User-Agent", userAgent)
+				if resp2, err2 := direct.Do(r2); err2 == nil {
+					resp, err = resp2, nil
+				} else {
+					err = err2 // surface the direct failure (more representative of the target)
+				}
+			}
+		}
 		if err != nil {
 			return actool.Errorf("Error fetching URL: " + err.Error()), nil
 		}

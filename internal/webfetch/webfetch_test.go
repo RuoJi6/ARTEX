@@ -169,6 +169,8 @@ func TestSDKMetadataPreserved(t *testing.T) {
 // proxy is the unified egress for agent traffic, so a direct retry would leak
 // the host IP and bypass traffic recording / per-task routing.
 func TestProxyFailureDoesNotBypassProxy(t *testing.T) {
+	SetDirectFallbackEnabled(false)
+	defer SetDirectFallbackEnabled(false)
 	var targetCalls atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetCalls.Add(1)
@@ -197,6 +199,63 @@ func TestProxyFailureDoesNotBypassProxy(t *testing.T) {
 	}
 	if proxyCalls.Load() == 0 {
 		t.Fatal("configured proxy was never used")
+	}
+}
+
+// With the opt-in toggle on, a proxy-caused failure may retry directly; turning
+// the toggle back off restores strict proxy egress for the same tool instance.
+func TestDirectFallbackOnlyWhenEnabled(t *testing.T) {
+	SetDirectFallbackEnabled(true)
+	t.Cleanup(func() { SetDirectFallbackEnabled(false) })
+
+	var targetCalls atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetCalls.Add(1)
+		fmt.Fprint(w, "reached-direct")
+	}))
+	defer target.Close()
+
+	var proxyCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close() // proxy-caused EOF triggers the direct retry when enabled
+	}))
+	defer proxy.Close()
+
+	tool := New(actool.WebFetchConfig{Proxy: proxy.URL})
+	result := callFetch(t, tool, target.URL, false)
+	if result.IsError || !strings.Contains(result.Flatten(), "reached-direct") {
+		t.Fatalf("expected direct fallback to succeed, got: %+v", result)
+	}
+	if proxyCalls.Load() == 0 || targetCalls.Load() != 1 {
+		t.Fatalf("proxy calls = %d, target calls = %d; want one proxied attempt then one direct hit", proxyCalls.Load(), targetCalls.Load())
+	}
+
+	// Toggle off: the same tool must stop bypassing the proxy.
+	SetDirectFallbackEnabled(false)
+	result = callFetch(t, tool, target.URL, false)
+	if !result.IsError {
+		t.Fatalf("fallback still active after disabling: %s", result.Flatten())
+	}
+	if targetCalls.Load() != 1 {
+		t.Fatalf("target hit directly after disabling fallback: calls = %d", targetCalls.Load())
+	}
+}
+
+func TestProxyLikelyErr(t *testing.T) {
+	if !proxyLikelyErr(fmt.Errorf("dial tcp 127.0.0.1:8080: unexpected EOF")) {
+		t.Error("EOF through proxy should be classified as proxy-likely")
+	}
+	if proxyLikelyErr(fmt.Errorf("dial tcp: lookup x.invalid: no such host")) {
+		t.Error("DNS failure is target-side, not proxy-likely")
+	}
+	if proxyLikelyErr(fmt.Errorf("context deadline exceeded")) {
+		t.Error("timeout is not proxy-likely")
 	}
 }
 

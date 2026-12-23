@@ -262,6 +262,14 @@ export const settingsMessages = {
     "开启后显示直连 IP 和全局代理 IP，使用已保存的全局代理探测。",
     "Show the direct IP and global proxy IP, probing through the saved global proxy.",
   ],
+  "settings.webFetchDirectFallback": [
+    "WebFetch 代理失败时允许直连回退",
+    "Allow WebFetch direct fallback when the proxy fails",
+  ],
+  "settings.webFetchDirectFallbackHelp": [
+    "默认关闭：代理是 Agent 流量的统一出口，直连回退会暴露宿主真实 IP、丢失流量归因并绕过按任务路由。仅当目标拒绝代理出口 IP（如只允许境内访问）时开启——开启后 WebFetch 遇到 EOF / CONNECT 失败 / TLS 错配时，会去掉代理直连重试一次。",
+    "Off by default: the proxy is the unified egress for agent traffic; a direct fallback leaks the host IP, drops attribution and ignores per-task routes. Enable only when a target refuses the proxy's exit IP (e.g. domestic-only sites) — with this on, a WebFetch attempt failing with EOF / failed CONNECT / TLS mismatch retries once without the proxy.",
+  ],
   "settings.egressTestDetails": ["出口 IP 测试说明", "About outbound IP tests"],
   "settings.egressTestHelp": [
     "测试会访问 IP 回显服务。未设置自定义地址时，默认访问 api.ipify.org，失败时改用 ifconfig.me。 配置自定义地址后仅使用该服务。结果中的直连 IP 与代理 IP 可用于确认代理是否生效。修改地址后无需保存即可测试。",

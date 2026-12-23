@@ -102,6 +102,8 @@ export default function ProxyEgressPage() {
   const [addingRule, setAddingRule] = React.useState(false);
   const [routesState, setRoutesState] = React.useState<ProxyRoutesState | null>(null);
   const [savingStoreErrorTraffic, setSavingStoreErrorTraffic] = React.useState(false);
+  const [webFetchDirectFallback, setWebFetchDirectFallback] = React.useState(false);
+  const [savingWebFetchFallback, setSavingWebFetchFallback] = React.useState(false);
   const [clashState, setClashState] = React.useState<ClashSubscriptionState | null>(null);
 
   const applySettings = React.useCallback((s: Settings) => {
@@ -119,6 +121,7 @@ export default function ProxyEgressPage() {
     setProxyReconnectMax(String(s.proxy_reconnect_max_attempts ?? 3));
     setProxyReconnectInterval(String(s.proxy_reconnect_interval_seconds ?? 10));
     setEgressProbeUrl(s.egress_probe_url ?? "");
+    setWebFetchDirectFallback(Boolean(s.webfetch_direct_fallback));
     setLoaded(true);
   }, []);
 
@@ -147,6 +150,23 @@ export default function ProxyEgressPage() {
     const rt = await api.proxyRoutes();
     setRoutesState(rt);
   }, []);
+
+  const toggleWebFetchDirectFallback = async (checked: boolean) => {
+    setSavingWebFetchFallback(true);
+    try {
+      const settings = await api.setSettings({ webfetch_direct_fallback: checked });
+      setWebFetchDirectFallback(Boolean(settings.webfetch_direct_fallback));
+      toast.success(
+        checked
+          ? L("已开启 WebFetch 代理失败直连回退", "WebFetch direct fallback enabled")
+          : L("已关闭 WebFetch 代理失败直连回退（严格走代理）", "WebFetch direct fallback disabled (strict proxy)"),
+      );
+    } catch (e) {
+      toast.error(localizedError(e, t));
+    } finally {
+      setSavingWebFetchFallback(false);
+    }
+  };
 
   const toggleStoreErrorTraffic = async (checked: boolean) => {
     const prev = Boolean(routesState?.gateway.store_error_traffic);
@@ -648,6 +668,21 @@ export default function ProxyEgressPage() {
                   checked={Boolean(routesState?.gateway.store_error_traffic)}
                   disabled={!loaded || savingStoreErrorTraffic}
                   onCheckedChange={(checked) => void toggleStoreErrorTraffic(checked)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2">
+                <div className="min-w-0">
+                  <Label htmlFor="webfetch-direct-fallback" className="font-normal text-sm">
+                    {t("settings.webFetchDirectFallback")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">{t("settings.webFetchDirectFallbackHelp")}</p>
+                </div>
+                <Switch
+                  id="webfetch-direct-fallback"
+                  checked={webFetchDirectFallback}
+                  disabled={!loaded || savingWebFetchFallback}
+                  onCheckedChange={(checked) => void toggleWebFetchDirectFallback(checked)}
                 />
               </div>
 
