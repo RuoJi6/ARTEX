@@ -34,7 +34,7 @@ func callFetch(t *testing.T, tool actool.CoreTool, target string, extract bool) 
 
 func TestIdentityAcrossRoutes(t *testing.T) {
 	for _, ua := range []string{"", "Captured-UA/1.0"} {
-		for _, route := range []string{"direct", "proxy", "fallback"} {
+		for _, route := range []string{"direct", "proxy"} {
 			t.Run(route+"/"+ua, func(t *testing.T) {
 				t.Setenv("ARTEX_HTTP_USER_AGENT", ua)
 				var targetCalls, proxyCalls atomic.Int32
@@ -68,15 +68,6 @@ func TestIdentityAcrossRoutes(t *testing.T) {
 				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					proxyCalls.Add(1)
 					checkUA(r)
-					if route == "fallback" {
-						conn, _, err := w.(http.Hijacker).Hijack()
-						if err != nil {
-							t.Error(err)
-							return
-						}
-						conn.Close() // Deterministic EOF, causing the SDK-compatible retry.
-						return
-					}
 					req := r.Clone(r.Context())
 					req.RequestURI = ""
 					// A forwarding proxy must preserve absence, like ARTEX's sink.
@@ -171,5 +162,61 @@ func TestSDKMetadataPreserved(t *testing.T) {
 	local := New(actool.WebFetchConfig{})
 	if local.Name() != base.Name() || local.Description() != base.Description() || !reflect.DeepEqual(local.InputSchema(), base.InputSchema()) {
 		t.Fatal("SDK tool contract changed")
+	}
+}
+
+// A proxy failure must be surfaced, never retried directly: the configured
+// proxy is the unified egress for agent traffic, so a direct retry would leak
+// the host IP and bypass traffic recording / per-task routing.
+func TestProxyFailureDoesNotBypassProxy(t *testing.T) {
+	var targetCalls atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetCalls.Add(1)
+		fmt.Fprint(w, "leaked")
+	}))
+	defer target.Close()
+
+	var proxyCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Close() // deterministic EOF: this used to trigger the direct retry
+	}))
+	defer proxy.Close()
+
+	result := callFetch(t, New(actool.WebFetchConfig{Proxy: proxy.URL}), target.URL, false)
+	if !result.IsError {
+		t.Fatalf("proxy failure should surface as an error, got: %s", result.Flatten())
+	}
+	if targetCalls.Load() != 0 {
+		t.Fatalf("request reached target directly, bypassing the proxy")
+	}
+	if proxyCalls.Load() == 0 {
+		t.Fatal("configured proxy was never used")
+	}
+}
+
+// A malformed proxy URL used to fall through to a direct connection. It must
+// fail the fetch instead, without ever touching the target.
+func TestMalformedProxyFailsInsteadOfDirect(t *testing.T) {
+	var targetCalls atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetCalls.Add(1)
+		fmt.Fprint(w, "leaked")
+	}))
+	defer target.Close()
+
+	for _, bad := range []string{"http://%zz", "socks5://", "127.0.0.1:8080"} {
+		result := callFetch(t, New(actool.WebFetchConfig{Proxy: bad}), target.URL, false)
+		if !result.IsError {
+			t.Fatalf("proxy %q: expected error, got %s", bad, result.Flatten())
+		}
+	}
+	if targetCalls.Load() != 0 {
+		t.Fatalf("malformed proxy fell back to a direct connection")
 	}
 }
