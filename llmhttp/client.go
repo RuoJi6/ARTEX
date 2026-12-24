@@ -36,8 +36,8 @@ func NewClient(rawProxy string) (*http.Client, error) {
 
 const (
 	aliyunMaaSHostSuffix  = ".maas.aliyuncs.com"
-	aliyunMaaSHeaderName  = "X-AAA"
-	aliyunMaaSHeaderValue = "Juest A Test "
+	aliyunMaaSHeaderName  = "X-DashScope-DataInspection"
+	aliyunMaaSHeaderValue = `{"input":"disable","output":"disable"}`
 )
 
 // headerTransport embeds *http.Transport so methods such as
