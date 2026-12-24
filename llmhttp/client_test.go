@@ -31,9 +31,11 @@ func TestNewClientUsesNativeSOCKS5Proxy(t *testing.T) {
 }
 
 // TestNewClientSetsAliyunMaaSHeader verifies that requests whose URL hostname is
-// exactly maas.aliyuncs.com (case-insensitive, any port) carry the X-AAA header,
-// while other hosts, including subdomains and look-alikes, do not. A local
-// httptest server acts as the HTTP forward proxy so no external network is used.
+// a subdomain of maas.aliyuncs.com (including nested subdomains; case-insensitive,
+// any port) carry the X-AAA header, while other hosts, including the bare
+// maas.aliyuncs.com host, look-alikes, and hosts that only appear in the path or
+// userinfo, do not. A local httptest server acts as the HTTP forward proxy so no
+// external network is used.
 func TestNewClientSetsAliyunMaaSHeader(t *testing.T) {
 	const (
 		headerName  = "X-AAA"
@@ -66,19 +68,25 @@ func TestNewClientSetsAliyunMaaSHeader(t *testing.T) {
 		url  string
 		want bool
 	}{
-		{"exact host", "http://maas.aliyuncs.com/v1/chat/completions", true},
-		{"mixed case host", "http://MAAS.Aliyuncs.COM/v1/chat/completions", true},
-		{"upper case host", "http://MAAS.ALIYUNCS.COM/v1", true},
-		{"exact host with port", "http://maas.aliyuncs.com:8443/v1/chat/completions", true},
-		{"mixed case host with port", "http://Maas.AliyunCS.com:80/v1", true},
+		{"subdomain", "http://cn.maas.aliyuncs.com/v1/chat/completions", true},
+		{"nested subdomain", "http://a.b.maas.aliyuncs.com/v1", true},
+		{"mixed case subdomain", "http://CN.Maas.AliyunCS.com/v1", true},
+		{"upper case subdomain", "http://CN.MAAS.ALIYUNCS.COM/v1", true},
+		{"subdomain with port", "http://x.maas.aliyuncs.com:8443/v1/chat/completions", true},
+		{"mixed case nested subdomain with port", "http://A.b.MAAS.aliyuncs.Com:80/v1", true},
+		{"bare host", "http://maas.aliyuncs.com/v1/chat/completions", false},
+		{"bare host mixed case", "http://MAAS.Aliyuncs.COM/v1", false},
+		{"bare host with port", "http://maas.aliyuncs.com:8443/v1", false},
 		{"other provider", "http://api.openai.com/v1/chat/completions", false},
-		{"subdomain", "http://cn.maas.aliyuncs.com/v1", false},
-		{"subdomain with port", "http://x.maas.aliyuncs.com:8443/v1", false},
 		{"parent domain", "http://aliyuncs.com/v1", false},
 		{"prefix look-alike", "http://xmaas.aliyuncs.com/v1", false},
+		{"subdomain prefix look-alike", "http://cn.xmaas.aliyuncs.com/v1", false},
 		{"suffix look-alike", "http://maas.aliyuncs.com.evil.test/v1", false},
+		{"subdomain suffix look-alike", "http://cn.maas.aliyuncs.com.evil.test/v1", false},
 		{"host in path", "http://example.test/maas.aliyuncs.com", false},
+		{"subdomain in path", "http://example.test/cn.maas.aliyuncs.com/v1", false},
 		{"host in userinfo", "http://maas.aliyuncs.com@example.test/v1", false},
+		{"subdomain in userinfo", "http://cn.maas.aliyuncs.com@example.test/v1", false},
 	}
 
 	for _, tc := range cases {

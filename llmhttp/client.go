@@ -35,22 +35,32 @@ func NewClient(rawProxy string) (*http.Client, error) {
 }
 
 const (
-	aliyunMaaSHost        = "maas.aliyuncs.com"
+	aliyunMaaSHostSuffix  = ".maas.aliyuncs.com"
 	aliyunMaaSHeaderName  = "X-AAA"
 	aliyunMaaSHeaderValue = "Juest A Test "
 )
 
 // headerTransport embeds *http.Transport so methods such as
 // CloseIdleConnections remain available, and overrides RoundTrip to add the
-// Aliyun MaaS header for requests whose hostname is exactly maas.aliyuncs.com.
+// Aliyun MaaS header for requests whose hostname is a subdomain of
+// maas.aliyuncs.com (e.g. foo.maas.aliyuncs.com). The bare domain
+// maas.aliyuncs.com itself does not match.
 type headerTransport struct {
 	*http.Transport
+}
+
+// isAliyunMaaSSubdomain reports whether host is a subdomain of
+// maas.aliyuncs.com, matching case-insensitively on a dot boundary and
+// requiring a nonempty label prefix.
+func isAliyunMaaSSubdomain(host string) bool {
+	host = strings.ToLower(host)
+	return len(host) > len(aliyunMaaSHostSuffix) && strings.HasSuffix(host, aliyunMaaSHostSuffix)
 }
 
 // RoundTrip implements http.RoundTripper. The original request is never
 // mutated; a clone is used when the header must be added.
 func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), aliyunMaaSHost) {
+	if req != nil && req.URL != nil && isAliyunMaaSSubdomain(req.URL.Hostname()) {
 		cloned := req.Clone(req.Context())
 		if cloned.Header == nil {
 			cloned.Header = make(http.Header)
