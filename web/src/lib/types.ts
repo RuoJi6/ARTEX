@@ -1052,6 +1052,7 @@ export interface Settings {
   proxy_reconnect_max_attempts?: number;
   proxy_reconnect_interval_seconds?: number;
   show_egress_ip?: boolean; // 在顶栏显示直连 / 全局代理出口 IP；默认关闭
+  webfetch_direct_fallback?: boolean; // WebFetch 代理失败时允许直连重试；默认关闭（严格走代理）
   egress_probe_url?: string; // 自定义 IP 探测服务；空=默认公共回显服务
   python_interpreter?: string; // 自定义脚本工具的 python 解释器路径(空=运行时检测)
   workers?: number; // 并发工作 agent 数(默认3)；热更新跟随全局配置的任务
@@ -1096,6 +1097,39 @@ export interface ProxySwitchLog {
   from: string;
   to: string;
   reason: string;
+}
+
+// ---- Clash 订阅（Agent 目标流量的统一出口）----
+
+// ClashNodeView 是订阅里的一个节点。凭据不下发到前端。
+export interface ClashNodeView {
+  key: string;
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+  network: string;
+  tls: boolean;
+  supported: boolean;
+  unsupported?: string;
+  pool_id?: string;
+  enabled: boolean;
+  health?: string;
+  egress_ip?: string;
+  latency_ms?: number;
+  last_error?: string;
+}
+
+export interface ClashSubscriptionState {
+  // url 始终是脱敏后的值（token 已隐去）；留空表示未配置。
+  url: string;
+  enabled: boolean;
+  interval_seconds: number;
+  last_sync?: string;
+  last_error?: string;
+  nodes: ClashNodeView[];
+  total: number;
+  supported: number;
 }
 
 export interface WorkerPool {

@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/webfetch"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -286,9 +287,9 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
-	taskStateMu         sync.Mutex
-	controlMu           *sync.Mutex // Server's admission/task-control mutex, when attached.
-	mu                  sync.RWMutex
+	taskStateMu               sync.Mutex
+	controlMu                 *sync.Mutex // Server's admission/task-control mutex, when attached.
+	mu                        sync.RWMutex
 	tasks                     map[string]*Task
 	workerConfigChanged       func()
 	taskTerminal              func(taskID, status string)
@@ -314,6 +315,8 @@ type Manager struct {
 	proxyPool           *proxyPoolState
 	forwardProxy        *dynamicForwardProxy
 	proxyPoolConfigured atomic.Bool
+	// clashSub 持有 Clash 订阅节点在进程内起的本地代理监听。
+	clashSub *clashSubscriptionRuntime
 }
 
 // SetTaskControlMutex lets lifecycle operations that originate in Manager
@@ -367,6 +370,11 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	// settingWebFetchDirectFallback 控制 WebFetch 在代理失败（EOF/CONNECT 失败/
+	// TLS 或 HTTP2 错配）时是否允许直连重试。默认关：代理是 Agent 流量的统一出口，
+	// 直连会泄露宿主真实 IP、丢失归因并绕过按任务的路由；仅在目标拒绝代理出口 IP
+	// （例如只对国内开放）时显式开启。每次调用读取，开启/关闭即时生效。
+	settingWebFetchDirectFallback = "webfetch_direct_fallback"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -718,6 +726,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	// WebFetch 代理失败时的直连回退开关（默认关 = 严格走代理）。
+	webfetch.SetDirectFallbackEnabled(pg.GetBool(settingWebFetchDirectFallback, false))
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// LLM 轮询与绑定兜底开关（默认关），写入时同步更新内存缓存避免热路径查库。
@@ -748,6 +758,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.globalProxy = strings.TrimSpace(v)
 	}
 	m.initProxyPool()
+	m.initClashSubscription()
+	// 订阅节点的本地监听是进程内资源，重启后全部失效。启动阶段还没有重建，
+	// 此刻留在池里的订阅条目只会指向已关闭的端口，让健康探测集体失败。
+	// 这里先清掉，等 Server 启动后的首次订阅同步重新建立。
+	m.dropStaleClashEntries()
 	if m.traffic != nil {
 		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
@@ -766,6 +781,23 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+// WebFetchDirectFallbackEnabled reports whether a failed proxied WebFetch may
+// retry directly (setting webfetch_direct_fallback; default off).
+func (m *Manager) WebFetchDirectFallbackEnabled() bool {
+	return webfetch.DirectFallbackEnabled()
+}
+
+// SetWebFetchDirectFallback persists and applies the WebFetch direct-fallback
+// toggle. The WebFetch runner reads the flag per call, so no agent rebuild is
+// needed for the change to take effect.
+func (m *Manager) SetWebFetchDirectFallback(on bool) error {
+	if err := m.pg.SetBool(settingWebFetchDirectFallback, on); err != nil {
+		return err
+	}
+	webfetch.SetDirectFallbackEnabled(on)
+	return nil
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
@@ -1255,6 +1287,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 }
 
 func (m *Manager) Close() error {
+	m.closeClashProxies()
 	if m.forwardProxy != nil {
 		_ = m.forwardProxy.Close()
 	}
@@ -2161,6 +2194,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2223,6 +2257,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is

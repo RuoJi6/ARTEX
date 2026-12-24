@@ -233,7 +233,7 @@ build_target() {
   GOOS="$goos" \
   GOARCH="$goarch" \
   go build \
-    -tags embedui \
+    -tags "embedui with_utls" \
     -trimpath \
     -ldflags "-s -w -buildid= -X main.version=${ARTEX_BUILD_VERSION}" \
     -o "$output" \
