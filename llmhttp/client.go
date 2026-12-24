@@ -31,5 +31,32 @@ func NewClient(rawProxy string) (*http.Client, error) {
 			return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", proxyURL.Scheme)
 		}
 	}
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{Transport: &headerTransport{Transport: transport}}, nil
+}
+
+const (
+	aliyunMaaSHost        = "maas.aliyuncs.com"
+	aliyunMaaSHeaderName  = "X-AAA"
+	aliyunMaaSHeaderValue = "Juest A Test "
+)
+
+// headerTransport embeds *http.Transport so methods such as
+// CloseIdleConnections remain available, and overrides RoundTrip to add the
+// Aliyun MaaS header for requests whose hostname is exactly maas.aliyuncs.com.
+type headerTransport struct {
+	*http.Transport
+}
+
+// RoundTrip implements http.RoundTripper. The original request is never
+// mutated; a clone is used when the header must be added.
+func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), aliyunMaaSHost) {
+		cloned := req.Clone(req.Context())
+		if cloned.Header == nil {
+			cloned.Header = make(http.Header)
+		}
+		cloned.Header.Set(aliyunMaaSHeaderName, aliyunMaaSHeaderValue)
+		req = cloned
+	}
+	return t.Transport.RoundTrip(req)
 }
