@@ -143,7 +143,14 @@ func (s *Server) requireBasicAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		// no-store is for HTML and API responses that may carry secrets. Build
+		// output under /_next/static/ is content-hashed and public, so keeping
+		// it cacheable is what makes a reload cheap behind Basic Auth too.
+		if strings.HasPrefix(r.URL.Path, immutablePrefix) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if s.validBasicAuthCookie(r, cfg) {
 			next.ServeHTTP(w, r)
 			return

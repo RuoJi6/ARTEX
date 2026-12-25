@@ -1236,7 +1236,11 @@ func (s *Server) Handler() http.Handler {
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
-	root.Handle("/", s.webuiHandler())
+	// The embedded frontend is compressed on demand and cached by the browser:
+	// build output under /_next/static/ is content-hashed and immutable, HTML
+	// revalidates. Neither is useful for SSE or API responses, which these
+	// middlewares skip.
+	root.Handle("/", staticCacheHeaders(staticCompression(s.webuiHandler())))
 	// /mcp sits outside the Basic Auth gate on purpose: an external MCP client has
 	// one Authorization header and it carries the access token, so it could never
 	// satisfy both. The endpoint authenticates with access tokens only.
