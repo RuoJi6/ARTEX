@@ -1442,13 +1442,39 @@ func (w *hijackedWriteCloser) Close() error                { return w.h.CloseWri
 
 // killProcessGroup sends SIGTERM then SIGKILL to the tracked process group
 // inside containerID so cancelled/timed-out tools never linger.
+// killProcessGroupScript is the in-container program that takes down the whole
+// process tree of an exec that timed out or was cancelled.
+//
+// The first version signalled with `kill -TERM -- -PGID`. debian dash, which is
+// /bin/sh in the sandbox image, rejects that form ("kill: Illegal number: -"),
+// so the script fell through to killing the leader alone: every pipeline child
+// survived, reparented to the container init, and kept burning CPU for hours
+// (17h-long `grep -rho ... .` runs were observed on production nodes).
+//
+// What this script does instead:
+//   - resolves the real process group from `ps` instead of trusting that the
+//     recorded PID is the group id;
+//   - signals with `kill -s SIG -- -PGID`, which dash, bash and busybox ash all
+//     accept, falling back to the single-PID form;
+//   - finishes with a per-process sweep by process group, so members are gone
+//     even when the group signal itself is refused.
+func killProcessGroupScript(pgidFile string) string {
+	return fmt.Sprintf(
+		`if [ -f %[1]q ]; then p=$(cat %[1]q 2>/dev/null); rm -f %[1]q; if [ -n "$p" ]; then `+
+			`g=$(ps -eo pid=,pgid= 2>/dev/null | while read -r a b; do [ "$a" = "$p" ] && { echo "$b"; break; }; done); [ -n "$g" ] || g=$p; `+
+			`kill -s TERM -- -"$g" 2>/dev/null || kill -TERM -- -"$g" 2>/dev/null || kill -s TERM "$p" 2>/dev/null || true; `+
+			`sleep 1; `+
+			`kill -s KILL -- -"$g" 2>/dev/null || kill -TERM -- -"$g" 2>/dev/null || kill -s KILL "$p" 2>/dev/null || true; `+
+			`ps -eo pid=,pgid= 2>/dev/null | while read -r a b; do [ "$b" = "$g" ] && kill -s KILL "$a" 2>/dev/null; done; `+
+			`fi; fi; true`,
+		pgidFile,
+	)
+}
+
 func (m *Manager) killProcessGroup(containerID, pgidFile string) {
 	kctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	script := fmt.Sprintf(
-		`if [ -f %q ]; then p=$(cat %q 2>/dev/null); rm -f %q; if [ -n "$p" ]; then kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true; sleep 1; kill -KILL -- -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true; fi; fi`,
-		pgidFile, pgidFile, pgidFile,
-	)
+	script := killProcessGroupScript(pgidFile)
 	execID, err := m.docker.ExecCreate(kctx, containerID, dockerExecCreateReq{
 		AttachStdout: true,
 		AttachStderr: true,
@@ -1456,10 +1482,12 @@ func (m *Manager) killProcessGroup(containerID, pgidFile string) {
 		User:         m.Config().User,
 	})
 	if err != nil {
+		log.Printf("[sandbox] 超时清理失败（无法创建 kill exec）：%v", err)
 		return
 	}
 	s, err := m.docker.ExecStartStream(kctx, execID)
 	if err != nil {
+		log.Printf("[sandbox] 超时清理失败（无法启动 kill exec）：%v", err)
 		return
 	}
 	defer s.Close()
