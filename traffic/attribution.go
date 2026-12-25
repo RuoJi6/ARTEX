@@ -11,6 +11,7 @@ import (
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
+
 // SourceIdentity identifies which sandbox container / task / chat / intent
 // originated a proxied request (#218 Phase 2).
 type SourceIdentity struct {
