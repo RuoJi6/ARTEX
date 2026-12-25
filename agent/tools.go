@@ -286,6 +286,9 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 func intp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
+func boolp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
 func idp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
@@ -2007,20 +2010,22 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 			"已自动排除你自己这条意图的步骤（那些本就在你上下文里）。"+
 			"只返回命中步骤的摘要(summary≤100字)，每条带 intent_id；据此再用 get_worker_trace(intent_id, step_ids=[...]) 取完整内容。",
 		obj(map[string]any{
-			"q":     str("关键字（在所有 work 步骤的摘要+完整输出里搜）"),
-			"limit": intp("返回上限，默认 100（可选）"),
+			"q":      str("关键字（默认只搜所有 work 步骤的摘要；detail=true 时连完整输出一起搜）"),
+			"limit":  intp("返回上限，默认 100（可选）"),
+			"detail": boolp("是否连步骤的完整输出一起搜。默认 false（毫秒级）；true 会扫描本任务所有 worker 步骤的完整输出，单次可达数十秒，只在摘要搜不到时使用"),
 		}, "q"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				Q     string `json:"q"`
-				Limit int    `json:"limit"`
+				Q      string `json:"q"`
+				Limit  int    `json:"limit"`
+				Detail bool   `json:"detail"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Q) == "" {
 				return actool.Errorf("q 必填"), nil
 			}
 			// 排除调用者自身这条意图的步骤（worker 的自有 trace 已在其上下文里）。
-			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit)
+			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit, a.Detail)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

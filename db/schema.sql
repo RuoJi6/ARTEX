@@ -342,6 +342,25 @@ CREATE INDEX IF NOT EXISTS idx_act_result_usage ON activity(exploration_id)
     INCLUDE (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
     WHERE kind='result';
 CREATE INDEX IF NOT EXISTS idx_act_latest ON activity(exploration_id, created_at DESC);
+-- Cross-work trace search (search_all_worker_traces) filters activity.summary with
+-- ILIKE '%q%'. Without a trigram index that is a full scan of the exploration's
+-- activity, TOAST decompression included: 15-28 s and 0.5-1.4 GB read per call on
+-- production nodes. pg_trgm needs superuser, so the extension is created when the
+-- connection may and the index only when it exists; installs that cannot create it
+-- keep the sequential scan. Existing installs should build the index CONCURRENTLY
+-- before upgrading, otherwise the first startup builds it while holding a write
+-- lock on activity.
+DO $$
+BEGIN
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'pg_trgm not enabled (needs superuser): activity summary search stays a sequential scan';
+  END;
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+    CREATE INDEX IF NOT EXISTS idx_activity_summary_trgm ON activity USING gin (summary gin_trgm_ops);
+  END IF;
+END $$;
 
 -- main_sessions records the resettable main-agent conversation segments of a task.
 -- Segment 0 (the original session) is implicit and never stored; this table holds

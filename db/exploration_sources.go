@@ -287,7 +287,9 @@ func (s *ExplorationStore) ActivityDetailWithSources(id int64) (string, error) {
 // by get_worker_trace. A node id resolves to at most one exploration because
 // exploration node ids are global.
 func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string, limit int) ([]Activity, error) {
-	acts, err := s.ActivityTraceSearch(&nodeID, q, limit)
+	// A node-scoped search is bounded by one intent's steps, so matching the
+	// full output stays affordable here.
+	acts, err := s.ActivityTraceSearch(&nodeID, q, limit, true)
 	if err != nil || len(acts) > 0 {
 		return acts, err
 	}
@@ -317,11 +319,11 @@ func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string
 // ActivityTraceSearchAllWithSources searches local worker traces plus every
 // direct source. The local owner is excluded only from the current exploration;
 // inherited traces are immutable historical context.
-func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int, detail bool) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit)
+	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit, detail)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +332,7 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit)
+		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit, detail)
 		if err != nil {
 			return nil, err
 		}
