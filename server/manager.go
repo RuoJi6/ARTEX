@@ -119,6 +119,9 @@ type taskLifecycleState struct {
 	CompletedAt         int64
 	FirstRunAt          int64
 	DeadlineAt          int64
+	NoResultSeconds     int
+	NoResultMinFindings int
+	NoResultMinSeverity string
 	NoResultBaseSeconds int64
 	NoResultCheckedAt   int64
 	StopReason          string
@@ -156,6 +159,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompletedAt:         t.CompletedAt,
 		FirstRunAt:          t.FirstRunAt,
 		DeadlineAt:          t.DeadlineAt,
+		NoResultSeconds: t.NoResultSeconds, NoResultMinFindings: t.NoResultMinFindings, NoResultMinSeverity: t.NoResultMinSeverity,
 		NoResultBaseSeconds: t.NoResultBaseSeconds, NoResultCheckedAt: t.NoResultCheckedAt, StopReason: t.StopReason,
 		ActiveRunSeconds:    t.ActiveRunSeconds,
 		RunSegmentStartedAt: t.RunSegmentStartedAt,
@@ -193,6 +197,9 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompletedAt = state.CompletedAt
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
+	t.NoResultSeconds = state.NoResultSeconds
+	t.NoResultMinFindings = state.NoResultMinFindings
+	t.NoResultMinSeverity = state.NoResultMinSeverity
 	t.NoResultBaseSeconds = state.NoResultBaseSeconds
 	t.NoResultCheckedAt = state.NoResultCheckedAt
 	t.StopReason = state.StopReason
