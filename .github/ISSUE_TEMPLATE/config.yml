@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/RuoJi6/ARTEX/security/advisories/new
+    about: Do not open a public issue for a vulnerability; report it privately.
