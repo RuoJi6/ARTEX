@@ -189,6 +189,12 @@ type Traffic struct {
 	udpPolicy        string
 	dnsUpstream      string
 	storeErrorTraffic atomic.Bool
+	// captureOff mirrors the traffic_capture switch for the transparent gateway:
+	// when set, sniffed HTTP/TLS flows are relayed at L4 instead of being fed to
+	// the MITM recorder, so the exchange + full-text index stay untouched (#270).
+	// Stored inverted so the zero value keeps recording, matching the behavior
+	// of a Traffic built without the switch (tests, embedded gateway).
+	captureOff       atomic.Bool
 	ssrfCfg          *SSRFGuardConfig
 	dnsCache         *dnsReverseCache
 	nfWrites         atomic.Int64

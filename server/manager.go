@@ -720,6 +720,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
 	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	if m.traffic != nil {
+		// Keep the gateway path in step with the persisted switch across restarts.
+		m.traffic.SetCaptureEnabled(m.trafficOn)
+	}
 	// LLM 录制开关（默认关）。录制器每次调用时读取此标志。
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// LLM 轮询与绑定兜底开关（默认关），写入时同步更新内存缓存避免热路径查库。
@@ -779,6 +783,11 @@ func (m *Manager) SetTrafficEnabled(on bool) error {
 	m.mu.Lock()
 	m.trafficOn = on
 	m.mu.Unlock()
+	// The transparent gateway records HTTP/TLS through the MITM proxy, so it has
+	// to honor the same switch: off means L4 relay only, no exchange/FTS writes.
+	if m.traffic != nil {
+		m.traffic.SetCaptureEnabled(on)
+	}
 	// Inject (on) or strip (off) the recording proxy + CA on the browser MCP so
 	// Playwright routes through the MITM. Must run after the flag flip above, since
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),

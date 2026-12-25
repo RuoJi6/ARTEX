@@ -58,6 +58,11 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 		DNSUpstream:       gs.DNSUpstream,
 		StoreErrorTraffic: gs.StoreErrorTraffic,
 	}
+	// The transparent gateway records HTTP/TLS through the MITM proxy, so it must
+	// honor the traffic-capture switch: when off it relays at L4 only, and the
+	// exchange + full-text index stop filling up (#270).
+	captureOn := s.m.TrafficEnabled()
+	snap.CaptureEnabled = &captureOn
 
 	if s.m.traffic != nil {
 		if ssrf := s.m.traffic.SSRFGuardConfigSnapshot(); ssrf != nil && ssrf.Enabled {

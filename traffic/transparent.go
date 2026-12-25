@@ -65,6 +65,10 @@ type TransparentBackend interface {
 	UDPPolicy() string
 	DNSUpstream() string
 	GatewayToken() string
+	// CaptureEnabled reports whether HTTP/TLS flows should be handed to the
+	// recording MITM proxy. When false the gateway still relays them at L4 (and
+	// records net flows), but nothing is written to the exchange/full-text index.
+	CaptureEnabled() bool
 }
 
 // TransparentConfig configures the transparent TCP / DNS / UDP listeners.
@@ -352,8 +356,10 @@ func (g *TransparentGateway) HandleTCPConn(rawConn net.Conn) {
 	// Always pass the real transport destination (dstIPStr:origPort) separately from
 	// the logical host (SNI/Host) so go-mitmproxy dials the exact original IP:port
 	// without re-resolving Host/SNI via DNS or dropping non-standard ports (#288).
+	// Only when capture is enabled: with the capture switch off the flow is relayed
+	// at L4 below instead, so nothing reaches the recording index (#270).
 	mitmAddr := strings.TrimSpace(g.cfg.MITMProxyAddr)
-	if mitmAddr != "" {
+	if mitmAddr != "" && g.backend.CaptureEnabled() {
 		if sniff.Proto == ProtoHTTP {
 			g.forwardHTTPToMITM(conn, mitmAddr, dstIPStr, origPort, src)
 			return
@@ -1414,6 +1420,13 @@ func (b LocalTransparentBackend) GatewayToken() string {
 	return b.T.GatewayToken()
 }
 
+func (b LocalTransparentBackend) CaptureEnabled() bool {
+	if b.T == nil {
+		return true
+	}
+	return b.T.CaptureEnabled()
+}
+
 // Exported helpers on *Traffic for gateway/server policy sync.
 
 func (t *Traffic) SetGatewayToken(token string) {
@@ -1474,6 +1487,24 @@ func (t *Traffic) StoreErrorTraffic() bool {
 		return false
 	}
 	return t.storeErrorTraffic.Load()
+}
+
+// SetCaptureEnabled mirrors the traffic_capture switch into the gateway path.
+// Never called means enabled, so every existing caller keeps recording.
+func (t *Traffic) SetCaptureEnabled(enabled bool) {
+	if t == nil {
+		return
+	}
+	t.captureOff.Store(!enabled)
+}
+
+// CaptureEnabled reports whether the transparent gateway should still hand
+// sniffed HTTP/TLS flows to the recording MITM proxy (#270).
+func (t *Traffic) CaptureEnabled() bool {
+	if t == nil {
+		return true
+	}
+	return !t.captureOff.Load()
 }
 
 // PassthroughHosts returns the list of hostnames currently downgraded to L4 passthrough.

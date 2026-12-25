@@ -43,6 +43,11 @@ type GatewayPolicySnapshot struct {
 	UDPPolicy         string                             `json:"udp_policy"`
 	DNSUpstream       string                             `json:"dns_upstream,omitempty"`
 	StoreErrorTraffic bool                               `json:"store_error_traffic"`
+	// CaptureEnabled mirrors the traffic_capture switch. False tells the
+	// gateway to relay sniffed HTTP/TLS at L4 instead of feeding them to the
+	// recording MITM proxy, so the exchange + full-text index stop growing (#270).
+	// A pointer keeps an older control plane (field absent) on the enabled default.
+	CaptureEnabled *bool `json:"capture_enabled,omitempty"`
 }
 
 // GatewayEventBatch is posted by artex-gateway to POST /api/internal/gateway/events.
@@ -67,6 +72,7 @@ type RemotePolicyState struct {
 	udpPolicy        string
 	dnsUpstream      string
 	storeErrorTraffic bool
+	captureOff        bool
 	dnsCache         *dnsReverseCache
 	gatewayToken     string
 	onNetFlow        func(NetFlowRecord)
@@ -174,6 +180,7 @@ func (s *RemotePolicyState) Apply(snap GatewayPolicySnapshot) {
 	s.udpPolicy = NormalizeUDPPolicy(snap.UDPPolicy)
 	s.dnsUpstream = strings.TrimSpace(snap.DNSUpstream)
 	s.storeErrorTraffic = snap.StoreErrorTraffic
+	s.captureOff = snap.CaptureEnabled != nil && !*snap.CaptureEnabled
 	s.mu.Unlock()
 }
 
@@ -295,6 +302,14 @@ func (s *RemotePolicyState) StoreErrorTraffic() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.storeErrorTraffic
+}
+
+// CaptureEnabled reports whether the gateway should still MITM sniffed
+// HTTP/TLS into the recording proxy (the traffic_capture switch, #270).
+func (s *RemotePolicyState) CaptureEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.captureOff
 }
 
 func (s *RemotePolicyState) GatewayToken() string {
