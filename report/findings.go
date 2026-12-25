@@ -151,23 +151,32 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:end]
 }
 
-// FindingFilename 为「一漏洞一文件」生成安全的 .md 文件名,形如
-// `critical_SQL注入_#123.md`。去掉路径分隔符与控制字符,避免 zip 内非法路径。
+// FindingFilename 为「一漏洞一文件」生成安全的 .md 文件名：
+//   - 普通漏洞：`high_#13_JeecgBoot_3.9.6_图片抓取SSRF漏洞.md`
+//   - 归并漏洞：`high_case12_JeecgBoot_3.9.6_图片抓取SSRF漏洞.md`
+//
+// 前缀（严重度 + ID）固定在最前且永不被截断；仅对标题部分做 UTF-8 安全字节截断，
+// 保证与系统展示标题对齐且不会产生非法 UTF-8 或 zip slip 路径。
 func FindingFilename(f *db.DBFinding) string {
-	sev := nz(f.Severity, "info")
-	title := findingTitle(f)
-	name := fmt.Sprintf("%s_%s_#%d", sev, title, f.ID)
+	sev := strings.Trim(unsafeFilenameChars.ReplaceAllString(nz(f.Severity, "info"), "_"), "._")
+	if sev == "" {
+		sev = "info"
+	}
+	prefix := fmt.Sprintf("%s_#%d", sev, f.ID)
 	if f.ExportCaseID > 0 {
-		name = fmt.Sprintf("case_%d_%s_%s", f.ExportCaseID, sev, title)
+		prefix = fmt.Sprintf("%s_case%d", sev, f.ExportCaseID)
 	}
-	name = unsafeFilenameChars.ReplaceAllString(name, "_")
-	name = strings.Trim(name, "._")
-	if len(name) > 120 {
-		name = truncateUTF8Bytes(name, 120)
-		name = strings.Trim(name, "._")
+	title := unsafeFilenameChars.ReplaceAllString(findingTitle(f), "_")
+	title = strings.Trim(title, "._")
+	const maxStemBytes = 120
+	if budget := maxStemBytes - len(prefix) - 1; budget > 0 {
+		title = strings.Trim(truncateUTF8Bytes(title, budget), "._")
+	} else {
+		title = ""
 	}
-	if name == "" {
-		name = fmt.Sprintf("finding_%d", f.ID)
+	name := prefix
+	if title != "" {
+		name = prefix + "_" + title
 	}
 	// 防御性:再剥一层路径,杜绝 zip slip。
 	name = path.Base(name)

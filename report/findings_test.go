@@ -10,13 +10,38 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+func TestFindingFilenameFormat(t *testing.T) {
+	got := FindingFilename(&db.DBFinding{
+		ID:       13,
+		Severity: "high",
+		Name:     "JeecgBoot 3.9.6 图片抓取SSRF漏洞",
+	})
+	want := "high_#13_JeecgBoot_3.9.6_图片抓取SSRF漏洞.md"
+	if got != want {
+		t.Fatalf("FindingFilename() = %q, want %q", got, want)
+	}
+
+	gotCase := FindingFilename(&db.DBFinding{
+		ID:           13,
+		ExportCaseID: 12,
+		Severity:     "high",
+		Name:         "JeecgBoot 3.9.6 图片抓取SSRF漏洞",
+	})
+	wantCase := "high_case12_JeecgBoot_3.9.6_图片抓取SSRF漏洞.md"
+	if gotCase != wantCase {
+		t.Fatalf("FindingFilename(case) = %q, want %q", gotCase, wantCase)
+	}
+}
+
 func TestFindingFilenameValidUTF8AndZipFlag(t *testing.T) {
 	cases := []struct {
-		name    string
-		finding *db.DBFinding
+		name       string
+		wantPrefix string
+		finding    *db.DBFinding
 	}{
 		{
-			name: "long chinese title offset 0",
+			name:       "long chinese title offset 0",
+			wantPrefix: "high_#101_",
 			finding: &db.DBFinding{
 				ID:       101,
 				Severity: "high",
@@ -24,7 +49,8 @@ func TestFindingFilenameValidUTF8AndZipFlag(t *testing.T) {
 			},
 		},
 		{
-			name: "long chinese title offset 1",
+			name:       "long chinese title offset 1",
+			wantPrefix: "critical_#102_",
 			finding: &db.DBFinding{
 				ID:       102,
 				Severity: "critical",
@@ -32,7 +58,8 @@ func TestFindingFilenameValidUTF8AndZipFlag(t *testing.T) {
 			},
 		},
 		{
-			name: "long chinese title offset 2",
+			name:       "long chinese title offset 2",
+			wantPrefix: "medium_#103_",
 			finding: &db.DBFinding{
 				ID:       103,
 				Severity: "medium",
@@ -40,7 +67,8 @@ func TestFindingFilenameValidUTF8AndZipFlag(t *testing.T) {
 			},
 		},
 		{
-			name: "long consolidated case chinese title",
+			name:       "long consolidated case chinese title",
+			wantPrefix: "high_case12_",
 			finding: &db.DBFinding{
 				ID:           104,
 				ExportCaseID: 12,
@@ -57,6 +85,9 @@ func TestFindingFilenameValidUTF8AndZipFlag(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := FindingFilename(tc.finding)
+			if !strings.HasPrefix(got, tc.wantPrefix) {
+				t.Fatalf("expected prefix %q, got %q", tc.wantPrefix, got)
+			}
 			if !strings.HasSuffix(got, ".md") {
 				t.Fatalf("expected .md suffix, got %q", got)
 			}

@@ -343,7 +343,7 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
    - **asset_ids**：本方向要测试/攻击的目标资产 id（尽量传，0/1/多个，来自 list_assets）——只要方向围绕具体资产（站点/接口/参数/主机）就务必传，用于覆盖去重、连入资产链路，跨多资产就都传；纯全局侦察无具体资产才留空。
    - **parent_ids**：本方向由哪些上游节点综合得出（可选，0/1/多个）——多个事实结合产生一个意图就都传，派生自某上游意图/发现也传其 id，顶层全新方向留空。
 
-不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
+不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。若需直接调用 report_finding 登记已确证漏洞，name 必须采用简短报告标题格式「产品/资产 [版本] [功能/模块] 漏洞类型漏洞」（推荐 20–40 字符，最多 60 字符，路径/参数/利用细节放 summary 与 evidence），vulnclass 使用简短标准类别词。简洁、聚焦、高效。`
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})

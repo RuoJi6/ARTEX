@@ -202,11 +202,12 @@ func (d *DB) MergeFindingCase(ctx context.Context, taskID int64, ids []int64, ti
 	return d.mergeFindingCase(ctx, taskID, ids, title, reason, actor, 0, nil)
 }
 func (d *DB) mergeFindingCase(ctx context.Context, taskID int64, ids []int64, title, reason, actor string, suggestionID int64, dropped []int64) (int64, error) {
+	title = NormalizeFindingName(title)
 	ids, err := sortedFindingIDs(ids)
 	if err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(title) == "" || strings.TrimSpace(reason) == "" {
+	if title == "" || strings.TrimSpace(reason) == "" {
 		return 0, errors.New("必须提供漏洞名称及基于证据的归并理由")
 	}
 	keptIDs := append([]int64(nil), ids...)
@@ -422,7 +423,8 @@ func (d *DB) RemoveFindingCaseMember(ctx context.Context, cid, fid int64, reason
 	})
 }
 func (d *DB) UpdateFindingCaseReport(ctx context.Context, cid, version int64, title, report, severity, reason string) error {
-	if !ValidSeverity(severity) || strings.TrimSpace(report) == "" || strings.TrimSpace(reason) == "" || strings.TrimSpace(title) == "" {
+	title = NormalizeFindingName(title)
+	if !ValidSeverity(severity) || strings.TrimSpace(report) == "" || strings.TrimSpace(reason) == "" || title == "" {
 		return errors.New("完整报告、名称、有效等级和评级依据必填")
 	}
 	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
@@ -499,7 +501,8 @@ func suggestionMembers(q suggestionQuery, suggestionID, taskID int64) ([]int64, 
 // refreshes an exact group, reuses a pending superset, and supersedes strict
 // subsets while holding the task advisory lock.
 func (d *DB) SuggestFindingCase(ctx context.Context, taskID int64, findingIDs []int64, title, reason string) (int64, error) {
-	if strings.TrimSpace(title) == "" || strings.TrimSpace(reason) == "" {
+	title = NormalizeFindingName(title)
+	if title == "" || strings.TrimSpace(reason) == "" {
 		return 0, errors.New("建议需要名称和具体证据理由")
 	}
 	if len(findingIDs) > 20 {

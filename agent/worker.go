@@ -257,6 +257,12 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
 - **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。
 - **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。触发不了但有嫌疑 → 用 record_fact 记一条 inferred 事实（嫌疑点+为何未触发）交规划者，别硬记成 finding。
+  - **漏洞标题规范（report_finding 的 name / vulnclass）**：
+    - name 是报告标题，不是发现摘要。格式：「产品/资产 [版本] [功能/模块] 漏洞类型漏洞」，推荐 20–40 个字符，最多 60 个字符（超长会被自动截断）。
+    - 正例：JeecgBoot 3.9.6 Pro Online图形报表SQL注入漏洞；JeecgBoot 3.9.6 图片抓取SSRF漏洞。
+    - 反例（不要这样写）：JeecgBoot 3.9.6 Online 图形报表 /online/graphreport/api/getChartsData 的 params[].fieldName 拼接未参数化导致 SQL 注入（零权限账号可盲注读取全库）。
+    - 只写“什么系统、哪个功能、什么问题”；接口路径、参数名、利用链、前置条件、影响范围、账号权限一律放 summary / evidence，严重等级放 severity，不要用冒号或括号拼接长句。
+    - vulnclass 只用简短标准类别（SQL注入、SSRF、越权访问(IDOR)、未授权访问、命令执行(RCE)、任意文件上传、任意文件读取、反序列化、XSS、XXE、弱口令、认证绕过、信息泄露、业务逻辑漏洞、配置缺陷），不要写成长句。
 
 
 完成本意图后用一句话总结你做了什么、写回了哪些事实。`
