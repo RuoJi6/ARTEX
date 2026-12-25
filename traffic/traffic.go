@@ -1954,11 +1954,15 @@ type stagedTrafficPath struct {
 }
 
 type hostDeleteStageJournal struct {
-	Version   int                   `json:"version"`
-	ArchiveID int64                 `json:"archive_id,omitempty"`
-	TaskID    int64                 `json:"task_id,omitempty"`
-	Hosts     []string              `json:"hosts,omitempty"`
-	Moves     []hostDeleteStageMove `json:"moves"`
+	Version   int   `json:"version"`
+	ArchiveID int64 `json:"archive_id,omitempty"`
+	TaskID    int64 `json:"task_id,omitempty"`
+	// Cutoff is the second boundary for deferred task cleanup: only rows whose
+	// ts is older than Cutoff belong to the deleted task. Later rows may come
+	// from another task that starts using the same host after the delete.
+	Cutoff int64                 `json:"cutoff,omitempty"`
+	Hosts  []string              `json:"hosts,omitempty"`
+	Moves  []hostDeleteStageMove `json:"moves"`
 }
 
 type hostDeleteStageMove struct {
@@ -1975,10 +1979,10 @@ const hostDeleteStageJournalName = "journal.json"
 // directories, so anything under _delete_staging is already out of the live set).
 // An empty stageDir is returned when there was nothing to stage.
 func (t *Traffic) stageTrees(dirs []string) (stageDir string, moves []stagedTrafficPath, err error) {
-	return t.stageTreesForArchive(dirs, nil, 0, 0)
+	return t.stageTreesForArchive(dirs, nil, 0, 0, 0)
 }
 
-func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID int64) (stageDir string, moves []stagedTrafficPath, err error) {
+func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID, cutoff int64) (stageDir string, moves []stagedTrafficPath, err error) {
 	seen := make(map[string]struct{}, len(dirs))
 	planned := make([]stagedTrafficPath, 0, len(dirs))
 	for _, source := range dirs {
@@ -2009,7 +2013,7 @@ func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID i
 	if stageDir, err = os.MkdirTemp(parent, "hosts-"); err != nil {
 		return "", nil, fmt.Errorf("创建流量暂存目录: %w", err)
 	}
-	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Hosts: uniqueHosts}
+	journal := hostDeleteStageJournal{Version: 1, ArchiveID: archiveID, TaskID: taskID, Cutoff: cutoff, Hosts: uniqueHosts}
 	for i := range planned {
 		planned[i].staged = filepath.Join(stageDir, fmt.Sprintf("%d-%s", i, filepath.Base(planned[i].source)))
 		journal.Moves = append(journal.Moves, hostDeleteStageMove{Source: planned[i].source, Staged: planned[i].staged})
@@ -2119,6 +2123,10 @@ type HostDeleteStage struct {
 	stageDir string
 	moves    []stagedTrafficPath
 	deleted  int64
+	hosts    []string
+	cutoff   int64
+	deferred bool
+	started  bool
 	done     bool
 }
 
@@ -2192,10 +2200,74 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		stage.deleted += n
 	}
 
-	stage.stageDir, stage.moves, err = t.stageTreesForArchive(legacy, unique, archiveID, taskID)
+	stage.stageDir, stage.moves, err = t.stageTreesForArchive(legacy, unique, archiveID, taskID, 0)
 	if err != nil {
 		return fail(err)
 	}
+	return stage, nil
+}
+
+// StageDeleteHostsForTask prepares the traffic side of a task deletion without
+// doing the expensive SQLite delete under PostgreSQL's table locks. It snapshots
+// the exchange rows that belong to this deletion with a time cutoff, moves legacy
+// host trees into the staging directory, and returns immediately. The caller
+// starts the actual row deletion with StartBackground (or Commit) only after the
+// PostgreSQL transaction commits; Rollback restores the staged trees and leaves
+// the SQLite rows untouched.
+//
+// Holding wmu across the next second boundary matters because exchanges.ts has
+// second resolution: all existing rows have ts < cutoff, and every record written
+// after wmu is released has ts >= cutoff, so a later task reusing the same host
+// cannot lose its new traffic.
+func (t *Traffic) StageDeleteHostsForTask(hosts []string, taskID int64) (*HostDeleteStage, error) {
+	if taskID <= 0 {
+		return nil, errors.New("task id must be positive")
+	}
+	t.wmu.Lock()
+	stage := &HostDeleteStage{traffic: t, deferred: true}
+	abort := func(cause error) (*HostDeleteStage, error) {
+		t.wmu.Unlock()
+		stage.done = true
+		return nil, cause
+	}
+
+	unique := uniqueArchiveHosts(hosts)
+	if len(unique) == 0 {
+		stage.done = true
+		t.wmu.Unlock()
+		return stage, nil
+	}
+	legacy := make([]string, 0, len(unique))
+	for _, h := range unique {
+		legacy = append(legacy, filepath.Join(t.dir, sanitize(h)))
+	}
+	cutoff := time.Now().Unix() + 1
+	stageDir, moves, err := t.stageTreesForArchive(legacy, unique, 0, taskID, cutoff)
+	if err != nil {
+		if restoreErr := restoreTrees(stageDir, moves); restoreErr != nil {
+			err = errors.Join(err, restoreErr)
+		}
+		return abort(err)
+	}
+	stage.stageDir, stage.moves = stageDir, moves
+	stage.hosts, stage.cutoff = unique, cutoff
+
+	for _, h := range unique {
+		var n int64
+		if err := t.db.QueryRow(`SELECT COUNT(*) FROM exchanges WHERE host=? AND COALESCE(ts,0)<?`, h, cutoff).Scan(&n); err != nil {
+			restoreErr := restoreTrees(stageDir, moves)
+			return abort(errors.Join(err, restoreErr))
+		}
+		stage.deleted += n
+	}
+	for time.Now().Unix() < cutoff {
+		if d := time.Until(time.Unix(cutoff, 0)); d > 0 {
+			time.Sleep(d)
+		} else {
+			break
+		}
+	}
+	t.wmu.Unlock()
 	return stage, nil
 }
 
@@ -2261,7 +2333,8 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			continue
 		}
 		committed := false
-		if journal.ArchiveID > 0 {
+		switch {
+		case journal.ArchiveID > 0:
 			if archiveCommitted == nil {
 				errs = append(errs, fmt.Errorf("流量归档 %d 无状态解析器", journal.ArchiveID))
 				continue
@@ -2271,7 +2344,17 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 				errs = append(errs, err)
 				continue
 			}
-		} else if len(journal.Hosts) > 0 {
+		case journal.TaskID > 0:
+			if archiveCommitted == nil {
+				errs = append(errs, fmt.Errorf("流量删除任务 %d 无状态解析器", journal.TaskID))
+				continue
+			}
+			committed, err = archiveCommitted(0, journal.TaskID)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		case len(journal.Hosts) > 0:
 			committed, err = t.hostsHaveNoExchanges(journal.Hosts)
 			if err != nil {
 				errs = append(errs, err)
@@ -2284,7 +2367,7 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			}
 			continue
 		}
-		if err := t.deleteArchivedHosts(journal.Hosts); err != nil {
+		if err := t.deleteArchivedHosts(journal.Hosts, journal.Cutoff); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -2316,14 +2399,18 @@ func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 	return true, nil
 }
 
-func (t *Traffic) deleteArchivedHosts(hosts []string) error {
+func (t *Traffic) deleteArchivedHosts(hosts []string, cutoff int64) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	for _, host := range hosts {
-		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+		if cutoff > 0 {
+			if _, err := t.deleteWhere(tx, `host=? AND COALESCE(ts,0)<?`, host, cutoff); err != nil {
+				return err
+			}
+		} else if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
 			return err
 		}
 	}
@@ -2345,8 +2432,13 @@ func pathWithin(root, candidate string) bool {
 
 // Rollback discards the staged deletion, leaving the traffic store untouched.
 func (s *HostDeleteStage) Rollback() error {
-	if s == nil || s.done {
+	if s == nil || s.done || s.started {
 		return nil
+	}
+	if s.deferred {
+		err := restoreTrees(s.stageDir, s.moves)
+		s.done = true
+		return err
 	}
 	return s.rollbackLocked()
 }
@@ -2375,6 +2467,13 @@ func (s *HostDeleteStage) Commit() error {
 	if s == nil || s.done {
 		return nil
 	}
+	if s.deferred {
+		if s.started {
+			return nil
+		}
+		s.started = true
+		return s.finishDeferred()
+	}
 	if err := s.tx.Commit(); err != nil {
 		// A failed SQLite commit normally rolls the transaction back. Restore the
 		// trees so the traffic store remains internally consistent and recoverable.
@@ -2395,6 +2494,106 @@ func (s *HostDeleteStage) Commit() error {
 	s.done = true
 	s.traffic.wmu.Unlock()
 	return errors.Join(errs...)
+}
+
+// StartBackground finishes a deferred task cleanup after PostgreSQL committed.
+// It returns immediately; row deletion runs in small batches that release the
+// traffic write lock between them, so recording and the HTTP delete response are
+// not held hostage by a multi-minute SQLite transaction.
+func (s *HostDeleteStage) StartBackground() error {
+	if s == nil || s.done {
+		return nil
+	}
+	if !s.deferred {
+		return s.Commit()
+	}
+	if s.started {
+		return nil
+	}
+	s.started = true
+	s.traffic.reaping.Go(func() {
+		if err := s.finishDeferred(); err != nil {
+			log.Printf("[traffic] 任务流量后台清理未完成（暂存日志保留在 %s）：%v", s.stageDir, err)
+		}
+	})
+	return nil
+}
+
+const trafficDeleteBatchSize = 128
+
+const stagedHostExchangePred = `host=? AND COALESCE(ts,0)<? ORDER BY rowid LIMIT ?`
+
+func (s *HostDeleteStage) finishDeferred() (err error) {
+	defer func() { s.done = true }()
+	t := s.traffic
+	for _, host := range s.hosts {
+		for {
+			if t.stopping() {
+				// Keep the journal and staged trees for startup recovery.
+				return nil
+			}
+			n, err := t.deleteHostBatch(host, s.cutoff, trafficDeleteBatchSize)
+			if err != nil {
+				if t.stopping() {
+					return nil
+				}
+				return err
+			}
+			if n == 0 {
+				break
+			}
+		}
+	}
+	if s.stageDir != "" {
+		if err := os.RemoveAll(s.stageDir); err != nil {
+			return fmt.Errorf("remove traffic stage: %w", err)
+		}
+	}
+	t.reclaim()
+	t.wmu.Lock()
+	gcErr := t.gcBlobs()
+	t.wmu.Unlock()
+	if gcErr != nil {
+		return fmt.Errorf("回收流量 blob: %w", gcErr)
+	}
+	return nil
+}
+
+// deleteHostBatch deletes one bounded batch of pre-cutoff exchanges for a host.
+// Each statement uses the same predicate and rowid order inside one transaction,
+// so the four tables always refer to the same row set.
+func (t *Traffic) deleteHostBatch(host string, cutoff int64, limit int) (int64, error) {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	if t.stopping() {
+		return 0, errors.New("traffic store is closing")
+	}
+	tx, err := t.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	const bodyPred = `SELECT id FROM exchanges WHERE host=? AND COALESCE(ts,0)<? ORDER BY rowid LIMIT ?`
+	if t.fts {
+		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+stagedHostExchangePred+`)`, host, cutoff, limit); err != nil {
+			return 0, fmt.Errorf("删除全文索引: %w", err)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (`+bodyPred+`)`, host, cutoff, limit); err != nil {
+		return 0, fmt.Errorf("删除正文: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id IN (`+bodyPred+`)`, host, cutoff, limit); err != nil {
+		return 0, fmt.Errorf("删除 blob 引用: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM exchanges WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+stagedHostExchangePred+`)`, host, cutoff, limit)
+	if err != nil {
+		return 0, fmt.Errorf("删除索引行: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交流量删除批次: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // indexBytes is the index's real footprint on disk: the database plus its

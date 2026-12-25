@@ -2229,9 +2229,10 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
-// task's asset rows. Files are staged before the database operation; traffic is
-// staged while PostgreSQL excludes asset/anchor writers. Both are restored on a
-// database failure and purged only after its commit.
+// task's asset rows. Files are staged before the database operation; traffic
+// trees and a time cutoff are staged while PostgreSQL excludes asset/anchor
+// writers, and the expensive SQLite row deletion runs in the background only
+// after PostgreSQL commits. Both are restored on a database failure.
 func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
 	result := DeleteTaskResult{Deleted: id}
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -2263,7 +2264,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 			if len(p.TrafficHosts) == 0 {
 				return nil
 			}
-			trafficStage, err = m.traffic.StageDeleteHostsExact(p.TrafficHosts)
+			trafficStage, err = m.traffic.StageDeleteHostsForTask(p.TrafficHosts, n)
 			if err != nil {
 				return err
 			}
@@ -2288,11 +2289,6 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	// typed so the HTTP layer can still tear down the task runtime instead of
 	// incorrectly reviving a task whose database row is already gone.
 	var finalizeErrs []error
-	if trafficStage != nil {
-		if err := trafficStage.Commit(); err != nil {
-			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize traffic deletion: %w", err))
-		}
-	}
 	if opts.DeleteTraffic && m.traffic != nil {
 		if deletedNonHTTP, err := m.traffic.DeleteNonHTTPByOwner("task", id); err != nil {
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize non-http traffic deletion: %w", err))
@@ -2303,6 +2299,11 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	if fileStage != nil {
 		if err := fileStage.commit(); err != nil {
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))
+		}
+	}
+	if trafficStage != nil {
+		if err := trafficStage.StartBackground(); err != nil {
+			finalizeErrs = append(finalizeErrs, fmt.Errorf("start traffic cleanup: %w", err))
 		}
 	}
 	m.forgetTask(id, n)
