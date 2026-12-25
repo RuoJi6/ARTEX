@@ -240,4 +240,18 @@ export const overviewMessages = {
   "overview.sandboxUnavailable": ["Docker 不可用", "Docker unavailable"],
   "overview.sandboxLocal": ["本地模式", "Local mode"],
   "overview.activeRetests": ["复测中 {{count}}", "{{count}} retesting"],
+
+  // ── LLM 输出速度（tok/s）──
+  "overview.tpsTitle": ["输出速度", "Output speed"],
+  "overview.tpsLowSampleShort": ["模型有效调用次数少", "Few valid calls"],
+  "overview.tpsModelColumn": ["输出速度 (tok/s)", "Output speed (tok/s)"],
+  "overview.tpsModelScrollHint": [
+    "左右滑动查看完整模型表",
+    "Swipe horizontally to see the full model table",
+  ],
+  "overview.tpsChatTokensAria": [
+    "输入 {{input}} tokens · 缓存读 {{cache}} tokens · 输出 {{output}} tokens",
+    "Input {{input}} tokens · cache read {{cache}} tokens · output {{output}} tokens",
+  ],
+  "overview.tpsTtftAvg": ["TTFT 首输出延迟平均：{{value}}", "TTFT average (first output latency): {{value}}"],
 } satisfies Record<string, readonly [string, string]>;

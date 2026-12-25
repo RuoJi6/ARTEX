@@ -9,6 +9,7 @@ import {
   normalizeCompanyScopeValue,
 } from "../company-scope";
 import { filterAndSortFindings } from "../finding-severity";
+import { normalizeRateStats } from "../tps";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -1812,6 +1813,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
 
   // ── 全局 llm_usage 聚合（仪表盘新版视图，demo）──
+  // 输出速度（tok/s）独立于旧版/新版 Token 数据源，演示数据同上。
+  if (path === "/tokens/rates") return D.globalTokenRates;
+
   if (path === "/tokens/usage")
     return {
       by_profile: [
@@ -1852,26 +1856,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── 按模型 token 用量（demo：一条示例）──
   if (path === "/llm/records/by-model")
-    return {
-      models: [
-        {
-          model: "claude-opus-4-6",
-          calls: 42,
-          input_tokens: 1250000,
-          output_tokens: 86000,
-          cache_read_tokens: 940000,
-          cache_write_tokens: 120000,
-        },
-        {
-          model: "claude-haiku-4-5",
-          calls: 18,
-          input_tokens: 320000,
-          output_tokens: 24000,
-          cache_read_tokens: 180000,
-          cache_write_tokens: 20000,
-        },
-      ],
-    };
+    return { models: D.modelTokenStats, total: D.taskTokenRates.total };
 
   // ── 工作空间文件管理器（demo：静态示例树；写/建/删走下方写兜底 {ok:true}）──
   if (path === "/workspace/list") {
@@ -2527,6 +2512,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       workers: D.tokenWorkers,
       sessions: D.tokenSessions,
       total: selectedTask?.tokens ?? D.tokenTotal,
+      rates: D.taskTokenRates,
     };
   }
   if (path === "/exploration/graph") return D.explorationGraph;
@@ -2806,7 +2792,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const running = mockRetests.some(
       (item) => item.conversation_id === Number(seg[1]) && ["pending", "running"].includes(item.status),
     );
-    return { items, cursor: items.length ? items[items.length - 1].seq : 0, running };
+    return {
+      items,
+      cursor: items.length ? items[items.length - 1].seq : 0,
+      running,
+      hasMore: false,
+      rate: normalizeRateStats(D.conversationRates[Number(seg[1])]),
+    };
   }
   if (seg[0] === "conversations" && seg[2] === "messages" && seg.length === 4) {
     const msgs = mockRetestMessages[Number(seg[1])] ?? D.conversationMessages[Number(seg[1])] ?? [];

@@ -23,11 +23,13 @@ import {
   WifiOffIcon,
   XIcon,
   ZapOffIcon,
+  ZapIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -55,6 +57,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { MOCK } from "@/lib/mock/enabled";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
+import { formatTps, formatTtftMs, ratedTps, ttftAvgMs } from "@/lib/tps";
 import type {
   Activity,
   ChatAttachment,
@@ -65,6 +68,7 @@ import type {
   TaskLLMResolution,
   TaskLLMResolutions,
   TaskNode,
+  TaskTokenRates,
   TokenTotal,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -686,6 +690,9 @@ export function SessionsTab({
   // Whole-task token total (all agents), polled from the backend aggregate.
   const [taskTokens, setTaskTokens] = React.useState<TokenTotal | null>(null);
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
+  // Task-scoped llm_usage output speed (visible sessions + aux + total). Kept
+  // separate from the activity token totals above; never used to derive tokens.
+  const [taskRates, setTaskRates] = React.useState<TaskTokenRates | null>(null);
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
 
   // Refs backing SSE/loading without re-render churn.
@@ -860,6 +867,7 @@ export function SessionsTab({
           if (!alive) return;
           setTaskTokens(r.total);
           setSessionTokens(Object.fromEntries(r.sessions.map((item) => [item.session, item])));
+          setTaskRates(r.rates);
         })
         .catch(() => {
           // Polling is best-effort; the next interval retries automatically.
@@ -937,6 +945,7 @@ export function SessionsTab({
     setHasLoadedOlderIntentsPage(false);
     setTaskTokens(null);
     setSessionTokens({});
+    setTaskRates(null);
     setLLMResolutions(null);
     setSseLive(false);
     if (!hasRequestedSession.current) setActiveId(MAIN_ID); // preserve an explicit session deep link
@@ -1488,6 +1497,12 @@ export function SessionsTab({
   );
 
   const activeTokens = tokenForSession(activeKey);
+  // Selected-session output speed: keyed exactly like the existing session
+  // cache (main:<seg> | plan | intent:<id>). Triggered conversations and system
+  // are aux-only in the task rate scope, so they have no session speed row.
+  const activeRate = taskRates?.sessions?.[activeKey] ?? null;
+  const taskRate = taskRates?.total ?? null;
+  const showSessionRate = active.role === "mainagent" || active.role === "planner" || active.role === "worker";
   const tokenTotal = {
     i: activeTokens.input_tokens,
     o: activeTokens.output_tokens,
@@ -1723,11 +1738,24 @@ export function SessionsTab({
                   </div>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {ui("screen.2087c777c06fef")}
-                  {taskTokens.input_tokens.toLocaleString()} {ui("screen.ac01baaa43d42b")}
-                  {taskTokens.output_tokens.toLocaleString()} {ui("screen.a32617219732b2")}
-                  {taskTokens.cache_read_tokens.toLocaleString()} {ui("screen.e7791e5f91bbd5")}{" "}
-                  {taskTokens.cache_write_tokens.toLocaleString()}
+                  <div className="flex flex-col gap-1">
+                    <span>
+                      {ui("screen.2087c777c06fef")}
+                      {taskTokens.input_tokens.toLocaleString()} {ui("screen.ac01baaa43d42b")}
+                      {taskTokens.output_tokens.toLocaleString()} {ui("screen.a32617219732b2")}
+                      {taskTokens.cache_read_tokens.toLocaleString()} {ui("screen.e7791e5f91bbd5")}{" "}
+                      {taskTokens.cache_write_tokens.toLocaleString()}
+                    </span>
+                    {taskRate && (
+                      <span className="tabular-nums">
+                        {ui("overview.tpsTitle")}{" "}
+                        {ratedTps(taskRate) == null ? "—" : `${formatTps(ratedTps(taskRate))} tok/s`}
+                        {ttftAvgMs(taskRate) != null && (
+                          <> · {ui("overview.tpsTtftAvg", { value: formatTtftMs(ttftAvgMs(taskRate)) })}</>
+                        )}
+                      </span>
+                    )}
+                  </div>
                 </TooltipContent>
               </Tooltip>
             )}
@@ -1921,6 +1949,18 @@ export function SessionsTab({
                       {activeTokens.cache_write_tokens.toLocaleString()}
                     </TooltipContent>
                   </Tooltip>
+                )}
+                {showSessionRate && (
+                  <RateTooltip rate={activeRate}>
+                    <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5 tabular-nums">
+                      <ZapIcon className="size-3 shrink-0 text-cyan-600 dark:text-cyan-400" />
+                      <span className="text-muted-foreground">{ui("overview.tpsTitle")}</span>
+                      <span className="font-medium text-cyan-700 dark:text-cyan-300">
+                        {formatTps(ratedTps(activeRate))} tok/s
+                      </span>
+                      <LowSampleBadge samples={activeRate?.samples} className="px-1 py-0 text-[9px]" />
+                    </span>
+                  </RateTooltip>
                 )}
                 {runDuration != null && (
                   <span className="inline-flex items-center gap-1" title={ui("screen.f75b4a9748df01")}>

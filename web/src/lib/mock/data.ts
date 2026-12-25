@@ -26,8 +26,10 @@ import type {
   MCPServer,
   MCPTool,
   MissingSkill,
+  ModelTokenStat,
   PromptVar,
   PromptVersion,
+  RateStats,
   SessionTokenUsage,
   Settings,
   SkillCall,
@@ -37,7 +39,9 @@ import type {
   TaskCategory,
   TaskNode,
   TaskTemplate,
+  TaskTokenRates,
   TokenTotal,
+  TokenRatesResponse,
   TokenUsage,
   Tool,
   TrafficDetail,
@@ -2849,6 +2853,295 @@ export const tokenSessions: SessionTokenUsage[] = (() => {
 })();
 
 export const tokenTotal: TokenTotal = grandTotal;
+
+// ── Output speed (tok/s) fixtures ─────────────────────────────────────────────
+// Shape matches RateStats: total = sessions + aux aggregates (weighted, not an
+// average of session rates). The mock helper fills the weighted rate from the
+// raw output/decode sums, mirroring what the backend computes.
+type RateFixture = Pick<
+  RateStats,
+  | "samples"
+  | "attempts"
+  | "output_tokens"
+  | "decode_ms"
+  | "p50_tps"
+  | "p90_tps"
+  | "ttft_samples"
+  | "ttft_p50_ms"
+  | "ttft_p90_ms"
+  | "e2e_samples"
+  | "e2e_tps"
+  | "e2e_all_time_samples"
+  | "e2e_all_time_tps"
+>;
+function rateFixture(spec: RateFixture): RateStats {
+  const output_tps =
+    spec.samples > 0 && spec.decode_ms > 0 ? Math.round((spec.output_tokens * 1000 * 10) / spec.decode_ms) / 10 : null;
+  // Average TTFT to first output (`ttft_avg_ms`); demo fixtures derive a value
+  // close to their p50 (slightly above it), mirroring the real server field.
+  const ttft_avg_ms =
+    spec.ttft_samples > 0 && spec.ttft_p50_ms != null ? Math.round(spec.ttft_p50_ms * 1.05) : null;
+  return { ...spec, output_tps, ttft_avg_ms };
+}
+
+const taskRateSessions: Record<string, RateStats> = {
+  "main:0": rateFixture({
+    samples: 14,
+    attempts: 17,
+    output_tokens: 23600,
+    decode_ms: 162000,
+    p50_tps: 139.8,
+    p90_tps: 204.5,
+    ttft_samples: 16,
+    ttft_p50_ms: 940,
+    ttft_p90_ms: 2300,
+    e2e_samples: 15,
+    e2e_tps: 132.0,
+    e2e_all_time_samples: 16,
+    e2e_all_time_tps: 125.0,
+  }),
+  plan: rateFixture({
+    samples: 10,
+    attempts: 13,
+    output_tokens: 17600,
+    decode_ms: 126000,
+    p50_tps: 131.0,
+    p90_tps: 188.0,
+    ttft_samples: 12,
+    ttft_p50_ms: 870,
+    ttft_p90_ms: 1900,
+    e2e_samples: 11,
+    e2e_tps: 129.0,
+    e2e_all_time_samples: 12,
+    e2e_all_time_tps: 121.0,
+  }),
+  "intent:i1": rateFixture({
+    samples: 6,
+    attempts: 7,
+    output_tokens: 10800,
+    decode_ms: 74000,
+    p50_tps: 142.0,
+    p90_tps: 221.0,
+    ttft_samples: 6,
+    ttft_p50_ms: 760,
+    ttft_p90_ms: 1700,
+    e2e_samples: 6,
+    e2e_tps: 136.0,
+    e2e_all_time_samples: 7,
+    e2e_all_time_tps: 128.0,
+  }),
+  "intent:i2": rateFixture({
+    samples: 3,
+    attempts: 4,
+    output_tokens: 7800,
+    decode_ms: 55000,
+    p50_tps: 134.0,
+    p90_tps: 195.0,
+    ttft_samples: 3,
+    ttft_p50_ms: 710,
+    ttft_p90_ms: 1500,
+    e2e_samples: 3,
+    e2e_tps: 131.0,
+    e2e_all_time_samples: 4,
+    e2e_all_time_tps: 123.0,
+  }),
+  "intent:i4": rateFixture({
+    samples: 2,
+    attempts: 3,
+    output_tokens: 6600,
+    decode_ms: 47000,
+    p50_tps: 131.0,
+    p90_tps: 186.0,
+    ttft_samples: 2,
+    ttft_p50_ms: 690,
+    ttft_p90_ms: 1450,
+    e2e_samples: 2,
+    e2e_tps: 130.0,
+    e2e_all_time_samples: 3,
+    e2e_all_time_tps: 122.0,
+  }),
+};
+
+const taskRateAux: RateStats = rateFixture({
+  samples: 13,
+  attempts: 16,
+  output_tokens: 15200,
+  decode_ms: 104000,
+  p50_tps: 140.0,
+  p90_tps: 198.0,
+  ttft_samples: 15,
+  ttft_p50_ms: 720,
+  ttft_p90_ms: 1680,
+  e2e_samples: 14,
+  e2e_tps: 134.0,
+  e2e_all_time_samples: 15,
+  e2e_all_time_tps: 127.0,
+});
+
+const taskRateTotal: RateStats = rateFixture({
+  samples: 48,
+  attempts: 60,
+  output_tokens: 81600,
+  decode_ms: 568000,
+  p50_tps: 136.4,
+  p90_tps: 211.7,
+  ttft_samples: 54,
+  ttft_p50_ms: 880,
+  ttft_p90_ms: 2150,
+  e2e_samples: 51,
+  e2e_tps: 132.0,
+  e2e_all_time_samples: 57,
+  e2e_all_time_tps: 126.8,
+});
+
+// GET /api/exploration/tokens → rates.
+export const taskTokenRates: TaskTokenRates = {
+  total: taskRateTotal,
+  sessions: taskRateSessions,
+  aux: taskRateAux,
+};
+
+// GET /api/llm/records/by-model → models[].rate and top-level total.
+export const modelTokenStats: ModelTokenStat[] = [
+  {
+    model: "claude-opus-4-6",
+    calls: 42,
+    input_tokens: 1250000,
+    output_tokens: 86000,
+    cache_read_tokens: 940000,
+    cache_write_tokens: 120000,
+    rate: rateFixture({
+      samples: 34,
+      attempts: 42,
+      output_tokens: 64000,
+      decode_ms: 440000,
+      p50_tps: 138.0,
+      p90_tps: 205.0,
+      ttft_samples: 38,
+      ttft_p50_ms: 860,
+      ttft_p90_ms: 2100,
+      e2e_samples: 36,
+      e2e_tps: 134.2,
+      e2e_all_time_samples: 40,
+      e2e_all_time_tps: 128.5,
+    }),
+  },
+  {
+    model: "claude-haiku-4-5",
+    calls: 18,
+    input_tokens: 320000,
+    output_tokens: 24000,
+    cache_read_tokens: 180000,
+    cache_write_tokens: 20000,
+    rate: rateFixture({
+      samples: 14,
+      attempts: 18,
+      output_tokens: 17600,
+      decode_ms: 128000,
+      p50_tps: 132.5,
+      p90_tps: 190.0,
+      ttft_samples: 16,
+      ttft_p50_ms: 620,
+      ttft_p90_ms: 1400,
+      e2e_samples: 15,
+      e2e_tps: 128.8,
+      e2e_all_time_samples: 17,
+      e2e_all_time_tps: 122.0,
+    }),
+  },
+];
+
+// GET /api/tokens/rates — global output speed (all hot llm_usage rows; by profile).
+export const globalTokenRates: TokenRatesResponse = {
+  rate: rateFixture({
+    samples: 128,
+    attempts: 160,
+    output_tokens: 224000,
+    decode_ms: 1430000,
+    p50_tps: 148.2,
+    p90_tps: 226.8,
+    ttft_samples: 142,
+    ttft_p50_ms: 920,
+    ttft_p90_ms: 2340,
+    e2e_samples: 131,
+    e2e_tps: 141.2,
+    e2e_all_time_samples: 155,
+    e2e_all_time_tps: 132.5,
+  }),
+  by_profile: [
+    {
+      profile_name: "Claude Opus 4.8",
+      rate: rateFixture({
+        samples: 92,
+        attempts: 112,
+        output_tokens: 160000,
+        decode_ms: 1000000,
+        p50_tps: 150.0,
+        p90_tps: 230.0,
+        ttft_samples: 100,
+        ttft_p50_ms: 950,
+        ttft_p90_ms: 2400,
+        e2e_samples: 94,
+        e2e_tps: 145.0,
+        e2e_all_time_samples: 108,
+        e2e_all_time_tps: 135.0,
+      }),
+    },
+    {
+      profile_name: "DeepSeek V4",
+      rate: rateFixture({
+        samples: 36,
+        attempts: 48,
+        output_tokens: 64000,
+        decode_ms: 430000,
+        p50_tps: 143.0,
+        p90_tps: 210.0,
+        ttft_samples: 42,
+        ttft_p50_ms: 810,
+        ttft_p90_ms: 2100,
+        e2e_samples: 37,
+        e2e_tps: 135.5,
+        e2e_all_time_samples: 47,
+        e2e_all_time_tps: 130.0,
+      }),
+    },
+  ],
+};
+
+// GET /api/conversations/{id}/messages → rate. Conversation 3 intentionally has
+// no entry: the chat header omits speed when there are no samples.
+export const conversationRates: Record<number, RateStats> = {
+  1: rateFixture({
+    samples: 8,
+    attempts: 10,
+    output_tokens: 7600,
+    decode_ms: 52000,
+    p50_tps: 141.0,
+    p90_tps: 205.0,
+    ttft_samples: 9,
+    ttft_p50_ms: 840,
+    ttft_p90_ms: 1900,
+    e2e_samples: 8,
+    e2e_tps: 134.0,
+    e2e_all_time_samples: 9,
+    e2e_all_time_tps: 127.0,
+  }),
+  2: rateFixture({
+    samples: 5,
+    attempts: 6,
+    output_tokens: 4300,
+    decode_ms: 31000,
+    p50_tps: 133.0,
+    p90_tps: 182.0,
+    ttft_samples: 5,
+    ttft_p50_ms: 760,
+    ttft_p90_ms: 1600,
+    e2e_samples: 5,
+    e2e_tps: 128.0,
+    e2e_all_time_samples: 6,
+    e2e_all_time_tps: 121.0,
+  }),
+};
 
 export const dailyTokens: DailyTokenBucket[] = Array.from({ length: 30 }, (_, i) => {
   const d = new Date("2026-07-26T00:00:00Z");

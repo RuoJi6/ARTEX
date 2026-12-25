@@ -72,6 +72,14 @@ type Recorder struct {
 	thinkingType    string
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
+	// now is the clock used for start, output-event timestamps and finish. It
+	// defaults to time.Now; tests replace it with a deterministic fake clock so
+	// ttft_ms/last_output_ms/latency_ms can be asserted exactly without sleeping.
+	now func() time.Time
+	// usageSink, when non-nil, receives each metering row instead of writing to
+	// pg. It is the test seam used by unit tests (no database needed); production
+	// recorders leave it nil and persist through pg.InsertLLMUsage.
+	usageSink func(*db.LLMUsage)
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -82,7 +90,53 @@ func Wrap(inner llm.Provider, pg *db.DB, model, profName, thinkingType, reasonin
 	return &Recorder{
 		inner: inner, pg: pg, model: model, prof: profName,
 		thinkingType: thinkingType, reasoningEffort: reasoningEffort, enabled: enabled,
+		now: time.Now,
 	}
+}
+
+// nowTime reads the recorder clock, falling back to time.Now for recorders built
+// as a zero value (e.g. &Recorder{...} in tests) where now was never initialized.
+func (r *Recorder) nowTime() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// isOutputEvent reports whether a stream event is a non-empty generated output
+// increment for TPS timing:
+//   - SETextDelta / SEThinkingDelta / SEToolInputJSON count only when Text != "";
+//   - SEToolUseStart counts as soon as it is emitted (even with an empty name /
+//     no following input_json, e.g. zero-argument tools);
+//   - SEThinkingSignature, empty deltas, SEMessageStart/Delta/Stop, usage and
+//     finish events never count.
+func isOutputEvent(ev llm.StreamEvent) bool {
+	switch ev.Type {
+	case llm.SEToolUseStart:
+		return true
+	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEToolInputJSON:
+		return ev.Text != ""
+	default:
+		return false
+	}
+}
+
+// usageHasTokens reports whether a usage payload carries any non-zero token
+// count. A zero-only usage event does not make a stream's usage "final".
+func usageHasTokens(u llm.Usage) bool {
+	return u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0
+}
+
+// recordedUsage carries the measurement columns of one metering row from the
+// Stream/Complete paths into recordUsage. Nil pointers mean "not measured" and
+// are persisted as SQL NULL (never coerced to 0).
+type recordedUsage struct {
+	sessionID    string
+	finishKind   string
+	streaming    bool
+	usageFinal   *bool
+	ttftMs       *int
+	lastOutputMs *int
 }
 
 // parseSession extracts task id and worker role from session strings like
@@ -121,7 +175,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	// stats and must be complete even for interrupted/failed runs, so it is NOT
 	// gated. Only body serialization + response accumulation are skipped when off.
 	recordBodies := r.enabled == nil || r.enabled()
-	start := time.Now()
+	start := r.nowTime()
 	session := transcript.SessionIDFrom(ctx)
 	parsedID, worker := parseSession(session)
 	if ov := workerFrom(ctx); ov != "" {
@@ -155,34 +209,101 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			stopReason  string
 			streamErr   error
 		)
+		var (
+			firstOutputAt time.Time
+			lastOutputAt  time.Time
+			haveOutput    bool
+		)
 
 		finished := false
-		finish := func(err error) {
+		finish := func(err error, consumerStopped bool) {
 			if finished {
 				return
 			}
 			finished = true
+			end := r.nowTime()
+
+			// finish_kind priority: real cancellation first (the attempt was
+			// aborted), then an explicit downstream stop, then a provider error,
+			// otherwise a cleanly exhausted iterator. Note that a consumer break
+			// without ctx cancellation used to leave status='ok' even though the
+			// stream never completed; it now gets its own consumer_stopped kind
+			// (status remains "ok" for old-field compatibility) and is never
+			// TPS-qualified because qualification requires finish_kind='ok'.
+			finishKind := db.FinishKindOK
+			switch {
+			case ctx.Err() != nil:
+				finishKind = db.FinishKindCanceled
+			case consumerStopped:
+				finishKind = db.FinishKindConsumerStopped
+			case err != nil:
+				finishKind = db.FinishKindProviderError
+			}
 			status := "ok"
-			if err != nil {
+			if finishKind == db.FinishKindProviderError || finishKind == db.FinishKindCanceled {
 				status = "error"
 			}
+
+			latencyMs := int(end.Sub(start).Milliseconds())
+			if latencyMs < 0 {
+				latencyMs = 0
+			}
+			var ttftMs, lastOutputMs *int
+			if haveOutput {
+				first := int(firstOutputAt.Sub(start).Milliseconds())
+				last := int(lastOutputAt.Sub(start).Milliseconds())
+				if first < 0 {
+					first = 0
+				}
+				if last < first {
+					last = first
+				}
+				ttftMs, lastOutputMs = &first, &last
+			}
+			// usage_final is true only for a normally completed stream that
+			// actually received non-zero usage (e.g. OpenAI's trailing usage
+			// chunk, Anthropic's split start/delta usage). Clean EOF without any
+			// usage (Responses) and every error/cancel/early-stop row are false.
+			usageFinal := finishKind == db.FinishKindOK && usageHasTokens(usage)
+
 			// Lightweight metering row — always written.
-			r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(taskID, expID, worker, usage, latencyMs, status, recordedUsage{
+				sessionID: session, finishKind: finishKind, streaming: true,
+				usageFinal: &usageFinal, ttftMs: ttftMs, lastOutputMs: lastOutputMs,
+			})
 			// Heavy trace row — only when body recording is on.
 			if recordBodies {
 				r.record(req, session, taskID, worker, reqBody, capt, start, textBuf.String(), thinkingBuf.String(), usage, stopReason, err)
 			}
 		}
-		defer func() { finish(ctx.Err()) }()
+		// Safety net: guarantee exactly one metering row even if the inner iterator
+		// panics or exits without an explicit finish. Normal paths call finish
+		// themselves before yielding the terminal event / returning.
+		defer func() {
+			if !finished {
+				finish(nil, false)
+			}
+		}()
 
 		for ev, err := range r.inner.Stream(ctx, req) {
 			if err != nil {
 				streamErr = err
-				finish(streamErr)
+				finish(streamErr, false)
 				if !yield(ev, err) {
 					return
 				}
 				return
+			}
+			// Timestamp generated output before handing the event downstream, so
+			// slow consumers / backpressure cannot inflate ttft/decode. This is
+			// deliberately before yield (the contract's "event arrival" point).
+			if isOutputEvent(ev) {
+				at := r.nowTime()
+				if !haveOutput {
+					firstOutputAt = at
+					haveOutput = true
+				}
+				lastOutputAt = at
 			}
 			// Always track usage (cheap); accumulate text/thinking only for bodies.
 			// Anthropic (and the other providers) split token usage across events:
@@ -199,21 +320,22 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				if recordBodies {
 					thinkingBuf.WriteString(ev.Text)
 				}
-			case llm.SEMessageStart:
-				usage.Add(ev.Usage)
-			case llm.SEMessageDelta:
-				if ev.StopReason != "" {
+			case llm.SEMessageStart, llm.SEMessageDelta:
+				if ev.Type == llm.SEMessageDelta && ev.StopReason != "" {
 					stopReason = ev.StopReason
 				}
 				usage.Add(ev.Usage)
 			}
 			if !yield(ev, err) {
+				// Downstream stopped reading without an error. Whether it also
+				// canceled ctx decides canceled vs consumer_stopped in finish.
+				finish(nil, true)
 				return
 			}
 		}
 
 		// Stream completed normally.
-		finish(streamErr)
+		finish(streamErr, false)
 	}
 }
 
@@ -221,7 +343,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 // usage metering, normalized body recording and raw wire capture as Stream.
 func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	recordBodies := r.enabled == nil || r.enabled()
-	start := time.Now()
+	start := r.nowTime()
 	session := transcript.SessionIDFrom(ctx)
 	parsedID, worker := parseSession(session)
 	if ov := workerFrom(ctx); ov != "" {
@@ -241,11 +363,30 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	}
 
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
+	end := r.nowTime()
+
+	// Complete has no stream events, so there is no first-output timestamp or
+	// decode window to measure: ttft_ms/last_output_ms stay NULL and streaming is
+	// false. Finish semantics: no error and no cancellation → ok; cancellation →
+	// canceled; otherwise provider_error. usage_final is left NULL (not
+	// applicable to the non-streaming path and ignored by TPS qualification).
+	finishKind := db.FinishKindOK
+	if ctx.Err() != nil {
+		finishKind = db.FinishKindCanceled
+	} else if err != nil {
+		finishKind = db.FinishKindProviderError
+	}
 	status := "ok"
-	if err != nil {
+	if finishKind != db.FinishKindOK {
 		status = "error"
 	}
-	r.recordUsage(taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
+	latencyMs := int(end.Sub(start).Milliseconds())
+	if latencyMs < 0 {
+		latencyMs = 0
+	}
+	r.recordUsage(taskID, expID, worker, usage, latencyMs, status, recordedUsage{
+		sessionID: session, finishKind: finishKind, streaming: false,
+	})
 	if recordBodies {
 		r.record(req, session, taskID, worker, reqBody, capt, start, msg.Text(), thinkingText(msg), usage, stopReason, err)
 	}
@@ -263,16 +404,15 @@ func thinkingText(msg llm.Message) string {
 }
 
 // recordUsage appends one lightweight metering row to llm_usage (no bodies). Skips
-// zero-token calls with no model, which carry nothing worth metering.
-func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string) {
-	if r.pg == nil {
-		return
-	}
+// zero-token calls with no model, which carry nothing worth metering. Unmeasured
+// fields stay nil → SQL NULL; they are never written as zero.
+func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage llm.Usage, latencyMs int, status string, m recordedUsage) {
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
 	}
-	err := r.pg.InsertLLMUsage(&db.LLMUsage{
+	streaming := m.streaming
+	row := &db.LLMUsage{
 		TaskID:        taskID,
 		ExplorationID: expID,
 		Worker:        worker,
@@ -284,8 +424,22 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 		CacheRead:     usage.CacheReadTokens,
 		CacheWrite:    usage.CacheWriteTokens,
 		Status:        status,
-	})
-	if err != nil {
+		SessionID:     m.sessionID,
+		FinishKind:    m.finishKind,
+		Streaming:     &streaming,
+		UsageFinal:    m.usageFinal,
+		TTFTMs:        m.ttftMs,
+		LastOutputMs:  m.lastOutputMs,
+	}
+	// Unit tests inject an in-memory sink; production writes the ledger row.
+	if r.usageSink != nil {
+		r.usageSink(row)
+		return
+	}
+	if r.pg == nil {
+		return
+	}
+	if err := r.pg.InsertLLMUsage(row); err != nil {
 		log.Printf("[llmusage] insert: %v", err)
 	}
 }
@@ -294,7 +448,9 @@ func (r *Recorder) recordUsage(taskID string, expID int64, worker string, usage 
 // Keeping the write inside the owning task operation means task deletion can
 // drain calls and then remove records without a late async insert recreating one.
 func (r *Recorder) record(req llm.CompletionRequest, session, taskID, worker, reqBody string, capt *Capture, start time.Time, text, thinking string, usage llm.Usage, stopReason string, streamErr error) {
-	latency := int(time.Since(start).Milliseconds())
+	// Use the same (injectable) clock as the metering row so both ledgers agree
+	// on the call duration, including under deterministic tests.
+	latency := int(r.nowTime().Sub(start).Milliseconds())
 	status := "ok"
 	errMsg := ""
 	if streamErr != nil {

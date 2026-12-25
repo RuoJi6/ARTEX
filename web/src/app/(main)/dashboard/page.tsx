@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
+import { LowSampleBadge, RateTooltip } from "@/components/rate-tooltip";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,6 +28,7 @@ import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } f
 import { Progress } from "@/components/ui/progress";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
+import { formatTps, normalizeRateStats } from "@/lib/tps";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -36,6 +38,7 @@ import type {
   InterceptPending,
   LLMProfile,
   MCPServer,
+  RateStats,
   SandboxGlobalStatus,
   Settings,
   SkillItem,
@@ -43,6 +46,7 @@ import type {
   SystemMetrics,
   Task,
   TokenTotal,
+  TokenRatesResponse,
   Tool,
   TrafficExchange,
   UsageStats,
@@ -71,6 +75,38 @@ function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1000) return (n / 1000).toFixed(1) + "k";
   return String(n);
+}
+
+// Compact dashboard speed row: only the label + tok/s value (+ a small
+// low-sample hint). Hover/focus/tap shows a single TTFT-average line.
+function RateSummaryRow({ rate, className }: { rate?: Partial<RateStats> | null; className?: string }) {
+  const { t: translate } = useLiveTranslation();
+  const normalized = normalizeRateStats(rate);
+  const hasSpeed = normalized.samples > 0 && normalized.output_tps != null;
+  return (
+    <RateTooltip rate={normalized} triggerClassName="w-full">
+      <span
+        className={cn(
+          "flex w-full items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-[10px]",
+          className,
+        )}
+      >
+        <span className="text-muted-foreground">{translate("overview.tpsTitle")}</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "font-semibold tabular-nums",
+              hasSpeed ? "text-cyan-700 dark:text-cyan-300" : "text-muted-foreground",
+            )}
+          >
+            {hasSpeed ? formatTps(normalized.output_tps) : "—"}
+          </span>
+          {hasSpeed && <span className="text-[9px] font-normal text-muted-foreground">tok/s</span>}
+          <LowSampleBadge samples={normalized.samples} className="px-1 py-0 text-[9px]" />
+        </span>
+      </span>
+    </RateTooltip>
+  );
 }
 
 const ASSET_COLORS: Record<string, string> = {
@@ -192,6 +228,8 @@ export default function DashboardPage() {
   const [tokens, setTokens] = React.useState<TokenTotal | null>(null);
   const [convTokens, setConvTokens] = React.useState<ConvTokenSummary[]>([]);
   const [usageStats, setUsageStats] = React.useState<UsageStats | null>(null);
+  // 全局输出速度（llm_usage 热数据）：独立于旧版/新版 Token 数据源。
+  const [tokenRates, setTokenRates] = React.useState<TokenRatesResponse | null>(null);
   const [assetCounts, setAssetCounts] = React.useState<Record<string, number>>({});
   const [traffic, setTraffic] = React.useState<TrafficExchange[]>([]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
@@ -375,6 +413,26 @@ export default function DashboardPage() {
     return () => {
       alive = false;
       clearInterval(t);
+    };
+  }, []);
+
+  // 输出速度独立轮询：新接口失败/变慢既不影响其它面板，也不与 Token 数据源耦合；
+  // 失败保留上次值，下一轮重试。
+  React.useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const next = await api.tokenRates();
+        if (alive) setTokenRates(next);
+      } catch {
+        /* keep the last successful snapshot and retry on the next tick */
+      }
+    };
+    void load();
+    const timer = setInterval(load, 10000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
     };
   }, []);
 
@@ -595,6 +653,25 @@ export default function DashboardPage() {
 
   const dailyTokenData = tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld;
 
+  // ── output speed (tok/s) ─────────────────────────────────────────────────
+  // Always sourced from llm_usage (/api/tokens/rates), independent of the
+  // legacy/ledger token data-source toggle above. "all" uses the global rate
+  // (all models mixed by output-token weighting), a profile tab uses its
+  // by_profile entry; the dashboard never averages profile rates itself.
+  const selectedRate = React.useMemo<RateStats | null>(() => {
+    if (!tokenRates) return null;
+    if (tokenTab === "all") return tokenRates.rate;
+    const selectedProfile = llmProfiles.find((p) => Number(p.id) === tokenTab);
+    if (!selectedProfile) return null;
+    const exact = tokenRates.by_profile.find((item) => item.profile_name === selectedProfile.name);
+    if (exact) return exact.rate;
+    // 未匹配到同名配置（改名/删除/空名）时，若仅有一项映射到该配置桶则取它；
+    // 多项需加权合并时交给服务端，前端不自行计算统计。
+    const mapped = tokenRates.by_profile.filter(
+      (item) => (profileIdByName.get(item.profile_name) ?? defaultProfileId) === tokenTab,
+    );
+    return mapped.length === 1 ? mapped[0].rate : null;
+  }, [tokenRates, tokenTab, llmProfiles, profileIdByName, defaultProfileId]);
   // activity kind label
   function kindLabel(a: Activity): string {
     if (a.kind === "tool_use") return a.tool ?? "tool_use";
@@ -906,6 +983,9 @@ export default function DashboardPage() {
                 </div>
               );
             })()}
+            {/* Output speed: compact TPS row; definitions, percentiles, TTFT and
+                coverage live in the accessible hover/tap disclosure. */}
+            <RateSummaryRow rate={selectedRate} />
           </div>
 
           {/* Right: daily bar chart */}
@@ -1000,6 +1080,7 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
+
       </Card>
 
       {/* ── Row 3: 漏洞、容器与生命周期趋势 ── */}

@@ -1,9 +1,19 @@
 package db
 
 import (
+	"fmt"
 	"sort"
 	"strconv"
 	"time"
+)
+
+// FinishKind values describe how one metered LLM provider attempt ended.
+// Only FinishKindOK is eligible for TPS decode statistics.
+const (
+	FinishKindOK              = "ok"
+	FinishKindProviderError   = "provider_error"
+	FinishKindCanceled        = "canceled"
+	FinishKindConsumerStopped = "consumer_stopped"
 )
 
 // LLMUsage is one lightweight LLM-call metering row — the always-on usage ledger,
@@ -24,6 +34,16 @@ type LLMUsage struct {
 	CacheRead     int    `json:"cache_read"`
 	CacheWrite    int    `json:"cache_write"`
 	Status        string `json:"status"` // ok | error
+	// Measurement columns added for TPS/TTFT. Every field is nullable in the
+	// ledger so old rows and callers that only carry token totals (e.g. the Jev
+	// judge insert) keep working: empty strings are stored as NULL and nil
+	// pointers mean "not measured" rather than a real zero.
+	SessionID    string `json:"session_id,omitempty"`     // transcript session id (expN-main, expN-worker-iM, conv-N, ...)
+	FinishKind   string `json:"finish_kind,omitempty"`    // ok | provider_error | canceled | consumer_stopped
+	Streaming    *bool  `json:"streaming,omitempty"`      // true for Stream, false for Complete; nil on old rows
+	UsageFinal   *bool  `json:"usage_final,omitempty"`    // Stream finished normally after receiving non-zero usage
+	TTFTMs       *int   `json:"ttft_ms,omitempty"`        // start → first non-empty output event (ms)
+	LastOutputMs *int   `json:"last_output_ms,omitempty"` // start → last non-empty output event (ms; diagnostic)
 }
 
 const llmUsageSchema = `
@@ -40,7 +60,13 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     output_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_read     INTEGER NOT NULL DEFAULT 0,
     cache_write    INTEGER NOT NULL DEFAULT 0,
-    status         TEXT
+    status         TEXT,
+    session_id     TEXT,
+    finish_kind    TEXT,
+    streaming      BOOLEAN,
+    usage_final    BOOLEAN,
+    ttft_ms        INTEGER,
+    last_output_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
@@ -48,7 +74,44 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts    ON llm_usage(ts DESC);
 `
 
-// EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.
+// llmUsageMigrate brings tables created by older releases up to the current
+// llm_usage shape. Every statement is idempotent: startup runs it on every boot
+// and the CREATE TABLE above already contains these columns for new installs.
+// All measurement columns are nullable with no default so historical rows read
+// back as NULL ("not measured") rather than a misleading zero.
+//
+// The session index lives here (after the ALTERs), never in llmUsageSchema:
+// on an existing pre-upgrade table CREATE TABLE IF NOT EXISTS is a no-op, so an
+// index on session_id placed before the ALTERs would fail with 42703 and abort
+// startup. Fresh installs get the index from this migration too.
+const llmUsageMigrate = `
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS session_id TEXT;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS finish_kind TEXT;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS streaming BOOLEAN;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS usage_final BOOLEAN;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS ttft_ms INTEGER;
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS last_output_ms INTEGER;
+CREATE INDEX IF NOT EXISTS idx_llm_usage_session ON llm_usage(session_id);
+`
+
+// applyLLMUsageSchema creates the base table and applies the idempotent
+// migration through exec. It returns the first error so callers (startup /
+// backup restore) can fail closed instead of continuing to issue INSERTs that
+// reference columns the table does not have.
+func applyLLMUsageSchema(exec func(query string, args ...any) error) error {
+	if err := exec(llmUsageSchema); err != nil {
+		return fmt.Errorf("create llm_usage schema: %w", err)
+	}
+	if err := exec(llmUsageMigrate); err != nil {
+		return fmt.Errorf("migrate llm_usage: %w", err)
+	}
+	return nil
+}
+
+// EnsureLLMUsageTable creates the llm_usage metering table if it does not exist
+// and applies all idempotent column/index migrations. Errors are returned to the
+// caller: startup treats them as fatal (the new explicit-column INSERT cannot
+// work against an un-migrated table), and backup restore already returns them.
 func (d *DB) EnsureLLMUsageTable() error {
 	tx, err := d.Begin()
 	if err != nil {
@@ -58,7 +121,10 @@ func (d *DB) EnsureLLMUsageTable() error {
 	if err := coordinateWithSchemaMigration(tx); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(llmUsageSchema); err != nil {
+	if err := applyLLMUsageSchema(func(query string, args ...any) error {
+		_, execErr := tx.Exec(query, args...)
+		return execErr
+	}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -72,10 +138,13 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 		expID = u.ExplorationID
 	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
+INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status,
+                      session_id, finish_kind, streaming, usage_final, ttft_ms, last_output_ms)
+VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,
+        NULLIF($12,''),NULLIF($13,''),$14,$15,$16,$17)`,
 		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status,
+		u.SessionID, u.FinishKind, u.Streaming, u.UsageFinal, u.TTFTMs, u.LastOutputMs)
 	return err
 }
 
@@ -83,15 +152,38 @@ VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$
 // first, from the always-on llm_usage ledger. taskID is the task registry id.
 // Accurate even with per-agent model bindings, pool rotation/failover, and
 // interrupted runs, since every call (success or error) is metered.
+//
+// This legacy signature keeps the task_id-only filter and is equivalent to
+// TokenByModelScoped(taskID, 0), i.e. the fallback used when a task cannot be
+// resolved to an exploration id. The task-overview API resolves the task first
+// and calls TokenByModelScoped so its token fields match the task OR
+// exploration scope used by /api/exploration/tokens and archival.
 func (d *DB) TokenByModel(taskID string) ([]ModelTokenStat, error) {
+	return d.TokenByModelScoped(taskID, 0)
+}
+
+// TokenByModelScoped aggregates per-model token usage for one task scope. When
+// expID > 0 the row set is the same task/exploration scope as
+// TaskSessionRates/archive: COALESCE(task_id,'') = taskID OR exploration_id =
+// expID (fallback rows whose task_id is the parsed exploration id are included
+// once). expID <= 0 keeps the historical task_id-only filter for missing/
+// unresolvable tasks. A task therefore reports identical attempts and token
+// coverage across the overview-by-model and Sessions rates APIs.
+func (d *DB) TokenByModelScoped(taskID string, expID int64) ([]ModelTokenStat, error) {
+	where := `WHERE COALESCE(task_id,'') = $1`
+	args := []any{taskID}
+	if expID > 0 {
+		where = `WHERE (COALESCE(task_id,'') = $1 OR exploration_id = $2)`
+		args = append(args, expID)
+	}
 	rows, err := d.Query(`
 SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COUNT(*) AS calls,
        COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
        COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
 FROM llm_usage
-WHERE COALESCE(task_id,'') = $1
+`+where+`
 GROUP BY model
-ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
+ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, args...)
 	if err != nil {
 		return nil, err
 	}

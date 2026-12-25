@@ -1011,6 +1011,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
 	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // 全局 llm_usage 聚合（仪表盘新版视图）
+	mux.HandleFunc("GET /api/tokens/rates", s.pgTokenRates) // 全局 llm_usage 输出速度/TTFT 聚合（热数据）
 
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
@@ -3773,8 +3774,21 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// emptyTaskRateStats is the zero rates block for missing/archived task scopes
+// (sessions is always an object, never null).
+func emptyTaskRateStats() db.TaskRateStats {
+	return db.TaskRateStats{
+		Total:    db.RateStats{},
+		Sessions: map[string]db.RateStats{},
+		Aux:      db.RateStats{},
+	}
+}
+
 // tokenStats returns per-worker token usage (input/output/cache read/write) for a
-// task — main agent, planner, and each work#N.
+// task — main agent, planner, and each work#N. The new rates block carries
+// TPS/TTFT from llm_usage (task_id OR exploration_id scope, mapped to UI session
+// keys plus aux); the legacy workers/sessions/total token fields are unchanged
+// and still come from activity kind='result'.
 func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -3782,6 +3796,7 @@ func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
 			"workers":  []db.TokenUsage{},
 			"sessions": []db.SessionTokenUsage{},
 			"total":    tokenTotalDTO(db.TokenUsage{}),
+			"rates":    emptyTaskRateStats(),
 		})
 		return
 	}
@@ -3800,7 +3815,15 @@ func (s *Server) tokenStats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"workers": stats, "sessions": sessions, "total": tokenTotalDTO(total)})
+	rates := emptyTaskRateStats()
+	if pg := s.m.PG(); pg != nil {
+		rates, err = pg.TaskSessionRates(t.ID, t.ExpID)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"workers": stats, "sessions": sessions, "total": tokenTotalDTO(total), "rates": rates})
 }
 
 // tokenDailyStats returns global token consumption aggregated by calendar day
