@@ -134,18 +134,29 @@ sync_repo(){
   [ "${ARTEX_SKIP_GIT_PULL:-0}" = "1" ] && return 0
   [ -d .git ] && command -v git >/dev/null 2>&1 || { warn_l "非 git 工作副本，跳过 git pull" "Not a git working tree; skipping git pull"; return 0; }
   is_yes "$(ask_l '拉取最新代码 (git pull --ff-only)? (y/n)' 'Pull latest code (git pull --ff-only)? (y/n)' y)" || return 0
-  local before after recovered=0
+  local before after recovered=0 pre_compose=""
   before="$(git rev-parse HEAD 2>/dev/null || true)"
+  rm -f "${DEPLOY_STATE_DIR}"/pre-upgrade-compose.*.yml 2>/dev/null || true
+  if [ -f "$COMPOSE_FILE" ]; then
+    pre_compose="${DEPLOY_STATE_DIR}/pre-upgrade-compose.$$.yml"
+    ( umask 077; mkdir -p "$DEPLOY_STATE_DIR" && cp "$COMPOSE_FILE" "$pre_compose" ) || pre_compose=""
+  fi
   if ! git pull --ff-only; then
     if recover_git_pull_conflicts; then
       recovered=1
     else
       warn_l "git pull 未能快进（本地有改动或分支分叉）——请手动处理后重试，本次沿用当前代码" \
              "git pull could not fast-forward (local changes or diverged branch) -- continuing with current files"
+      [ -n "$pre_compose" ] && rm -f "$pre_compose"
       return 0
     fi
   fi
   after="$(git rev-parse HEAD 2>/dev/null || true)"
+  if [ -n "$pre_compose" ] && [ -n "$before" ] && [ -n "$after" ] && [ "$before" != "$after" ]; then
+    export ARTEX_PRE_PULL_COMPOSE="$pre_compose"
+  elif [ -n "$pre_compose" ]; then
+    rm -f "$pre_compose"
+  fi
   # 本脚本与 scripts/deploy-lib.sh 已在拉取前读入内存；若拉取后它们有变化，
   # 用新脚本重新执行一次，确保本次升级用的就是新版逻辑（仅重启一次，避免循环）。
   if [ -n "$before" ] && [ "$before" != "$after" ] && [ "${ARTEX_UPDATE_REEXEC:-0}" != "1" ] \
