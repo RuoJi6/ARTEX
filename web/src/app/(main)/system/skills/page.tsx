@@ -396,7 +396,7 @@ export default function SkillsPage() {
     setUploading(true);
     try {
       const r = await api.uploadSkill(file, overwrite);
-      toast.success(ui("screen.015e54e2eb747b", { v0: r.name, v1: r.files }));
+      for (const s of r.skills ?? [r]) toast.success(ui("screen.015e54e2eb747b", { v0: s.name, v1: s.files }));
       load();
     } catch (e) {
       const msg = (e as Error).message;

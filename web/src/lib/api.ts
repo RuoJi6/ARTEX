@@ -1784,9 +1784,14 @@ export const api = {
     mcps?: string[];
     instructions?: string;
   }) => post<{ name: string }>("/skills", s),
-  // uploadSkill installs a skill from a .zip (multipart). Surfaces the backend
+  // uploadSkill installs the skills contained in a .zip (multipart). Surfaces the backend
   // error text (e.g. 已存在 / 缺少 SKILL.md) so the UI can show a precise message.
-  uploadSkill: async (file: File, overwrite = false): Promise<{ name: string; files: number }> => {
+  // `skills` lists every skill installed from the archive; `name`/`files` mirror the
+  // first one for older callers.
+  uploadSkill: async (
+    file: File,
+    overwrite = false,
+  ): Promise<{ name: string; files: number; skills?: { name: string; files: number }[] }> => {
     if (MOCK) return { name: file.name.replace(/\.zip$/i, ""), files: 1 };
     const fd = new FormData();
     fd.append("file", file);
