@@ -86,24 +86,28 @@ func TestTransferDraftAndSessionAttachmentsToTask(t *testing.T) {
 
 func TestAcquireSandboxBrowserSlotCapsConcurrencyAndHonorsCancel(t *testing.T) {
 	key := "task:browser-slot-test"
-	rel1, err := acquireSandboxBrowserSlot(t.Context(), key)
-	if err != nil {
-		t.Fatalf("slot 1: %v", err)
+	var held []func()
+	defer func() {
+		for _, rel := range held {
+			rel()
+		}
+	}()
+	for i := 0; i < maxSandboxBrowserMCPPerTarget; i++ {
+		rel, err := acquireSandboxBrowserSlot(t.Context(), key)
+		if err != nil {
+			t.Fatalf("slot %d: %v", i+1, err)
+		}
+		held = append(held, rel)
 	}
-	defer rel1()
-	rel2, err := acquireSandboxBrowserSlot(t.Context(), key)
-	if err != nil {
-		t.Fatalf("slot 2: %v", err)
-	}
-	// Third concurrent browser for the same task must block until timeout/release.
+	// One more concurrent browser for the same task must block until timeout/release.
 	cctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
 	defer cancel()
 	if _, err := acquireSandboxBrowserSlot(cctx, key); err == nil {
-		t.Fatalf("expected 3rd slot to block and fail on context deadline")
+		t.Fatalf("expected slot %d to block and fail on context deadline", maxSandboxBrowserMCPPerTarget+1)
 	}
-	// Releasing slot 2 immediately allows a new acquisition (idempotent double-release safe).
-	rel2()
-	rel2()
+	// Releasing a slot immediately allows a new acquisition (idempotent double-release safe).
+	held[0]()
+	held[0]()
 	rel3, err := acquireSandboxBrowserSlot(t.Context(), key)
 	if err != nil {
 		t.Fatalf("slot after release: %v", err)

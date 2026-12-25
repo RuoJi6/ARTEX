@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"github.com/Autumn-27/artex/agent"
@@ -106,7 +107,40 @@ type stdioMCPClient struct {
 	closeOnce   sync.Once
 }
 
-const maxSandboxBrowserMCPPerTarget = 2
+// maxSandboxBrowserMCPPerTarget caps how many browser MCP processes one
+// sandbox target (a task or session container) may run at once. Each Chromium
+// instance is heavy, so it stays bounded, but it is configurable because the
+// default of 2 is easy to starve: a task's main agent, planner and every worker
+// all share the same target key.
+var maxSandboxBrowserMCPPerTarget = envIntDefault("ARTEX_BROWSER_MCP_PER_TARGET", 2)
+
+func envIntDefault(key string, def int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return def
+	}
+	return n
+}
+
+// browserSlotKey namespaces the slot pool. The main agent and the planner get
+// their own pool so worker browsers can never starve the operator's chat,
+// while workers keep sharing one pool per task (#289).
+func browserSlotKey(ctx context.Context, target sandbox.Target) string {
+	key := target.Key()
+	ri := agent.RunInfoFrom(ctx)
+	switch {
+	case ri.SessionID != "":
+		return key + ":chat"
+	case ri.IntentID == 0 && ri.TaskID != 0:
+		return key + ":main"
+	default:
+		return key + ":worker"
+	}
+}
 
 var (
 	sandboxBrowserSlotsMu sync.Mutex
@@ -186,7 +220,7 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target sandbox.Target, server, workDir, command string, env map[string]string, args ...string) (*stdioMCPClient, error) {
 	var releaseSlot func()
 	if server == browserMCPName && target.Scope == sandbox.ScopeTask {
-		rel, err := acquireSandboxBrowserSlot(ctx, target.Key())
+		rel, err := acquireSandboxBrowserSlot(ctx, browserSlotKey(ctx, target))
 		if err != nil {
 			return nil, fmt.Errorf("wait browser sandbox slot for %s: %w", target.Key(), err)
 		}
