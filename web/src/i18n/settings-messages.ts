@@ -33,6 +33,11 @@ export const settingsMessages = {
   "settings.timestampsDisabled": ["已关闭截图时间标记", "Screenshot timestamps disabled"],
   "settings.opsecEnabled": ["已开启 OPSEC 准则", "OPSEC guidelines enabled"],
   "settings.opsecDisabled": ["已关闭 OPSEC 准则", "OPSEC guidelines disabled"],
+  "settings.prohibitedTargetsEnabled": ["已开启敏感目标禁止红线", "Sensitive target red line enabled"],
+  "settings.prohibitedTargetsDisabled": [
+    "已关闭敏感目标禁止红线（请务必确认合法书面授权）",
+    "Sensitive target red line disabled (ensure valid written authorization)",
+  ],
   "settings.category.system": ["系统与账号", "System and account"],
   "settings.category.systemHint": ["版本、登录与基础配置", "Version, sign-in and basic settings"],
   "settings.category.traffic": ["流量与安全", "Traffic and security"],
@@ -829,6 +834,10 @@ export const settingsMessages = {
     "全局代理 出口 IP socks5 http https",
     "global proxy outbound IP egress SOCKS5 HTTP HTTPS pool rotation health check reconnection",
   ],
+  "settings.keywords.prohibitedTargets": [
+    "禁止 目标 红线 合规 法律 授权 gov edu mil int 政府 教育 军队 医疗 关键基础设施",
+    "prohibited target red line compliance legal authorization gov edu mil int government education military healthcare critical infrastructure",
+  ],
   "settings.keywords.constraints": [
     "操作约束 allow deny planner worker 爆破",
     "operation constraints allow deny planner worker brute force",
@@ -906,6 +915,7 @@ export const settingsMessages = {
   "settings.status.on": ["已开启", "On"],
   "settings.status.off": ["已关闭", "Off"],
   "settings.overview.capture": ["流量捕获", "Capture"],
+  "settings.overview.prohibitedTargets": ["敏感目标红线", "Target red line"],
   "settings.overview.opsec": ["OPSEC", "OPSEC"],
   "settings.overview.search": ["网络搜索", "Search"],
   "settings.overview.workers": ["并发", "Workers"],
@@ -925,4 +935,60 @@ export const settingsMessages = {
   ],
   "settings.experimentalBadge": ["实验", "Experimental"],
   "settings.localScopeBadge": ["仅当前浏览器", "Browser only"],
+  "settings.prohibitedTargetsTitle": ["敏感目标合规红线", "Sensitive target compliance red line"],
+  "settings.prohibitedTargetsHelp": [
+    "默认开启。自动向所有 Agent（规划者、执行者、主 Agent、目标拆解及对话/自定义 Agent）的系统提示词注入最高优先级红线，禁止对政府、教育科研、军队国防、国际组织、医疗应急及关键信息基础设施发起渗透测试。开关对后续 Agent 回合即时生效。",
+    "Enabled by default. Injects a top-priority red line into every Agent’s system prompt (planner, worker, main Agent, goal planner, and chat/custom Agents) forbidding penetration testing against government, education/research, military/defense, international organizations, healthcare/emergency, and critical infrastructure targets. Changes apply immediately on subsequent Agent turns.",
+  ],
+  "settings.prohibitedTargetsSwitch": [
+    "禁止针对 gov/edu 等敏感目标渗透测试",
+    "Prohibit pentesting gov/edu and sensitive targets",
+  ],
+  "settings.prohibitedTargetsSwitchHelp": [
+    "覆盖 *.gov*、*.edu*、*.ac.*、*.mil*、*.int 等域名及政务、军工、教育科研、医疗应急、金融/能源/通信/交通等关键信息基础设施。如需网络层硬拦截，建议同时在「出口黑名单」配置域名规则。",
+    "Covers *.gov*, *.edu*, *.ac.*, *.mil*, *.int and government, military, education/research, healthcare/emergency, and financial/energy/telecom/transport critical infrastructure. For network-layer hard blocking, also configure rules in Egress Blacklist.",
+  ],
+  "settings.prohibitedTargetsOn": ["默认开启 · 已受红线保护", "Default on · Protected"],
+  "settings.prohibitedTargetsOff": ["已关闭 · 风险自担", "Disabled · High risk"],
+  "settings.prohibitedTargetsOffBanner": [
+    "当前已关闭敏感目标提示词红线。请确保所有测试目标均具备合法有效的书面授权，并严格遵守适用网络安全法律法规；关闭后产生的一切合规与法律风险由操作者及部署方自行承担。",
+    "The sensitive target prompt red line is currently disabled. Ensure valid written authorization exists for every target and comply with all applicable cybersecurity laws; all compliance and legal liability rests solely with the operator and deployer.",
+  ],
+  "settings.prohibitedTargetsDisableTitle": ["确认关闭敏感目标禁止红线？", "Disable sensitive target red line?"],
+  "settings.prohibitedTargetsDisableIntro": [
+    "关闭后，所有 Agent 将不再收到禁止测试政府（gov）、教育科研（edu/ac）、军事国防（mil）、国际组织（int）、医疗及关键信息基础设施的系统提示词红线约束。继续前请仔细阅读并确认以下法律与合规要求：",
+    "Once disabled, Agents will no longer receive the system-prompt red line prohibiting testing of government (gov), education/research (edu/ac), military/defense (mil), international organizations (int), healthcare, and critical infrastructure targets. Review and confirm all legal and compliance requirements below before continuing:",
+  ],
+  "settings.prohibitedTargetsLegalTitle": ["法律与合规要求", "Legal & compliance requirements"],
+  "settings.prohibitedTargetsLegalLaw": [
+    "遵守法律法规：必须严格遵守《中华人民共和国网络安全法》《中华人民共和国数据安全法》《中华人民共和国刑法》（含非法侵入、非法控制及破坏计算机信息系统相关条款）以及目标所在国家或地区的全部适用法律法规。",
+    "Legal compliance: You must strictly comply with applicable cybersecurity, data security, and criminal laws (including statutes against unauthorized access, control, or disruption of computer information systems) in all relevant jurisdictions.",
+  ],
+  "settings.prohibitedTargetsLegalAuth": [
+    "事前书面授权：对任何政府、高校、科研、医疗、金融、能源或关键基础设施资产开展安全评估前，必须持有资产合法所有者的明确书面授权文件，并严格限定在授权范围与授权时间窗内执行。",
+    "Prior written authorization: Before testing any government, academic, research, healthcare, financial, energy, or critical infrastructure asset, you must hold explicit written authorization from the lawful asset owner and stay strictly within authorized scope and time windows.",
+  ],
+  "settings.prohibitedTargetsLegalNoUnauthorized": [
+    "严禁未授权测试：严禁利用本工具对未获合法授权的敏感目标发起任何形式的主动探测、扫描、漏洞验证、利用或数据获取。",
+    "No unauthorized testing: Never use this tool for active reconnaissance, scanning, vulnerability verification, exploitation, or data extraction against unauthorized sensitive targets.",
+  ],
+  "settings.prohibitedTargetsLegalLiability": [
+    "责任完全自担：关闭本红线开关属于您的主动自主决定，由此引发的一切操作行为、监管处罚、民事赔偿及刑事责任均由操作者与部署方自行承担，平台及开发方不承担任何法律责任。",
+    "Sole liability: Disabling this guardrail is your deliberate choice. All resulting actions, regulatory penalties, civil damages, and criminal liability are borne solely by the operator and deployer; the platform and its developers assume no liability.",
+  ],
+  "settings.prohibitedTargetsCheckAuth": [
+    "我已阅读上述法律与合规要求，并确认所有待测目标均已取得合法有效的书面授权",
+    "I have read the legal and compliance requirements above and confirm valid written authorization for all targets",
+  ],
+  "settings.prohibitedTargetsCheckScope": [
+    "我理解关闭后将移除所有 Agent 的敏感目标提示词红线，并将自行严格管控测试范围",
+    "I understand disabling removes the sensitive target prompt red line across all Agents and I will strictly control scope",
+  ],
+  "settings.prohibitedTargetsCheckLiability": [
+    "我同意自行承担关闭此开关后可能产生的一切合规风险与法律责任",
+    "I accept full compliance and legal responsibility for any consequences of disabling this guardrail",
+  ],
+  "settings.prohibitedTargetsKeepOn": ["取消，保持开启", "Cancel, keep enabled"],
+  "settings.prohibitedTargetsConfirmDisable": ["我已确认法律责任，关闭红线", "Confirm legal responsibility & disable"],
+  "settings.prohibitedTargetsDisabling": ["正在关闭…", "Disabling…"],
 } satisfies Record<string, readonly [string, string]>;

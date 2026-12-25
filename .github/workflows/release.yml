@@ -22,6 +22,9 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.commit.outputs.sha }}
+      prev_tag: ${{ steps.commit.outputs.prev_tag }}
+      build_gateway: ${{ steps.commit.outputs.build_gateway }}
+      build_sandbox: ${{ steps.commit.outputs.build_sandbox }}
     steps:
       - name: Validate release version
         id: version
@@ -41,9 +44,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ steps.version.outputs.tag }}
-      - name: Pin release commit
+          fetch-depth: 0
+      - name: Pin release commit and detect sidecar image changes
         id: commit
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          prev_tag=$(git tag --merged HEAD -l 'v*' --sort=-v:refname \
+            | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
+            | grep -vxF "$RELEASE_TAG" \
+            | head -n 1 || true)
+          echo "prev_tag=$prev_tag" >> "$GITHUB_OUTPUT"
+
+          build_gateway=true
+          build_sandbox=true
+          if [ -n "$prev_tag" ]; then
+            if git diff --quiet "$prev_tag" "$sha" -- \
+              Dockerfile.gateway go.mod go.sum cmd/artex-gateway traffic config db notify sidequestion internal; then
+              build_gateway=false
+            fi
+            if git diff --quiet "$prev_tag" "$sha" -- Dockerfile.sandbox; then
+              build_sandbox=false
+            fi
+          fi
+          echo "build_gateway=$build_gateway" >> "$GITHUB_OUTPUT"
+          echo "build_sandbox=$build_sandbox" >> "$GITHUB_OUTPUT"
+          echo "Release $RELEASE_TAG ($sha) vs prev=$prev_tag: build_gateway=$build_gateway build_sandbox=$build_sandbox"
 
   # ① 前端静态导出（一次），产物给交叉编译各平台复用
   frontend:
@@ -295,6 +323,7 @@ jobs:
             org.opencontainers.image.licenses=AGPL-3.0
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
       - name: Build and push transparent gateway architecture image
+        if: needs.prepare.outputs.build_gateway == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -310,6 +339,7 @@ jobs:
           cache-from: type=gha,scope=docker-gateway-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-gateway-${{ matrix.arch }}
       - name: Build and push sandbox worker architecture image
+        if: needs.prepare.outputs.build_sandbox == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -339,6 +369,9 @@ jobs:
         env:
           IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PREV_TAG: ${{ needs.prepare.outputs.prev_tag }}
+          BUILD_GATEWAY: ${{ needs.prepare.outputs.build_gateway }}
+          BUILD_SANDBOX: ${{ needs.prepare.outputs.build_sandbox }}
         run: |
           # 1. Control-plane slim image
           docker buildx imagetools create \
@@ -347,12 +380,30 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > /tmp/artex-manifest.json
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | index("amd64") != null and index("arm64") != null' /tmp/artex-manifest.json
 
-          # 2. Transparent gateway image
-          docker buildx imagetools create \
-            --tag "$IMAGE-gateway:$RELEASE_TAG" --tag "$IMAGE-gateway:latest" \
-            "$IMAGE-gateway:$RELEASE_TAG-amd64" "$IMAGE-gateway:$RELEASE_TAG-arm64"
+          # 2. Transparent gateway image (reuse previous multi-arch manifest when unchanged)
+          if [ "$BUILD_GATEWAY" = "true" ]; then
+            docker buildx imagetools create \
+              --tag "$IMAGE-gateway:$RELEASE_TAG" --tag "$IMAGE-gateway:latest" \
+              "$IMAGE-gateway:$RELEASE_TAG-amd64" "$IMAGE-gateway:$RELEASE_TAG-arm64"
+          else
+            echo "Reusing unchanged gateway image from $PREV_TAG"
+            docker buildx imagetools create \
+              --tag "$IMAGE-gateway:$RELEASE_TAG" --tag "$IMAGE-gateway:latest" \
+              "$IMAGE-gateway:$PREV_TAG"
+          fi
+          docker buildx imagetools inspect "$IMAGE-gateway:$RELEASE_TAG" --raw > /tmp/artex-gateway-manifest.json
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | index("amd64") != null and index("arm64") != null' /tmp/artex-gateway-manifest.json
 
-          # 3. Sandbox worker image
-          docker buildx imagetools create \
-            --tag "$IMAGE-sandbox:$RELEASE_TAG" --tag "$IMAGE-sandbox:latest" \
-            "$IMAGE-sandbox:$RELEASE_TAG-amd64" "$IMAGE-sandbox:$RELEASE_TAG-arm64"
+          # 3. Sandbox worker image (reuse previous multi-arch manifest when unchanged)
+          if [ "$BUILD_SANDBOX" = "true" ]; then
+            docker buildx imagetools create \
+              --tag "$IMAGE-sandbox:$RELEASE_TAG" --tag "$IMAGE-sandbox:latest" \
+              "$IMAGE-sandbox:$RELEASE_TAG-amd64" "$IMAGE-sandbox:$RELEASE_TAG-arm64"
+          else
+            echo "Reusing unchanged sandbox image from $PREV_TAG"
+            docker buildx imagetools create \
+              --tag "$IMAGE-sandbox:$RELEASE_TAG" --tag "$IMAGE-sandbox:latest" \
+              "$IMAGE-sandbox:$PREV_TAG"
+          fi
+          docker buildx imagetools inspect "$IMAGE-sandbox:$RELEASE_TAG" --raw > /tmp/artex-sandbox-manifest.json
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | index("amd64") != null and index("arm64") != null' /tmp/artex-sandbox-manifest.json
