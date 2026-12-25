@@ -134,6 +134,11 @@ const (
 	reclaimBudget = 5 * time.Minute
 )
 
+// dropContentlessMinBytes is the segment payload below which a contentless
+// full-text index with no live rows is already as small as it gets. A var so
+// tests can exercise the drop path on a small index.
+var dropContentlessMinBytes int64 = 64 << 10
+
 // TrafficSearchDescription is persisted into the tool catalog for new and
 // upgraded installations. Keep it in the traffic package so the runtime tool
 // and the catalog migration cannot drift apart.
@@ -162,6 +167,9 @@ type Traffic struct {
 	// reclaiming keeps a single background reclamation in flight. Concurrent ones
 	// would only contend for wmu, never finish sooner.
 	reclaiming atomic.Bool
+	// failLog rate-limits the per-record failure lines so a full index cannot
+	// flood server_logs with identical rows.
+	failLog recordFailLog
 	// closed is shut by Close so a reclamation abandons its remaining budget
 	// instead of holding shutdown open for minutes. Nil on the zero value, which
 	// stopping() treats as "not closing".
@@ -1036,7 +1044,8 @@ func (t *Traffic) record(f *mproxy.Flow) {
 
 	tx, err := t.db.Begin()
 	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（开启事务）：%v", url, err)
+		t.failLog.logf("[traffic] 记录 %s 失败（开启事务）：%v", url, err)
+		t.noteFullIndex(err)
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
@@ -1062,14 +1071,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)`,
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
-		log.Printf("[traffic] 记录 %s 失败（取 rowid）：%v", url, err)
+		t.failLog.logf("[traffic] 记录 %s 失败（取 rowid）：%v", url, err)
 		return
 	}
 
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（写正文）：%v", url, err)
+		t.failLog.logf("[traffic] 记录 %s 失败（写正文）：%v", url, err)
+		t.noteFullIndex(err)
 		return
 	}
 
@@ -1078,7 +1088,8 @@ VALUES(?,?,?,?,?,?,?)`,
 			continue
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（登记 blob 引用）：%v", url, err)
+			t.failLog.logf("[traffic] 记录 %s 失败（登记 blob 引用）：%v", url, err)
+			t.noteFullIndex(err)
 			return
 		}
 	}
@@ -1088,14 +1099,86 @@ VALUES(?,?,?,?,?,?,?)`,
 		// fully searchable even though only its preview is stored inline.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			log.Printf("[traffic] 记录 %s 失败（写全文索引）：%v", url, err)
+			t.failLog.logf("[traffic] 记录 %s 失败（写全文索引）：%v", url, err)
+			t.noteFullIndex(err)
 			return
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+		t.failLog.logf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+		t.noteFullIndex(err)
 	}
+}
+
+// noteFullIndex reacts to SQLITE_FULL instead of only logging it. A full index
+// used to fail every single record, forever: one production node logged
+// "database or disk is full" 14.6 million times over 15 days while nothing ever
+// tried to free space outside the deletion path. Kicking a reclamation pass here
+// is safe — reclaim() is single-flight and its background steps take wmu
+// themselves — and it is the only path that runs while traffic is still being
+// captured.
+func (t *Traffic) noteFullIndex(err error) {
+	if !isIndexFullError(err) {
+		return
+	}
+	log.Printf("[traffic] 索引已满（%v），立即尝试回收空间", err)
+	t.reclaim()
+}
+
+func isIndexFullError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "disk is full") || strings.Contains(msg, "SQLITE_FULL")
+}
+
+// recordFailLog keeps a failing index from drowning the log. When the index is
+// full every record fails, and one line per failure put millions of identical
+// rows into server_logs — which in turn slowed the API enough that the gateway's
+// event flushes timed out. The first few per window are logged in full; the rest
+// are counted and reported once when the window rolls over.
+type recordFailLog struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	start   time.Time
+	seen    int
+	dropped int
+}
+
+const (
+	defaultFailLogLimit  = 5
+	defaultFailLogWindow = time.Minute
+)
+
+func (l *recordFailLog) logf(format string, args ...any) {
+	limit, window := l.limit, l.window
+	if limit <= 0 {
+		limit = defaultFailLogLimit
+	}
+	if window <= 0 {
+		window = defaultFailLogWindow
+	}
+	l.mu.Lock()
+	now := time.Now()
+	dropped := 0
+	if l.start.IsZero() || now.Sub(l.start) >= window {
+		dropped = l.dropped
+		l.start, l.seen, l.dropped = now, 0, 0
+	}
+	if l.seen >= limit {
+		l.dropped++
+		l.mu.Unlock()
+		return
+	}
+	l.seen++
+	l.mu.Unlock()
+	if dropped > 0 {
+		log.Printf("[traffic] 另有 %d 条重复的记录失败日志已抑制（窗口 %s）", dropped, window)
+	}
+	log.Printf(format, args...)
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -2487,10 +2570,23 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 	if t.fts && *merges > 0 {
 		// A negative rank is fts5's page budget for one incremental merge.
 		if _, err := conn.ExecContext(ctx, `INSERT INTO ex_fts(ex_fts, rank) VALUES('merge', ?)`, -reclaimMergePages); err != nil {
-			return false, fmt.Errorf("合并全文索引: %w", err)
+			// A merge that cannot allocate pages used to abort the whole
+			// reclamation, so the freelist was never returned and the index
+			// stayed full forever: that is exactly how one node sat in
+			// "database or disk is full" for 15 days with 2.8 GB of dead
+			// full-text segments and 211k free pages. Keep going with the
+			// vacuum, and when no exchange is left the contentless index holds
+			// nothing worth merging — drop it outright.
+			log.Printf("[traffic] 合并全文索引失败，继续回收空闲页：%v", err)
+			if dropped, derr := dropContentlessIndexIfEmpty(ctx, conn); derr != nil {
+				log.Printf("[traffic] 清空全文索引失败：%v", derr)
+			} else if dropped {
+				progressed = true
+			}
+		} else {
+			progressed = true
 		}
 		*merges--
-		progressed = true
 	}
 	if !t.incrementalVacuum {
 		// incremental_vacuum is a silent no-op on a database created with
@@ -2516,6 +2612,35 @@ func (t *Traffic) reclaimChunk(ctx context.Context, conn *sql.Conn, merges *int)
 	// incremental_vacuum can only release pages it manages to move to the end of
 	// the file, so a residual freelist it cannot shrink is a normal outcome.
 	return progressed || after < before, nil
+}
+
+// dropContentlessIndexIfEmpty discards a full-text index whose source rows are
+// all gone. ex_fts is contentless, so its segments outlive the rows they
+// describe: one node kept 2.85 GB of segments for an empty exchanges table,
+// which is what pushed the index over its ceiling and left every record failing
+// with "database or disk is full". Returns whether anything was dropped.
+func dropContentlessIndexIfEmpty(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var hasRows int
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM exchanges)`).Scan(&hasRows); err != nil {
+		return false, err
+	}
+	if hasRows != 0 {
+		return false, nil
+	}
+	// An index that has already been merged down to its structure record holds
+	// a few bytes; dropping it again would only take the write lock for nothing.
+	var bytes int64
+	if err := conn.QueryRowContext(ctx, `SELECT coalesce(sum(length(block)),0) FROM ex_fts_data`).Scan(&bytes); err != nil {
+		return false, err
+	}
+	if bytes < dropContentlessMinBytes {
+		return false, nil
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO ex_fts(ex_fts) VALUES('delete-all')`); err != nil {
+		return false, err
+	}
+	log.Printf("[traffic] 全文索引无存活行，已清空（释放约 %d 字节段数据）", bytes)
+	return true, nil
 }
 
 // gcBlobs removes blobs that no remaining exchange references. Live references
