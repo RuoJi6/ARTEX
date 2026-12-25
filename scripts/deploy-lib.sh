@@ -183,6 +183,20 @@ find_service_cid(){
   return 0
 }
 
+# 快照专用：优先按 compose label 查容器，避免新 compose 的 ${VAR:?} 变量在旧 .env 下插值失败导致 compose ps 报错返回空。
+find_snapshot_cid(){
+  local svc="$1" file="${2:-$COMPOSE_FILE}" cid="" dir
+  if command -v docker >/dev/null 2>&1; then
+    for dir in "$PWD" "$(pwd -P 2>/dev/null || pwd)"; do
+      cid="$(docker ps -a -q --filter "label=com.docker.compose.service=${svc}" --filter "label=com.docker.compose.project.working_dir=${dir}" 2>/dev/null | head -n 1 || true)"
+      [ -n "$cid" ] && break
+    done
+  fi
+  [ -n "$cid" ] || cid="$(find_service_cid "$svc" "$file")"
+  [ -n "$cid" ] && printf '%s\n' "$cid"
+  return 0
+}
+
 # ── .env 初始化与迁移补齐 ────────────────────────────────────────────────
 init_base_env(){
   local file="${1:-.env}"
@@ -702,13 +716,23 @@ prune_old_snapshots(){
 # 仅向 stdout 输出 snapshot ID，便于调用方捕获。
 create_deploy_snapshot(){
   local reason="${1:-upgrade}" skip_db="${2:-0}"
-  local ts snap_id snap_dir artex_cid gw_cid pg_cid
+  local ts snap_id snap_dir artex_cid="" gw_cid pg_cid
   local artex_ref="" artex_id="" artex_rb=""
   local gw_ref="" gw_id="" gw_rb=""
   local sbx_ref="" sbx_id="" sbx_rb=""
   local has_pg_dump="0"
 
   umask 077
+  if command -v docker >/dev/null 2>&1; then
+    artex_cid="$(find_snapshot_cid artex)"
+    [ -n "$artex_cid" ] || die_l "未找到运行中的 artex 容器，无法创建可靠的升级前快照，已中止升级。" \
+                                  "Running artex container not found; cannot create a reliable pre-upgrade snapshot, upgrade aborted."
+    artex_ref="$(docker inspect --format '{{.Config.Image}}' "$artex_cid" 2>/dev/null || true)"
+    artex_id="$(docker inspect --format '{{.Image}}' "$artex_cid" 2>/dev/null || true)"
+    [ -n "$artex_ref" ] || die_l "无法读取运行中 artex 容器的镜像信息，已中止升级。" \
+                                  "Cannot read image info from the running artex container; upgrade aborted."
+  fi
+
   mkdir -p "$DEPLOY_SNAP_DIR"
   ts="$(date +%Y%m%d-%H%M%S)"
   snap_id="${ts}-${reason}"
@@ -716,14 +740,13 @@ create_deploy_snapshot(){
   mkdir -p "$snap_dir"
 
   [ -f .env ] && cp .env "${snap_dir}/dot.env"
-  local snap_compose_src="$COMPOSE_FILE"
-  # 非 git 升级命令会先备份旧 compose 到 docker-compose.yml.bak 再下载新版 compose；
-  # 若当前运行的 docker-socket-proxy 仍是旧版 tecnativa 镜像，但工作区 compose 已切到
-  # 内置 docker-proxy，快照必须保留 .bak 中的旧 compose，否则回滚到旧版 artex 镜像会因无
-  # docker-proxy 子命令而启动崩溃。
-  if [ -f "${COMPOSE_FILE}.bak" ] && [ -f "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
+  local snap_compose_src="$COMPOSE_FILE" old_artex_tag="" use_git_compose=0
+  # 快照必须保存升级前的编排，否则回滚会用新 compose 启动旧镜像（例如旧镜像无 docker-proxy 子命令）。
+  if [ -n "${ARTEX_PRE_PULL_COMPOSE:-}" ] && [ -f "$ARTEX_PRE_PULL_COMPOSE" ]; then
+    snap_compose_src="$ARTEX_PRE_PULL_COMPOSE"
+  elif [ -f "${COMPOSE_FILE}.bak" ] && [ -f "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
     local dsp_cid="" dsp_img=""
-    dsp_cid="$(find_service_cid docker-socket-proxy "$COMPOSE_FILE")"
+    dsp_cid="$(find_snapshot_cid docker-socket-proxy "$COMPOSE_FILE")"
     if [ -n "$dsp_cid" ]; then
       dsp_img="$(docker inspect --format '{{.Config.Image}}' "$dsp_cid" 2>/dev/null || true)"
     fi
@@ -733,18 +756,36 @@ create_deploy_snapshot(){
       snap_compose_src="${COMPOSE_FILE}.bak"
     fi
   fi
-  [ -f "$snap_compose_src" ] && cp "$snap_compose_src" "${snap_dir}/docker-compose.yml"
-  if command -v docker >/dev/null 2>&1; then
-    artex_cid="$(find_service_cid artex)"
-    if [ -n "$artex_cid" ]; then
-      artex_ref="$(docker inspect --format '{{.Config.Image}}' "$artex_cid" 2>/dev/null || true)"
-      artex_id="$(docker inspect --format '{{.Image}}' "$artex_cid" 2>/dev/null || true)"
-      if snapshot_tag_image "$artex_id" "artex-rollback/artex:${snap_id}"; then
-        artex_rb="artex-rollback/artex:${snap_id}"
-      fi
+  if [ "$snap_compose_src" = "$COMPOSE_FILE" ] && [ -n "$artex_ref" ]; then
+    old_artex_tag="${artex_ref##*:}"
+    if [ -n "$old_artex_tag" ] && [ "$old_artex_tag" != "$artex_ref" ] \
+       && git rev-parse -q --verify "refs/tags/${old_artex_tag}" >/dev/null 2>&1 \
+       && git cat-file -e "refs/tags/${old_artex_tag}:${COMPOSE_FILE}" 2>/dev/null; then
+      use_git_compose=1
     fi
+  fi
+  if [ "$use_git_compose" = "1" ] \
+     && git show "refs/tags/${old_artex_tag}:${COMPOSE_FILE}" > "${snap_dir}/docker-compose.yml.tmp" 2>/dev/null \
+     && [ -s "${snap_dir}/docker-compose.yml.tmp" ]; then
+    mv "${snap_dir}/docker-compose.yml.tmp" "${snap_dir}/docker-compose.yml"
+  else
+    rm -f "${snap_dir}/docker-compose.yml.tmp"
+    [ -f "$snap_compose_src" ] && cp "$snap_compose_src" "${snap_dir}/docker-compose.yml"
+  fi
+  if [ -n "${ARTEX_PRE_PULL_COMPOSE:-}" ] && [ -f "$ARTEX_PRE_PULL_COMPOSE" ]; then
+    case "$ARTEX_PRE_PULL_COMPOSE" in
+      "${DEPLOY_STATE_DIR}"/pre-upgrade-compose.*.yml) rm -f "$ARTEX_PRE_PULL_COMPOSE" ;;
+    esac
+  fi
+  if command -v docker >/dev/null 2>&1; then
+    if ! snapshot_tag_image "$artex_id" "artex-rollback/artex:${snap_id}"; then
+      rm -rf "$snap_dir"
+      die_l "无法为当前 artex 镜像创建本地回滚标签（${artex_ref}），已中止升级。" \
+            "Cannot tag current artex image for rollback (${artex_ref}); upgrade aborted."
+    fi
+    artex_rb="artex-rollback/artex:${snap_id}"
 
-    gw_cid="$(find_service_cid artex-gateway "$COMPOSE_FILE")"
+    gw_cid="$(find_snapshot_cid artex-gateway "$COMPOSE_FILE")"
     if [ -n "$gw_cid" ]; then
       gw_ref="$(docker inspect --format '{{.Config.Image}}' "$gw_cid" 2>/dev/null || true)"
       gw_id="$(docker inspect --format '{{.Image}}' "$gw_cid" 2>/dev/null || true)"
@@ -762,7 +803,7 @@ create_deploy_snapshot(){
       fi
     fi
     if [ "$skip_db" != "1" ]; then
-      pg_cid="$(find_service_cid postgres)"
+      pg_cid="$(find_snapshot_cid postgres)"
       if [ -n "$pg_cid" ] && [ "$(docker inspect --format '{{.State.Running}}' "$pg_cid" 2>/dev/null || true)" = "true" ]; then
         local pg_user pg_db
         pg_user="$(env_get POSTGRES_USER .env)"; [ -n "$pg_user" ] || pg_user="artex"
@@ -776,6 +817,9 @@ create_deploy_snapshot(){
         else
           rm -f "${snap_dir}/postgres.sql.gz"
         fi
+      else
+        warn_l "未找到运行中的 postgres 容器，本次快照不含数据库备份（镜像回滚不受影响）。" \
+               "No running postgres container found; snapshot has no DB backup (image rollback unaffected)."
       fi
     fi
   fi
@@ -943,7 +987,11 @@ rollback_to_snapshot(){
   local snap_dir="${DEPLOY_SNAP_DIR}/${snap_id}"
   local meta="${snap_dir}/meta.env"
   [ -f "$meta" ] || die_l "快照不存在：${snap_id}（可用 ./update.sh --list-snapshots 查看）" \
-                          "Snapshot not found: ${snap_id} (run ./update.sh --list-snapshots to list snapshots)"
+                           "Snapshot not found: ${snap_id} (run ./update.sh --list-snapshots to list snapshots)"
+  if [ -z "$(env_get ARTEX_ROLLBACK_TAG "$meta")" ] && [ -z "$(env_get ARTEX_IMAGE_REF "$meta")" ]; then
+    die_l "快照 ${snap_id} 未记录升级前的 artex 镜像（旧版不完整快照），已拒绝回滚以免用错编排。" \
+          "Snapshot ${snap_id} has no recorded pre-upgrade artex image (legacy incomplete snapshot); refusing rollback."
+  fi
 
   info_l "开始回滚到快照 ${snap_id}…" "Rolling back to snapshot ${snap_id}..."
 
@@ -966,6 +1014,9 @@ rollback_to_snapshot(){
   fi
   if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_PG_APP_PASSWORD' "$COMPOSE_FILE"; then
     env_ensure ARTEX_PG_APP_PASSWORD "$(rand 32)" .env
+  fi
+  if [ -f "$COMPOSE_FILE" ] && grep -Eq 'ARTEX_HOST_DATA_DIR' "$COMPOSE_FILE"; then
+    env_ensure ARTEX_HOST_DATA_DIR "$(pwd)/data" .env
   fi
   restore_snapshot_images "$meta"
 

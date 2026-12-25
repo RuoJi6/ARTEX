@@ -128,6 +128,13 @@ printf '%s\n' "$*" >> "$LOG"
 
 norm_key() { printf '%s' "$1" | tr '/:' '__'; }
 
+compose_interp_fails() {
+  [ -f "$STATE/interpolate_check" ] || return 1
+  grep -Eq '^ARTEX_DOCKER_PROXY_TOKEN=.+' .env 2>/dev/null || return 0
+  grep -Eq '^ARTEX_HOST_DATA_DIR=.+' .env 2>/dev/null || return 0
+  return 1
+}
+
 case "${1:-}" in
   compose)
     shift
@@ -138,6 +145,10 @@ case "${1:-}" in
       version) echo "Docker Compose version v2.29.0"; exit 0 ;;
       config)
         if [ "${1:-}" = "--images" ]; then
+          if compose_interp_fails; then
+            echo 'error while interpolating services.artex.environment.ARTEX_HOST_DATA_DIR: required variable ARTEX_HOST_DATA_DIR is missing a value' >&2
+            exit 1
+          fi
           if [ -f "$STATE/compose_images" ]; then
             cat "$STATE/compose_images"
             exit 0
@@ -152,6 +163,11 @@ case "${1:-}" in
           exit 0
         fi ;;
       ps)
+        if compose_interp_fails; then
+          echo 'error while interpolating services.artex.environment.ARTEX_HOST_DATA_DIR: required variable ARTEX_HOST_DATA_DIR is missing a value' >&2
+          exit 1
+        fi
+        [ -f "$STATE/no_running_containers" ] && exit 0
         svc="${!#}"
         case "$svc" in
           artex) echo "cid-artex" ;;
@@ -165,6 +181,10 @@ case "${1:-}" in
       stop)
         exit 0 ;;
       up)
+        if compose_interp_fails; then
+          echo 'error while interpolating services.artex.environment.ARTEX_HOST_DATA_DIR: required variable ARTEX_HOST_DATA_DIR is missing a value' >&2
+          exit 1
+        fi
         if [ "$cfile" = "docker-compose.yml" ]; then
           printf 'ruoji6/artex:latest\n' > "$STATE/artex_image_ref"
           printf 'sha256:new0333artex\n' > "$STATE/artex_image_id"
@@ -230,7 +250,27 @@ case "${1:-}" in
   images)
     exit 0 ;;
   ps)
-    echo "cid-sbx-1"
+    svc_f=""; wd_f=""
+    for arg in "$@"; do
+      case "$arg" in
+        label=com.docker.compose.service=*) svc_f="${arg#label=com.docker.compose.service=}" ;;
+        label=com.docker.compose.project.working_dir=*) wd_f="${arg#label=com.docker.compose.project.working_dir=}" ;;
+      esac
+    done
+    if [ -n "$svc_f" ]; then
+      if [ -n "$wd_f" ] && [ "$wd_f" != "$PWD" ] && [ "$wd_f" != "$(pwd -P)" ]; then
+        exit 0
+      fi
+      [ -f "$STATE/no_running_containers" ] && exit 0
+      case "$svc_f" in
+        artex) echo "cid-artex" ;;
+        postgres) echo "cid-pg" ;;
+        artex-gateway) echo "cid-gw" ;;
+        docker-socket-proxy) echo "cid-dsp" ;;
+      esac
+    else
+      echo "cid-sbx-1"
+    fi
     exit 0 ;;
   stop|pull|rmi)
     exit 0 ;;
@@ -999,5 +1039,259 @@ pass "git pull conflict auto-backup and overwrite for managed deploy scripts (pr
     || fail "artex must retain no-new-privileges:true"
 )
 pass "artex-perms DAC_OVERRIDE capability and artex cap_drop isolation invariants"
+
+# 15. Rollback snapshot integrity when new compose fails interpolation on the pre-upgrade .env (#330)
+seed_snap_state() {
+  local st="$1"
+  rm -rf "$st"
+  mkdir -p "$st/images"
+  printf 'sha256:old0332artex\n' > "$st/images/sha256_old0332artex"
+  printf 'sha256:old0332artex\n' > "$st/images/ruoji6_artex_v0.3.32"
+  printf 'sha256:old0332gw\n' > "$st/images/sha256_old0332gw"
+  printf 'sha256:old0332sbx\n' > "$st/images/sha256_old0332sbx"
+  printf 'sha256:old0332sbx\n' > "$st/images/ruoji6_artex-sandbox_latest"
+  printf 'ruoji6/artex:v0.3.32\n' > "$st/artex_image_ref"
+  printf 'sha256:old0332artex\n' > "$st/artex_image_id"
+  printf 'ok\n' > "$st/health_mode"
+}
+
+# 15a. Snapshot still captures running artex/gateway/postgres even while `docker compose ps` fails interpolation
+S15A="$TMP_DIR/snap-interp"
+ST15A="$TMP_DIR/st-snap-interp"
+mkdir -p "$S15A/scripts"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$S15A/scripts/"
+cp "$REPO_ROOT/docker-compose.yml" "$S15A/docker-compose.yml"
+cat > "$S15A/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.32
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=legacy-secret-pw
+POSTGRES_DB=artex
+ENV
+seed_snap_state "$ST15A"
+touch "$ST15A/interpolate_check"
+if ( cd "$S15A" && export ARTEX_TEST_STUB_STATE="$ST15A" && . ./scripts/deploy-lib.sh && create_deploy_snapshot upgrade 0 ) >"$TMP_DIR/15a.out" 2>&1; then
+  :
+else
+  cat "$TMP_DIR/15a.out" >&2
+  fail "15a: create_deploy_snapshot must succeed via running container labels despite compose interpolation failure"
+fi
+snap15a="$(cat "$S15A/.artex-deploy/latest")"
+assert_contains "$S15A/.artex-deploy/snapshots/$snap15a/meta.env" "ARTEX_IMAGE_REF=ruoji6/artex:v0.3.32" "15a: snapshot records running artex image ref"
+assert_contains "$S15A/.artex-deploy/snapshots/$snap15a/meta.env" "ARTEX_ROLLBACK_TAG=artex-rollback/artex:${snap15a}" "15a: snapshot records rollback tag"
+assert_contains "$S15A/.artex-deploy/snapshots/$snap15a/meta.env" "GATEWAY_IMAGE_REF=ruoji6/artex-gateway:latest" "15a: snapshot records running gateway image ref"
+assert_contains "$S15A/.artex-deploy/snapshots/$snap15a/meta.env" "HAS_PG_DUMP=1" "15a: snapshot includes PG dump"
+[ -s "$S15A/.artex-deploy/snapshots/$snap15a/postgres.sql.gz" ] || fail "15a: postgres.sql.gz must exist and be non-empty"
+[ -f "$ST15A/images/artex-rollback_artex_${snap15a}" ] || fail "15a: local rollback image tag must be created"
+pass "15a: snapshot records running containers and PG dump despite unparsable worktree compose"
+
+# 15b. Snapshot uses pre-pull compose backup instead of worktree compose
+printf '# new-worktree-compose-marker\n' > "$S15A/docker-compose.yml"
+printf '# pre-pull-compose-marker\nservices:\n  artex:\n    image: ruoji6/artex:v0.3.32\n' > "$TMP_DIR/old-compose-15b.yml"
+( cd "$S15A" && export ARTEX_TEST_STUB_STATE="$ST15A" ARTEX_PRE_PULL_COMPOSE="$TMP_DIR/old-compose-15b.yml" && . ./scripts/deploy-lib.sh && create_deploy_snapshot upgrade 1 ) >/dev/null 2>&1
+snap15b="$(cat "$S15A/.artex-deploy/latest")"
+assert_contains "$S15A/.artex-deploy/snapshots/$snap15b/docker-compose.yml" "# pre-pull-compose-marker" "15b: snapshot stores pre-pull compose"
+if grep -Fq '# new-worktree-compose-marker' "$S15A/.artex-deploy/snapshots/$snap15b/docker-compose.yml"; then
+  fail "15b: snapshot must not store the post-pull worktree compose"
+fi
+pass "15b: snapshot stores pre-pull compose instead of new worktree compose"
+
+# 15c. Manual checkout of new tag before update.sh: snapshot compose falls back to running image's git tag
+G15C="$TMP_DIR/snap-git-checkout"
+ST15C="$TMP_DIR/st-snap-git"
+mkdir -p "$G15C/scripts"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$G15C/scripts/"
+printf '# git-tag-v9.9.91-compose\nservices:\n  artex:\n    image: ruoji6/artex:v9.9.91\n' > "$G15C/docker-compose.yml"
+(
+  cd "$G15C"
+  git init -q -b main && git config user.email t@t && git config user.name t
+  git add -A && git commit -qm old && git tag v9.9.91
+  printf '# manual-checkout-new-compose\nservices:\n  artex:\n    image: ruoji6/artex:v9.9.92\n' > docker-compose.yml
+  git commit -qam new
+)
+seed_snap_state "$ST15C"
+printf 'ruoji6/artex:v9.9.91\n' > "$ST15C/artex_image_ref"
+( cd "$G15C" && export ARTEX_TEST_STUB_STATE="$ST15C" && . ./scripts/deploy-lib.sh && create_deploy_snapshot upgrade 1 ) >/dev/null 2>&1
+snap15c="$(cat "$G15C/.artex-deploy/latest")"
+assert_contains "$G15C/.artex-deploy/snapshots/$snap15c/docker-compose.yml" "# git-tag-v9.9.91-compose" "15c: snapshot compose matches running image tag"
+assert_eq "$(grep -Fc '# manual-checkout-new-compose' "$G15C/.artex-deploy/snapshots/$snap15c/docker-compose.yml")" "0" "15c: snapshot must not keep post-checkout worktree compose"
+pass "15c: snapshot compose comes from running image's git tag after manual checkout"
+
+# 15d. End-to-end update.sh upgrade with legacy .env then rollback produces pinned rollback containers
+UP15D="$TMP_DIR/upgrade-interp"
+ST15D="$TMP_DIR/st-upgrade-interp"
+mkdir -p "$UP15D/scripts"
+cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$REPO_ROOT/.env.example" "$REPO_ROOT/docker-compose.yml" "$UP15D/"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$UP15D/scripts/"
+chmod +x "$UP15D/update.sh" "$UP15D/scripts/deploy-lib.sh"
+cat > "$UP15D/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.32
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=legacy-secret-pw
+POSTGRES_DB=artex
+ENV
+seed_snap_state "$ST15D"
+touch "$ST15D/interpolate_check"
+( cd "$UP15D" && ARTEX_TEST_STUB_STATE="$ST15D" ARTEX_LANG=en ./update.sh --upgrade --tag v0.3.35 --skip-git-pull --yes ) >"$TMP_DIR/15d-up.out" 2>&1 \
+  || { cat "$TMP_DIR/15d-up.out" >&2; fail "15d: upgrade should succeed once .env is completed"; }
+snap15d="$(cat "$UP15D/.artex-deploy/latest")"
+assert_contains "$UP15D/.artex-deploy/snapshots/$snap15d/meta.env" "ARTEX_ROLLBACK_TAG=artex-rollback/artex:${snap15d}" "15d: upgrade snapshot pins rollback tag"
+assert_contains "$UP15D/.artex-deploy/snapshots/$snap15d/meta.env" "HAS_PG_DUMP=1" "15d: upgrade snapshot has DB backup"
+printf 'ok\n' > "$ST15D/health_mode"
+: > "$ST15D/docker.log"
+( cd "$UP15D" && ARTEX_TEST_STUB_STATE="$ST15D" ARTEX_LANG=en ARTEX_SKIP_FIREWALL=1 ./update.sh --rollback "$snap15d" --yes ) >"$TMP_DIR/15d-rb.out" 2>&1 \
+  || { cat "$TMP_DIR/15d-rb.out" >&2; fail "15d: rollback to snapshot must succeed"; }
+assert_eq "$(cd "$UP15D" && . ./scripts/deploy-lib.sh && env_get ARTEX_IMAGE .env)" "artex-rollback/artex" "15d: rollback pins local rollback image repo"
+assert_eq "$(cd "$UP15D" && . ./scripts/deploy-lib.sh && env_get ARTEX_TAG .env)" "$snap15d" "15d: rollback pins local rollback image tag"
+[ -n "$(cd "$UP15D" && . ./scripts/deploy-lib.sh && env_get ARTEX_HOST_DATA_DIR .env)" ] || fail "15d: rollback must ensure ARTEX_HOST_DATA_DIR required by compose"
+assert_contains "$ST15D/docker.log" "up -d --remove-orphans --no-build" "15d: rollback starts services"
+pass "15d: end-to-end upgrade then rollback with unparsable pre-upgrade compose"
+
+# 15e. create_deploy_snapshot refuses to create a hollow snapshot when no running artex container is found
+S15E="$TMP_DIR/snap-no-container"
+ST15E="$TMP_DIR/st-snap-no-container"
+mkdir -p "$S15E/scripts"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$S15E/scripts/"
+cp "$REPO_ROOT/docker-compose.yml" "$S15E/docker-compose.yml"
+printf 'POSTGRES_PASSWORD=x\n' > "$S15E/.env"
+seed_snap_state "$ST15E"
+touch "$ST15E/no_running_containers"
+if ( cd "$S15E" && export ARTEX_TEST_STUB_STATE="$ST15E" ARTEX_LANG=en && . ./scripts/deploy-lib.sh && create_deploy_snapshot upgrade 1 ) >/dev/null 2>"$TMP_DIR/15e.err"; then
+  fail "15e: create_deploy_snapshot must fail instead of writing a hollow snapshot"
+fi
+assert_contains "$TMP_DIR/15e.err" "Running artex container not found" "15e: failure message identifies missing artex container"
+[ ! -e "$S15E/.artex-deploy/latest" ] || fail "15e: failed snapshot must not overwrite latest pointer"
+pass "15e: hollow snapshot creation is rejected when artex container is missing"
+
+# 15f. rollback_to_snapshot refuses a legacy hollow snapshot without modifying .env or docker-compose.yml
+RB15="$TMP_DIR/rb-hollow-legacy"
+ST15F="$TMP_DIR/st-rb-hollow"
+SNAP15F="$RB15/.artex-deploy/snapshots/20260101-000000-upgrade"
+mkdir -p "$SNAP15F" "$RB15/scripts"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$RB15/scripts/"
+printf 'ARTEX_IMAGE=ruoji6/artex\nARTEX_TAG=v0.3.44\nPOSTGRES_PASSWORD=pw\n' > "$RB15/.env"
+printf '# keep-current-compose\n' > "$RB15/docker-compose.yml"
+cp "$RB15/.env" "$TMP_DIR/rb15.env.orig"
+cp "$RB15/docker-compose.yml" "$TMP_DIR/rb15.compose.orig"
+printf 'ARTEX_IMAGE=ruoji6/artex\nARTEX_TAG=v0.3.27\nPOSTGRES_PASSWORD=pw\n' > "$SNAP15F/dot.env"
+printf '# wrong-new-compose\n' > "$SNAP15F/docker-compose.yml"
+cat > "$SNAP15F/meta.env" <<'META'
+ARTEX_IMAGE_REF=
+ARTEX_ROLLBACK_TAG=
+GATEWAY_IMAGE_REF=
+GATEWAY_ROLLBACK_TAG=
+HAS_PG_DUMP=0
+META
+seed_snap_state "$ST15F"
+if ( cd "$RB15" && export ARTEX_TEST_STUB_STATE="$ST15F" ARTEX_SKIP_FIREWALL=1 && . ./scripts/deploy-lib.sh && rollback_to_snapshot 20260101-000000-upgrade 0 ) >/dev/null 2>&1; then
+  fail "15f: rollback_to_snapshot must refuse a snapshot with no recorded image"
+fi
+cmp -s "$RB15/.env" "$TMP_DIR/rb15.env.orig" || fail "15f: .env must be untouched when hollow rollback is refused"
+cmp -s "$RB15/docker-compose.yml" "$TMP_DIR/rb15.compose.orig" || fail "15f: docker-compose.yml must be untouched when hollow rollback is refused"
+if grep -Eq 'compose .* up ' "$ST15F/docker.log" 2>/dev/null; then
+  fail "15f: refused rollback must not run docker compose up"
+fi
+pass "15f: legacy hollow snapshot rollback is refused cleanly"
+
+# 15g. Full git pull upgrade path records the pre-pull worktree compose and cleans its temp file
+UP15G_SRC="$TMP_DIR/up15g-src"; UP15G="$TMP_DIR/up15g-clone"; ST15G="$TMP_DIR/st-up15g"
+mkdir -p "$UP15G_SRC/scripts"
+cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$REPO_ROOT/.env.example" "$REPO_ROOT/docker-compose.yml" "$UP15G_SRC/"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$UP15G_SRC/scripts/"
+printf '\n# pre-pull-compose-marker\n' >> "$UP15G_SRC/docker-compose.yml"
+(
+  cd "$UP15G_SRC" && git init -q -b main && git config user.email t@t && git config user.name t
+  git add -A && git commit -qm old
+)
+git clone -q "$UP15G_SRC" "$UP15G"
+printf '\n# new-upstream-compose-marker\n' >> "$UP15G_SRC/docker-compose.yml"
+( cd "$UP15G_SRC" && git add docker-compose.yml && git commit -qm new )
+cat > "$UP15G/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v0.3.32
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=legacy-secret-pw
+POSTGRES_DB=artex
+ENV
+mkdir -p "$UP15G/data"
+seed_snap_state "$ST15G"
+touch "$ST15G/interpolate_check"
+( cd "$UP15G" && export ARTEX_TEST_STUB_STATE="$ST15G" ARTEX_LANG=en && ./update.sh --upgrade --tag v0.3.44 --yes ) >"$TMP_DIR/15g.out" 2>&1 \
+  || { cat "$TMP_DIR/15g.out" >&2; fail "15g: git pull upgrade should succeed"; }
+snap15g="$(cat "$UP15G/.artex-deploy/latest")"
+assert_contains "$UP15G/.artex-deploy/snapshots/$snap15g/docker-compose.yml" "# pre-pull-compose-marker" "15g: snapshot uses pre-pull compose"
+if grep -Fq '# new-upstream-compose-marker' "$UP15G/.artex-deploy/snapshots/$snap15g/docker-compose.yml"; then
+  fail "15g: snapshot compose must be pre-pull compose, not the pulled compose"
+fi
+assert_contains "$UP15G/.artex-deploy/snapshots/$snap15g/meta.env" "ARTEX_ROLLBACK_TAG=artex-rollback/artex:${snap15g}" "15g: snapshot pins rollback tag"
+assert_contains "$UP15G/.artex-deploy/snapshots/$snap15g/meta.env" "HAS_PG_DUMP=1" "15g: snapshot includes DB dump"
+if ls "$UP15G"/.artex-deploy/pre-upgrade-compose.*.yml >/dev/null 2>&1; then
+  fail "15g: temporary pre-pull compose backup must be cleaned after snapshot"
+fi
+pass "15g: git pull upgrade snapshots pre-pull compose and cleans temp backup"
+
+# 15h. Detached HEAD after manual checkout: failed git pull must not shadow running image's git-tag compose
+UP15H_SRC="$TMP_DIR/up15h-src"; UP15H="$TMP_DIR/up15h-clone"; ST15H="$TMP_DIR/st-up15h"
+mkdir -p "$UP15H_SRC/scripts"
+cp "$REPO_ROOT/update.sh" "$REPO_ROOT/install.sh" "$REPO_ROOT/.env.example" "$REPO_ROOT/docker-compose.yml" "$UP15H_SRC/"
+cp "$REPO_ROOT/scripts/deploy-lib.sh" "$REPO_ROOT/scripts/artex-sandbox-firewall.sh" "$UP15H_SRC/scripts/"
+printf '# detached-old-compose\n' >> "$UP15H_SRC/docker-compose.yml"
+(
+  cd "$UP15H_SRC" && git init -q -b main && git config user.email t@t && git config user.name t
+  git add -A && git commit -qm old && git tag v9.9.91
+  printf '# detached-new-compose\n' >> docker-compose.yml
+  git add docker-compose.yml && git commit -qm new
+)
+git clone -q "$UP15H_SRC" "$UP15H"
+( cd "$UP15H" && git checkout -q --detach origin/main )
+cat > "$UP15H/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v9.9.91
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=legacy-secret-pw
+POSTGRES_DB=artex
+ENV
+mkdir -p "$UP15H/data"
+seed_snap_state "$ST15H"
+printf 'ruoji6/artex:v9.9.91\n' > "$ST15H/artex_image_ref"
+touch "$ST15H/interpolate_check"
+( cd "$UP15H" && export ARTEX_TEST_STUB_STATE="$ST15H" ARTEX_LANG=en && ./update.sh --upgrade --tag v0.3.44 --yes ) >"$TMP_DIR/15h.out" 2>&1 \
+  || { cat "$TMP_DIR/15h.out" >&2; fail "15h: detached HEAD upgrade should succeed"; }
+snap15h="$(cat "$UP15H/.artex-deploy/latest")"
+assert_contains "$UP15H/.artex-deploy/snapshots/$snap15h/docker-compose.yml" "# detached-old-compose" "15h: snapshot uses old tag compose on detached HEAD"
+if grep -Fq '# detached-new-compose' "$UP15H/.artex-deploy/snapshots/$snap15h/docker-compose.yml"; then
+  fail "15h: snapshot must not record detached new compose from failed pull backup"
+fi
+if ls "$UP15H"/.artex-deploy/pre-upgrade-compose.*.yml >/dev/null 2>&1; then
+  fail "15h: failed pull must clean temporary compose backup"
+fi
+pass "15h: detached HEAD failed pull falls back to running image's git tag compose"
+
+# 15i. Branch already up to date (git pull moves nothing): pre-pull backup is not mistaken for pre-upgrade compose
+UP15I="$TMP_DIR/up15i-clone"; ST15I="$TMP_DIR/st-up15i"
+git clone -q "$UP15H_SRC" "$UP15I"
+cat > "$UP15I/.env" <<'ENV'
+ARTEX_IMAGE=ruoji6/artex
+ARTEX_TAG=v9.9.91
+POSTGRES_USER=artex
+POSTGRES_PASSWORD=legacy-secret-pw
+POSTGRES_DB=artex
+ENV
+mkdir -p "$UP15I/data"
+seed_snap_state "$ST15I"
+printf 'ruoji6/artex:v9.9.91\n' > "$ST15I/artex_image_ref"
+touch "$ST15I/interpolate_check"
+( cd "$UP15I" && export ARTEX_TEST_STUB_STATE="$ST15I" ARTEX_LANG=en && ./update.sh --upgrade --tag v0.3.44 --yes ) >"$TMP_DIR/15i.out" 2>&1 \
+  || { cat "$TMP_DIR/15i.out" >&2; fail "15i: already-up-to-date upgrade should succeed"; }
+snap15i="$(cat "$UP15I/.artex-deploy/latest")"
+assert_contains "$UP15I/.artex-deploy/snapshots/$snap15i/docker-compose.yml" "# detached-old-compose" "15i: snapshot falls back to old tag compose"
+if grep -Fq '# detached-new-compose' "$UP15I/.artex-deploy/snapshots/$snap15i/docker-compose.yml"; then
+  fail "15i: snapshot must not record unchanged worktree compose as pre-upgrade compose"
+fi
+if ls "$UP15I"/.artex-deploy/pre-upgrade-compose.*.yml >/dev/null 2>&1; then
+  fail "15i: no-op pull must clean temporary compose backup"
+fi
+pass "15i: already-up-to-date git pull falls back to running image's git tag compose"
 
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"
