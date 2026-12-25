@@ -8,8 +8,10 @@ import (
 func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	t.Cleanup(func() {
 		PromptOverride = nil
+		ProhibitedTargetsEnabled = nil
 		OpsecEnabled = nil
 	})
+	ProhibitedTargetsEnabled = nil
 	OpsecEnabled = nil
 	wantSuffix := "\n\n" + prohibitedTargetsPromptBlock
 
@@ -86,39 +88,70 @@ func TestRenderSystemOverrideAndFallback(t *testing.T) {
 	}
 }
 
-func TestProhibitedTargetsBlockAlwaysInjected(t *testing.T) {
+func TestProhibitedTargetsBlockToggle(t *testing.T) {
 	t.Cleanup(func() {
 		PromptOverride = nil
+		ProhibitedTargetsEnabled = nil
 		OpsecEnabled = nil
 	})
 	PromptOverride = func(string) (string, bool) { return "CUSTOM_BODY", true }
 	OpsecEnabled = func() bool { return false }
 
-	cases := []struct {
+	collectAll := func() []struct {
 		name string
 		got  string
-	}{
-		{"planner", plannerSystem("goal", "/data", "/work")},
-		{"worker", workerSystem("", "", "/data", "/work", 0)},
-		{"mainagent", mainAgentSystem("goal", "/data", "/work")},
-		{"goals", goalsSystemPrompt("/data", true)},
-		{"chat_pentest", chatSystem("pentest", "/data", "/work")},
-		{"chat_custom", chatSystem("custom_agent", "/data", "/work")},
+	} {
+		return []struct {
+			name string
+			got  string
+		}{
+			{"planner", plannerSystem("goal", "/data", "/work")},
+			{"worker", workerSystem("", "", "/data", "/work", 0)},
+			{"mainagent", mainAgentSystem("goal", "/data", "/work")},
+			{"goals", goalsSystemPrompt("/data", true)},
+			{"chat_pentest", chatSystem("pentest", "/data", "/work")},
+			{"chat_custom", chatSystem("custom_agent", "/data", "/work")},
+		}
 	}
-	for _, tc := range cases {
-		for _, want := range []string{"禁止目标红线", "*.gov", "*.edu", "*.mil", "*.int"} {
-			if !strings.Contains(tc.got, want) {
-				t.Errorf("%s prompt missing %q", tc.name, want)
+
+	// Default (nil hook) and explicit true both inject the compliance red line across all roles.
+	for _, tc := range []struct {
+		label string
+		hook  func() bool
+	}{
+		{"nil_default", nil},
+		{"enabled_true", func() bool { return true }},
+	} {
+		ProhibitedTargetsEnabled = tc.hook
+		for _, role := range collectAll() {
+			for _, want := range []string{"禁止目标红线", "*.gov", "*.edu", "*.mil", "*.int"} {
+				if !strings.Contains(role.got, want) {
+					t.Errorf("[%s] %s prompt missing %q", tc.label, role.name, want)
+				}
+			}
+			if strings.Contains(role.got, "OPSEC 准则") {
+				t.Errorf("[%s] %s prompt unexpectedly included opsec block when disabled", tc.label, role.name)
 			}
 		}
-		if strings.Contains(tc.got, "OPSEC 准则") {
-			t.Errorf("%s prompt unexpectedly included opsec block when disabled", tc.name)
+	}
+
+	// Explicit false disables injection across all roles while leaving OPSEC independent.
+	ProhibitedTargetsEnabled = func() bool { return false }
+	for _, role := range collectAll() {
+		if strings.Contains(role.got, "禁止目标红线") {
+			t.Errorf("[disabled] %s prompt unexpectedly included prohibited targets block", role.name)
 		}
 	}
 
 	OpsecEnabled = func() bool { return true }
-	withOpsec := workerSystem("", "", "/data", "/work", 0)
-	if !strings.Contains(withOpsec, "禁止目标红线") || !strings.Contains(withOpsec, "OPSEC 准则") {
-		t.Fatalf("worker prompt with opsec enabled must carry both compliance and opsec blocks")
+	withOpsecOnly := workerSystem("", "", "/data", "/work", 0)
+	if strings.Contains(withOpsecOnly, "禁止目标红线") || !strings.Contains(withOpsecOnly, "OPSEC 准则") {
+		t.Fatalf("worker prompt with compliance disabled and opsec enabled should carry only opsec block")
+	}
+
+	ProhibitedTargetsEnabled = func() bool { return true }
+	withBoth := workerSystem("", "", "/data", "/work", 0)
+	if !strings.Contains(withBoth, "禁止目标红线") || !strings.Contains(withBoth, "OPSEC 准则") {
+		t.Fatalf("worker prompt with both enabled must carry both compliance and opsec blocks")
 	}
 }

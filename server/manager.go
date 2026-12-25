@@ -286,9 +286,9 @@ type Manager struct {
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
-	taskStateMu         sync.Mutex
-	controlMu           *sync.Mutex // Server's admission/task-control mutex, when attached.
-	mu                  sync.RWMutex
+	taskStateMu               sync.Mutex
+	controlMu                 *sync.Mutex // Server's admission/task-control mutex, when attached.
+	mu                        sync.RWMutex
 	tasks                     map[string]*Task
 	workerConfigChanged       func()
 	taskTerminal              func(taskID, status string)
@@ -356,17 +356,18 @@ func (m *Manager) notifyTaskTerminal(taskID, status string) {
 
 // Settings keys the UI toggles at runtime.
 const (
-	settingTrafficCapture      = "traffic_capture"
-	settingBrowserScreenshot   = "browser_screenshot_enabled"
-	settingScreenshotTimestamp = "browser_screenshot_timestamp_enabled"
-	settingOpsecEnabled        = "opsec_enabled"
-	settingAgentTrafficBinding = "agent_traffic_binding"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingDeepSeekSearchKey   = "deepseek_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	settingTrafficCapture           = "traffic_capture"
+	settingBrowserScreenshot        = "browser_screenshot_enabled"
+	settingScreenshotTimestamp      = "browser_screenshot_timestamp_enabled"
+	settingOpsecEnabled             = "opsec_enabled"
+	settingProhibitedTargetsEnabled = "prohibited_targets_enabled"
+	settingAgentTrafficBinding      = "agent_traffic_binding"
+	settingWebSearchOn              = "web_search_enabled"
+	settingWebSearchBackend         = "web_search_backend"
+	settingBraveKey                 = "brave_search_api_key"
+	settingTavilyKey                = "tavily_search_api_key"
+	settingDeepSeekSearchKey        = "deepseek_search_api_key"
+	settingWebSearchProxy           = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -398,9 +399,10 @@ const (
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
 	// Default states for core evidence/intelligence toggles when unset in DB.
-	defaultBrowserScreenshot   = true
-	defaultScreenshotTimestamp = true
-	defaultAgentTrafficBinding = true
+	defaultBrowserScreenshot        = true
+	defaultScreenshotTimestamp      = true
+	defaultAgentTrafficBinding      = true
+	defaultProhibitedTargetsEnabled = true
 )
 
 // WorkerPool binds a number of worker slots to one LLM profile. Profile IDs are
@@ -2161,6 +2163,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2223,6 +2226,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is

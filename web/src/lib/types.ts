@@ -1016,6 +1016,8 @@ export interface Settings {
   browser_screenshot_timestamp_enabled?: boolean;
   /** 是否向 Agent 注入统一 OPSEC 准则。默认关闭。 */
   opsec_enabled?: boolean;
+  /** 是否向全部 Agent 注入禁止针对 gov/edu/mil 等敏感目标的提示词红线。默认开启。 */
+  prohibited_targets_enabled?: boolean;
   credential_agent_enabled: boolean;
   credential_traffic_binding: boolean;
   task_intelligence_enabled: boolean; // 默认开启；关闭不注入情报工具或提示

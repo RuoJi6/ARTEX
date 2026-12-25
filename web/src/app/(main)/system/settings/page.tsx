@@ -23,7 +23,12 @@ import { api } from "@/lib/api";
 import type { LLMProfile, Settings, WorkerPool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { AutomationExperimentalCard, ConstraintsCard, IntelligenceCard } from "./_components/agent-behavior-cards";
+import {
+  AutomationExperimentalCard,
+  ConstraintsCard,
+  IntelligenceCard,
+  ProhibitedTargetsCard,
+} from "./_components/agent-behavior-cards";
 import { BackupCard } from "./_components/backup-card";
 import { BasicAuthCard } from "./_components/basic-auth-card";
 import { ChatPreferencesCard } from "./_components/chat-preferences-card";
@@ -58,6 +63,7 @@ interface SettingsFormState {
   browserScreenshot: boolean;
   browserScreenshotTimestamp: boolean;
   opsecEnabled: boolean;
+  prohibitedTargetsEnabled: boolean;
   agentTrafficBinding: boolean;
   webSearch: boolean;
   backend: string;
@@ -85,6 +91,7 @@ const DEFAULT_SETTINGS_STATE: SettingsFormState = {
   browserScreenshot: true,
   browserScreenshotTimestamp: true,
   opsecEnabled: false,
+  prohibitedTargetsEnabled: true,
   agentTrafficBinding: true,
   webSearch: false,
   backend: "ddgs",
@@ -113,6 +120,7 @@ function mapSettingsToState(s: Settings): SettingsFormState {
     browserScreenshot: s.browser_screenshot_enabled !== false,
     browserScreenshotTimestamp: s.browser_screenshot_timestamp_enabled !== false,
     opsecEnabled: !!s.opsec_enabled,
+    prohibitedTargetsEnabled: s.prohibited_targets_enabled !== false,
     agentTrafficBinding: s.agent_traffic_binding !== false,
     webSearch: !!s.web_search_enabled,
     backend: s.web_search_backend || "ddgs",
@@ -315,6 +323,18 @@ export default function SystemSettingsPage() {
       ),
     },
     {
+      id: "prohibitedTargets",
+      category: "agent",
+      keywordKeys: ["settings.keywords.prohibitedTargets"],
+      render: () => (
+        <ProhibitedTargetsCard
+          loaded={loaded}
+          prohibitedTargetsEnabled={state.prohibitedTargetsEnabled}
+          onSettingsUpdated={apply}
+        />
+      ),
+    },
+    {
       id: "constraints",
       category: "agent",
       keywordKeys: ["settings.keywords.constraints"],
@@ -443,6 +463,23 @@ export default function SystemSettingsPage() {
             <span className="text-muted-foreground">{t("settings.overview.capture")}</span>
             <span className="font-medium">
               {state.trafficCapture ? t("settings.status.on") : t("settings.status.off")}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => selectCategory("agent")}
+            className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1 text-xs transition-colors hover:bg-muted"
+          >
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                state.prohibitedTargetsEnabled ? "bg-emerald-500" : "bg-destructive",
+              )}
+            />
+            <span className="text-muted-foreground">{t("settings.overview.prohibitedTargets")}</span>
+            <span className="font-medium">
+              {state.prohibitedTargetsEnabled ? t("settings.status.on") : t("settings.status.off")}
             </span>
           </button>
 
