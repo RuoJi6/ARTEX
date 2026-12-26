@@ -106,7 +106,16 @@ type stdioMCPClient struct {
 	closeOnce   sync.Once
 }
 
-const maxSandboxBrowserMCPPerTarget = 2
+// maxSandboxBrowserMCPPerTarget bounds how many browser MCP clients may be
+// attached to one task sandbox at the same time. Every running agent connects
+// all visible MCP servers in AugmentTools (even if it never calls a browser
+// tool), so this ceiling must cover the whole per-task worker pool plus the
+// planner and the main conversation, which each hold one slot while running.
+// The effective concurrency is still bounded by the task's worker pool; this
+// constant only has to be large enough that workers never queue on a browser
+// slot. 20 covers typical worker pool sizes (up to 18 workers) plus one slot
+// each for the main conversation and the planner.
+const maxSandboxBrowserMCPPerTarget = 20
 
 var (
 	sandboxBrowserSlotsMu sync.Mutex
