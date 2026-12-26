@@ -15,7 +15,7 @@ ARG TARGETARCH
 # 主服务镜像只保留运行 ARTEX Go 控制面所需的最小基础依赖；
 # 渗透工具链与 Playwright/Chromium 已拆入独立沙箱镜像（Dockerfile.sandbox）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl tzdata \
+      ca-certificates curl tzdata python3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV TZ=Asia/Shanghai
@@ -31,6 +31,17 @@ COPY skills/ /app/skills/
 # 页面「一键更新」才能在容器可写层里换装二进制。整个容器内不再有 root 进程，
 # 因此即便控制面被攻破、改写了 /app/artex，也拿不回 root。
 RUN mkdir -p /app/data && chown -R 1000:1000 /app
+# xunjian 运行时适配：原版 skill 脚本硬编码 /root/.claude/skills/xunjian（skill 目录）、
+# /root/.claude/projects/<slug>/<sid>/subagents（agent_slots.py 真兵计数）、/tmp/xj_sessions
+# （hook_inject.py 会话目录）。这里预建目录/符号链接与 claude/crontab 兼容 shim，skill 文件零改动。
+RUN mkdir -p /root/.claude/skills /root/.claude/agents /root/.claude/projects /tmp/xj_sessions \
+    && ln -sfn /app/skills/xunjian /root/.claude/skills/xunjian \
+    && chmod 755 /root && chmod -R 777 /root/.claude /tmp/xj_sessions \
+    && printf '#!/bin/sh\necho "claude (ARTEX shim) 0.0.0"\n' > /usr/local/bin/claude \
+    && chmod +x /usr/local/bin/claude \
+    && printf '#!/bin/sh\nif [ "$1" = "-l" ]; then cat /tmp/xj_crontab 2>/dev/null; exit 0; fi\nif [ "$1" = "-" ]; then cat > /tmp/xj_crontab; exit 0; fi\nexit 0\n' > /usr/local/bin/crontab \
+    && chmod +x /usr/local/bin/crontab \
+    && printf 'import os, sys\ndef _xj_defaults():\n    try:\n        if sys.argv and os.path.basename(sys.argv[0]) == "queue_daemon.py":\n            if "--sdir" not in sys.argv:\n                sys.argv += ["--sdir", os.environ.get("XJ_SDIR") or os.getcwd()]\n            if "--skill-dir" not in sys.argv:\n                sys.argv += ["--skill-dir", os.environ.get("SKILL_DIR") or os.path.join(os.getcwd(), ".xunjian")]\n    except Exception:\n        pass\n_xj_defaults()\n' > /usr/lib/python3/dist-packages/sitecustomize.py
 # data/（SQLite + jwt.key）持久化点
 VOLUME ["/app/data"]
 EXPOSE 8787 8788

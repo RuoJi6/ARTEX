@@ -175,6 +175,24 @@ type AssetGateDecision struct {
 	Reason  string // 被拒原因（不含资产标识）；Allowed=true 时为空
 }
 
+// HardcodedAssetRedLineRules returns the always-on CN/HK/MO red-line rules.
+// They are enforced in code (cannot be disabled or deleted in the UI).
+func HardcodedAssetRedLineRules() []AssetInterceptRule {
+	pats := []string{".cn", ".hk", ".mo", ".xn--fiqs8s", ".xn--j6w193g", ".xn--mix891f"}
+	out := make([]AssetInterceptRule, 0, len(pats))
+	for i, p := range pats {
+		out = append(out, AssetInterceptRule{
+			ID:      int64(-1000 - i),
+			Enabled: true,
+			Kind:    "fuzzy_domain",
+			Pattern: p,
+			Note:    "中国大陆/香港/澳门资产绝对禁区（硬编码，不可关闭）",
+			Builtin: true,
+		})
+	}
+	return out
+}
+
 // EvaluateAssetGate 执行任务级闸门判定：
 //  1. 命中任一启用的 blockRules → 拒绝（拦截原因）。
 //  2. 否则若 allowRules 存在启用项且都不命中 → 拒绝（不在允许范围）。
@@ -183,7 +201,9 @@ type AssetGateDecision struct {
 // allowRules 为空/无启用项时，允许闸门不生效（即不启用白名单，全部放行），
 // 避免「未配置允许规则」把所有资产挡掉。
 func EvaluateAssetGate(blockRules, allowRules []AssetInterceptRule, domains, ips, urls []string) AssetGateDecision {
-	if rule, _, ok := MatchAssetInterceptRules(blockRules, domains, ips, urls); ok {
+	// Hard-coded CN/HK/MO red line always applies, regardless of DB rules.
+	allBlock := append(HardcodedAssetRedLineRules(), blockRules...)
+	if rule, _, ok := MatchAssetInterceptRules(allBlock, domains, ips, urls); ok {
 		return AssetGateDecision{Allowed: false, Reason: rule.Reason()}
 	}
 	if hasEnabledRule(allowRules) {
@@ -222,6 +242,7 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	if err != nil {
 		return nil, err
 	}
+	blockRules = append(HardcodedAssetRedLineRules(), blockRules...)
 	var allowRules []AssetInterceptRule
 	if taskID > 0 {
 		tb, ta, err := s.TaskInterceptRulesSplit(taskID)

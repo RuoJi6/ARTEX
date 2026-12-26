@@ -314,6 +314,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV3(); err != nil {
 		return fmt.Errorf("seed intercept rules v3: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV4(); err != nil {
+		return fmt.Errorf("seed intercept rules v4: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -649,4 +652,27 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v3", "done")
+}
+
+// deleteSystemPathRuleName / patterns for the built-in "删除系统关键目录" rule.
+// v1's pattern matched any `rm ... /dev` within 60 chars, so a harmless
+// `rm -f a.txt && curl -o /dev/null` was denied as "删除系统关键路径". v4 anchors
+// the system path right after the rm flags so only actual `rm <syspath>` hits.
+const (
+	deleteSystemPathRuleName = "[内置] 删除系统关键目录"
+	deleteSystemPathOldPat   = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+	deleteSystemPathNewPat   = `\brm\b(?:\s+-{1,2}[a-zA-Z-]+)*\s+["']?(?:/(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"']|$)|/(?:\s|$|["']))`
+)
+
+// seedDefaultInterceptRulesV4 migrates the untouched built-in pattern to the
+// anchored one; a user-edited pattern is left alone.
+func (d *DB) seedDefaultInterceptRulesV4() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v4"); v == "done" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$2 WHERE name=$1 AND pattern=$3`,
+		deleteSystemPathRuleName, deleteSystemPathNewPat, deleteSystemPathOldPat); err != nil {
+		return fmt.Errorf("rule %q: %w", deleteSystemPathRuleName, err)
+	}
+	return d.SetSetting("intercept_default_rules_v4", "done")
 }

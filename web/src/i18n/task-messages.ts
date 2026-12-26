@@ -400,6 +400,11 @@ export const taskMessages = {
     "要达成什么，例如：拿下后台管理权限、获取服务器权限",
     "Desired outcome, for example: Assess access to the admin panel or server",
   ],
+  "taskUI.xunjianMode": ["xunjian 巡查模式", "xunjian recon mode"],
+  "taskUI.xunjianModeHelp": [
+    "开启后主 Agent 直接运行 xunjian team-lead（不走 planner/worker）；描述填目标域名/IP，目标随便写（如「xunjian 全维度巡查 example.com」），创建后在会话里发送目标即可自动补全 xunjian 提示词并开跑。",
+    "When on, the main agent runs the xunjian team-lead (no planner/worker). Put the target domain/IP in Description; then send the target in the session to auto-expand the xunjian prompt and start.",
+  ],
   "taskUI.shareGlobal": ["共享全局资产", "Share global assets"],
   "taskUI.shareGlobalHelp": [
     "默认关闭，仅使用本任务及明确关联任务的资产。开启后可查询全局资产库，测试仍须遵守授权范围。",
@@ -454,7 +459,7 @@ export const taskMessages = {
   "taskUI.workerCount": ["Worker 运行数量（可选）", "Worker count (optional)"],
   "taskUI.globalDefault": ["留空 = 全局默认", "Leave empty for global default"],
   "taskUI.workerCountHelp": [
-    "单独设置本任务并发运行的工作 Agent 数量；留空或 0 = 用全局默认（系统设置里的工作并发，默认 3）。上限 50。",
+    "单独设置本任务并发运行的工作 Agent 数量；留空或 0 = 用全局默认（系统设置里的工作并发，默认 10）。上限 50。",
     "Set concurrent Workers for this task. Leave empty or enter 0 to use the global Worker concurrency setting (default: 3). Maximum: 50.",
   ],
   "taskUI.seedIntent": ["直接下发首个意图（描述+目标）", "Send the first intent directly (description + goal)"],

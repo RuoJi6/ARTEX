@@ -37,6 +37,7 @@ import { PythonInterpreterCard, WebSearchCard, WorkersCard } from "./_components
 import { SandboxCard } from "./_components/sandbox-card";
 import { BrowserSecurityCard, ProxyShortcutCard, TrafficRecordingCard } from "./_components/traffic-security-cards";
 import { UpdateCard } from "./_components/update-card";
+import { XunjianCard } from "./_components/xunjian-card";
 
 type CategoryId = "maintenance" | "security" | "runtime" | "traffic" | "agent" | "preferences";
 
@@ -64,6 +65,10 @@ interface SettingsFormState {
   browserScreenshotTimestamp: boolean;
   opsecEnabled: boolean;
   prohibitedTargetsEnabled: boolean;
+  xunjianScoutLimit: number;
+  xunjianAttackerLimit: number;
+  xunjianCriticalLimit: number;
+  xunjianPromptTemplate: string;
   agentTrafficBinding: boolean;
   webSearch: boolean;
   backend: string;
@@ -92,6 +97,10 @@ const DEFAULT_SETTINGS_STATE: SettingsFormState = {
   browserScreenshotTimestamp: true,
   opsecEnabled: false,
   prohibitedTargetsEnabled: true,
+  xunjianScoutLimit: 10,
+  xunjianAttackerLimit: 30,
+  xunjianCriticalLimit: 30,
+  xunjianPromptTemplate: "",
   agentTrafficBinding: true,
   webSearch: false,
   backend: "ddgs",
@@ -121,6 +130,10 @@ function mapSettingsToState(s: Settings): SettingsFormState {
     browserScreenshotTimestamp: s.browser_screenshot_timestamp_enabled !== false,
     opsecEnabled: !!s.opsec_enabled,
     prohibitedTargetsEnabled: s.prohibited_targets_enabled !== false,
+    xunjianScoutLimit: typeof s.xunjian_scout_limit === "number" ? s.xunjian_scout_limit : 10,
+    xunjianAttackerLimit: typeof s.xunjian_attacker_limit === "number" ? s.xunjian_attacker_limit : 30,
+    xunjianCriticalLimit: typeof s.xunjian_critical_attacker_limit === "number" ? s.xunjian_critical_attacker_limit : 30,
+    xunjianPromptTemplate: s.xunjian_prompt_template ?? "",
     agentTrafficBinding: s.agent_traffic_binding !== false,
     webSearch: !!s.web_search_enabled,
     backend: s.web_search_backend || "ddgs",
@@ -330,6 +343,21 @@ export default function SystemSettingsPage() {
         <ProhibitedTargetsCard
           loaded={loaded}
           prohibitedTargetsEnabled={state.prohibitedTargetsEnabled}
+          onSettingsUpdated={apply}
+        />
+      ),
+    },
+    {
+      id: "xunjian",
+      category: "agent",
+      keywordKeys: ["settings.keywords.xunjian"],
+      render: () => (
+        <XunjianCard
+          loaded={loaded}
+          scoutLimit={state.xunjianScoutLimit}
+          attackerLimit={state.xunjianAttackerLimit}
+          criticalLimit={state.xunjianCriticalLimit}
+          promptTemplate={state.xunjianPromptTemplate}
           onSettingsUpdated={apply}
         />
       ),

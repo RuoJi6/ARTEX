@@ -147,6 +147,7 @@ function sessionKeyOf(a: Activity): string {
   if (a.worker === "mainagent") return `main:${a.main_seg ?? 0}`; // one key per conversation segment
   if (a.worker === "planner") return "plan";
   if (a.intent_id) return `intent:${a.intent_id}`;
+  if (a.worker) return `subagent:${a.worker}`; // xunjian subagents (dispatcher/scout/attacker/...)
   return "unknown";
 }
 
@@ -243,6 +244,7 @@ const roleMeta = (ui: UITranslate) =>
     worker: { label: "Workers", icon: RadioIcon },
     system: { label: ui("screen.dd0bee3359fe82"), icon: HistoryIcon },
     trigger: { label: "Triggered agents", icon: RadioIcon },
+    subagent: { label: "Subagents", icon: RadioIcon },
   }) as const;
 
 // The main-agent session is the interactive entry point of this tab and has no
@@ -299,6 +301,7 @@ function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
   if (s.role === "planner") return "plan";
   if (s.role === "system") return "system";
+  if (s.role === "subagent") return s.id;
   return `intent:${s.intent_id}`;
 }
 
@@ -561,6 +564,9 @@ export function SessionsTab({
   const activeId = focusSession?.id ?? selectedSessionId;
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
+  // xunjian subagent sessions (dispatcher/scout/attacker/...), discovered from the
+  // task activity stream (non-mainagent workers without an intent node).
+  const [subagentSessions, setSubagentSessions] = React.useState<Session[]>([]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
   const [creatingMain, setCreatingMain] = React.useState(false);
   const [confirmNewMain, setConfirmNewMain] = React.useState(false);
@@ -998,6 +1004,21 @@ export function SessionsTab({
         const segs = ms.sessions.length ? ms.sessions : [{ seq: 0, created_at: "" }];
         setMainSegs(segs);
         setCurrentSeg(ms.current);
+        const nowMs = Date.now();
+        setSubagentSessions(
+          (ms.subagents ?? []).map((w) => {
+            const ts = Date.parse(w.last_ts);
+            const live = Number.isFinite(ts) && nowMs - ts < 90_000;
+            return {
+              id: `subagent:${w.worker}`,
+              role: "subagent" as const,
+              title: w.worker,
+              status: live ? "running" : "done",
+              live,
+              last_activity: w.last_ts,
+            };
+          }),
+        );
         bootKey = mainSessionKey(ms.current);
         if (bootKey !== mainSessionKey(0)) loadingKeysRef.current.delete(mainSessionKey(0));
         loadingKeysRef.current.add(bootKey);
@@ -1054,6 +1075,24 @@ export function SessionsTab({
               });
           }
           const k = sessionKeyOf(a);
+          if (k.startsWith("subagent:")) {
+            const name = k.slice("subagent:".length);
+            setSubagentSessions((prev) =>
+              prev.some((s) => s.id === k)
+                ? prev
+                : [
+                    ...prev,
+                    {
+                      id: k,
+                      role: "subagent",
+                      title: name,
+                      status: "running",
+                      live: true,
+                      last_activity: a.ts,
+                    },
+                  ],
+            );
+          }
           setStore((prev) => {
             const cur = prev[k] ?? emptyState();
             const activeK = activeKeyRef.current;
@@ -1320,6 +1359,7 @@ export function SessionsTab({
     const items = [
       ...mainSessions,
       { ...PLANNER_SESSION(ui), live: plannerLive },
+      ...subagentSessions,
       ...workerSessions,
       ...triggerConvs.map((c): Session => ({
         id: `conv-${c.id}`,
@@ -1334,11 +1374,12 @@ export function SessionsTab({
     const located = focusSession ?? retainedSession ?? linkedSession;
     if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, triggerConvs, focusSession, retainedSession, linkedSession, ui]);
+  }, [mainSessions, subagentSessions, workerSessions, plannerLive, triggerConvs, focusSession, retainedSession, linkedSession, ui]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
     planner: sessions.filter((s) => s.role === "planner"),
+    subagent: sessions.filter((s) => s.role === "subagent"),
     worker: sessions.filter((s) => s.role === "worker"),
     system: sessions.filter((s) => s.role === "system"),
     trigger: sessions.filter((s) => s.role === "trigger"),
@@ -1741,7 +1782,7 @@ export function SessionsTab({
             )}
           >
             <div className="flex w-full flex-col gap-3 p-2">
-              {(["mainagent", "planner", "system", "trigger", "worker"] as const).map((role) => {
+              {(["mainagent", "planner", "subagent", "system", "trigger", "worker"] as const).map((role) => {
                 const items = grouped[role];
                 if (!items.length) return null;
                 const Meta = roleMeta(ui)[role];

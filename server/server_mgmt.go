@@ -108,6 +108,7 @@ func (s *Server) beginTaskDelete(taskID string) bool {
 		if s.m != nil && s.m.pg != nil {
 			_ = s.m.ClearPauseReason(taskID)
 		}
+		agent.DropXunjianSession("task-" + taskID)
 	}
 	return ok
 }
@@ -2246,6 +2247,10 @@ func withGlobalVars(vars []db.PromptVar) []db.PromptVar {
 func validateTemplate(tmpl string, catalog []db.PromptVar) string {
 	t, err := template.New("p").Option("missingkey=error").Parse(tmpl)
 	if err != nil {
+		// Literal-brace prompts (no {{.Var}} field actions) are valid plain text.
+		if !strings.Contains(tmpl, "{{.") && !strings.Contains(tmpl, "{{ .") {
+			return ""
+		}
 		return "模板语法错误: " + err.Error()
 	}
 	allowed := map[string]bool{}
@@ -2264,6 +2269,9 @@ func validateTemplate(tmpl string, catalog []db.PromptVar) string {
 func renderPrompt(tmpl string, catalog []db.PromptVar, sample map[string]string) (string, error) {
 	t, err := template.New("p").Option("missingkey=error").Parse(tmpl)
 	if err != nil {
+		if !strings.Contains(tmpl, "{{.") && !strings.Contains(tmpl, "{{ .") {
+			return tmpl, nil
+		}
 		return "", err
 	}
 	data := map[string]any{}

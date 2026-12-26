@@ -127,3 +127,29 @@ func TestAssetInterceptCandidates(t *testing.T) {
 		t.Fatalf("URL 中的 IP 应被 CIDR 命中, ips=%v rule=%+v", ips, r)
 	}
 }
+
+func TestHardcodedCNHKMOAssetGate(t *testing.T) {
+	cases := []struct {
+		domain string
+		allow  bool
+	}{
+		{"example.cn", false},
+		{"sub.example.com.cn", false},
+		{"example.hk", false},
+		{"example.com.hk", false},
+		{"example.mo", false},
+		{"example.tw", true},
+		{"example.com", true},
+	}
+	for _, c := range cases {
+		d := EvaluateAssetGate(nil, nil, []string{c.domain}, nil, nil)
+		if d.Allowed != c.allow {
+			t.Errorf("domain %q allowed=%v, want %v (reason=%s)", c.domain, d.Allowed, c.allow, d.Reason)
+		}
+	}
+	// Even a task-level allow-list cannot override the hard-coded red line.
+	allow := []AssetInterceptRule{{Enabled: true, Kind: "fuzzy_domain", Pattern: ".cn"}}
+	if d := EvaluateAssetGate(nil, allow, []string{"example.cn"}, nil, nil); d.Allowed {
+		t.Errorf("allow-list should not override hard-coded CN red line")
+	}
+}

@@ -60,3 +60,6 @@ Thumbs.db
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# local env backups
+.env.bak-*
