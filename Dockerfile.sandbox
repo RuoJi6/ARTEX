@@ -83,6 +83,18 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true \
     && setcap cap_net_raw+ep /usr/bin/nmap \
     && (setcap cap_net_raw+ep /usr/bin/nping 2>/dev/null || true) \
     && (setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || setcap cap_net_raw+ep /bin/ping 2>/dev/null || true)
+# xunjian 运行时适配（skill 文件零改动）：agent_slots.py 从
+# /root/.claude/projects/<slug(sdir)>/<sid>/subagents 读取真实 subagent 计数，
+# 运行时会在沙箱内把该路径 symlink 到 /workspace/pipeline/.subagents。
+# 同时提供 claude/crontab 兼容 shim 与 queue_daemon.py 缺省参数注入。
+RUN mkdir -p /root/.claude/projects/-workspace /root/.claude/agents /root/.claude/skills \
+    && ln -sfn /workspace/.xunjian /root/.claude/skills/xunjian \
+    && chmod 755 /root && chmod -R 777 /root/.claude \
+    && printf '#!/bin/sh\necho "claude (ARTEX shim) 0.0.0"\n' > /usr/local/bin/claude \
+    && chmod +x /usr/local/bin/claude \
+    && printf '#!/bin/sh\nif [ "$1" = "-l" ]; then cat /tmp/xj_crontab 2>/dev/null; exit 0; fi\nif [ "$1" = "-" ]; then cat > /tmp/xj_crontab; exit 0; fi\nexit 0\n' > /usr/local/bin/crontab \
+    && chmod +x /usr/local/bin/crontab \
+    && printf 'import os, sys\ndef _xj_defaults():\n    try:\n        if sys.argv and os.path.basename(sys.argv[0]) == "queue_daemon.py":\n            if "--sdir" not in sys.argv:\n                sys.argv += ["--sdir", os.environ.get("XJ_SDIR") or os.getcwd()]\n            if "--skill-dir" not in sys.argv:\n                sys.argv += ["--skill-dir", os.environ.get("SKILL_DIR") or os.path.join(os.getcwd(), ".xunjian")]\n    except Exception:\n        pass\n_xj_defaults()\n' > /usr/local/lib/python3.12/site-packages/sitecustomize.py
 USER 1000:1000
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

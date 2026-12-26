@@ -62,6 +62,29 @@ func (s *Server) egressBlacklistSyncAssetEnabled() bool {
 	return s.m.pg.GetBool(settingEgressBlacklistSync, false)
 }
 
+// hardcodedEgressRedLineRules returns the always-on CN/HK/MO egress block
+// rules. They are appended to the recording proxy and gateway blacklists in
+// code and cannot be disabled from the UI.
+func hardcodedEgressRedLineRules() []traffic.EgressBlacklistRule {
+	pats := []string{"cn", "hk", "mo", "xn--fiqs8s", "xn--j6w193g", "xn--mix891f"}
+	out := make([]traffic.EgressBlacklistRule, 0, len(pats))
+	for i, p := range pats {
+		r := traffic.EgressBlacklistRule{
+			ID:      fmt.Sprintf("redline-cn-hk-mo-%d", i),
+			Enabled: true,
+			Kind:    "suffix",
+			Pattern: p,
+			Note:    "中国大陆/香港/澳门资产绝对禁区（硬编码，不可关闭）",
+			Source:  "hardcoded",
+		}
+		if err := traffic.NormalizeEgressRule(&r); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // translateAssetInterceptRules converts enabled global asset_intercept_rules
 // into network-layer egress blacklist rules. Rules that only match URL paths
 // without a concrete host are skipped because network-layer checks operate on
@@ -136,7 +159,8 @@ func (s *Server) syncEgressBlacklist() {
 		return
 	}
 	custom := s.loadCustomEgressBlacklist()
-	effective := make([]traffic.EgressBlacklistRule, 0, len(custom))
+	effective := make([]traffic.EgressBlacklistRule, 0, len(custom)+6)
+	effective = append(effective, hardcodedEgressRedLineRules()...)
 	effective = append(effective, custom...)
 	if s.egressBlacklistSyncAssetEnabled() && s.m.pg != nil {
 		if assetRules, err := s.m.pg.ListAssetInterceptRules(); err == nil {
@@ -150,10 +174,10 @@ func (s *Server) syncEgressBlacklist() {
 func (s *Server) getEgressBlacklist(w http.ResponseWriter, r *http.Request) {
 	custom := s.loadCustomEgressBlacklist()
 	syncOn := s.egressBlacklistSyncAssetEnabled()
-	synced := []traffic.EgressBlacklistRule{}
+	synced := hardcodedEgressRedLineRules()
 	if s.m.pg != nil {
 		if assetRules, err := s.m.pg.ListAssetInterceptRules(); err == nil {
-			synced = translateAssetInterceptRules(assetRules)
+			synced = append(synced, translateAssetInterceptRules(assetRules)...)
 		}
 	}
 	events := []traffic.EgressBlockEvent{}

@@ -361,6 +361,10 @@ const (
 	settingScreenshotTimestamp      = "browser_screenshot_timestamp_enabled"
 	settingOpsecEnabled             = "opsec_enabled"
 	settingProhibitedTargetsEnabled = "prohibited_targets_enabled"
+	settingXunjianScoutLimit        = "xunjian_scout_limit"
+	settingXunjianAttackerLimit     = "xunjian_attacker_limit"
+	settingXunjianCriticalLimit     = "xunjian_critical_attacker_limit"
+	settingXunjianPromptTemplate    = "xunjian_prompt_template"
 	settingAgentTrafficBinding      = "agent_traffic_binding"
 	settingWebSearchOn              = "web_search_enabled"
 	settingWebSearchBackend         = "web_search_backend"
@@ -394,7 +398,9 @@ const (
 	// deepSeekWebSearchBackend calls DeepSeek's independent web-search API.
 	deepSeekWebSearchBackend = "deepseek"
 	// defaultWorkers is the concurrent work-agent count when the setting is unset.
-	defaultWorkers = 3
+	// (Task engine only; xunjian chat concurrency is governed by the xunjian
+	// scout/attacker/critical limits.)
+	defaultWorkers = 10
 	// defaultConcurrencyLimit is the simultaneous-running-task cap when the feature
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5

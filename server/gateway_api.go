@@ -81,8 +81,9 @@ func (s *Server) getGatewayPolicy(w http.ResponseWriter, r *http.Request) {
 		snap.PassthroughHosts = s.m.traffic.PassthroughHosts()
 	}
 
-	// Global + synced egress blacklist rules.
-	rules := s.loadCustomEgressBlacklist()
+	// Global + synced egress blacklist rules (hard-coded CN/HK/MO red line first).
+	rules := hardcodedEgressRedLineRules()
+	rules = append(rules, s.loadCustomEgressBlacklist()...)
 	if s.egressBlacklistSyncAssetEnabled() && s.m.pg != nil {
 		if globalAssets, err := s.m.pg.ListAssetInterceptRules(); err == nil {
 			rules = append(rules, translateAssetInterceptRules(globalAssets)...)

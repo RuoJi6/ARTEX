@@ -288,6 +288,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
+		s.wireXunjian(s.skillDir, m.dir) // xunjian 运行时（skill/agents/tools/hooks 装配）
 		s.seedOrchestrationTools() // P2 跨任务编排工具 seed 进 tools 表(可按 agent 绑定)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
@@ -381,7 +382,7 @@ func (s *Server) restoreTaskRuntimes() {
 		}
 		// 任务级超时:为每个未终态、带 timeout 的任务起 deadline 协调器,独立于 planner/worker
 		// loop——非活跃任务重启后也能在到点后被收尾(deadline 已过则立即走收尾时序)。
-		if !isTerminalStatus(lifecycle.Status) {
+		if !isTerminalStatus(lifecycle.Status) && !s.taskXunjianMode(t) {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
@@ -390,6 +391,11 @@ func (s *Server) restoreTaskRuntimes() {
 	// Paused tasks stay stopped until explicitly resumed (startAdmittedTask calls
 	// engine.Run); queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
+		if s.taskXunjianMode(t) {
+			// xunjian 任务由主 Agent 聊天（xunjian team-lead）驱动，不启动
+			// planner/worker 引擎——否则 goalless 分支会在无意图时把任务误标 done。
+			continue
+		}
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !lifecycle.Paused && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
@@ -1619,6 +1625,10 @@ func (s *Server) resolvedTaskStatusFromSnapshot(t *Task, lifecycle taskLifecycle
 		return "queued"
 	case lifecycle.Paused || s.engine.IsPaused(t.ID):
 		return "paused"
+	case lifecycle.Status == "running" && s.taskXunjianMode(t):
+		// xunjian 任务由主 Agent 聊天驱动（不走 planner/worker 引擎），DB 状态
+		// running 即代表巡查进行中，不应因 engine 未启动而显示成「待运行」。
+		return "running"
 	case t.llmStateSnapshot().FailoverState == "chain_exhausted" && s.engine.Started(t.ID):
 		// LLM readiness is an execution dependency, not lifecycle state. Keeping
 		// an exhausted task running lets the user edit/reset its chain directly.
@@ -2063,6 +2073,7 @@ type createTaskReq struct {
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	ProxyRoute     *ProxyRouteInput       `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
+	XunjianMode    bool                   `json:"xunjian_mode,omitempty"` // xunjian 任务：主 Agent 聊天跑 xunjian team-lead，不启动 planner/worker 引擎
 }
 
 // taskCreateError is a rejected task creation: an HTTP-style status plus a
@@ -2224,6 +2235,13 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		if _, err := s.setContainerProxyRoute("task", t.ID, *validatedProxy); err != nil {
 			log.Printf("[task] 新建任务 #%s 应用代理路由失败: %v", t.ID, err)
 		}
+	}
+	if req.XunjianMode {
+		// xunjian task: driven by the main-agent chat (xunjian team-lead), not by
+		// the planner/worker engine — do not launch the task engine.
+		s.markXunjianTask(t)
+		log.Printf("[task] 新建 xunjian 任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
+		return t, nil
 	}
 	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
 	// 共享的建后流程(seed + 种子意图 + 后台目标分解 + engine.Run),与 spawn_task 复用同一段。
@@ -2526,6 +2544,9 @@ func (s *Server) taskCoverageGraph(w http.ResponseWriter, r *http.Request) {
 	if as == nil {
 		writeErr(w, 503, "asset store 未启用")
 		return
+	}
+	if s.taskXunjianMode(t) {
+		s.syncXunjianTask(t)
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	g, err := as.BuildCoverageGraph(taskID, t.ExpID)
@@ -3463,6 +3484,9 @@ func (s *Server) explorationGraph(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"nodes": []any{}, "edges": []any{}})
 		return
 	}
+	if s.taskXunjianMode(t) {
+		s.syncXunjianTask(t)
+	}
 	nodes, err := t.Store.Nodes(2000)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -3660,6 +3684,12 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 			return db.ActivitySessionFilter{}, false
 		}
 		return db.ActivitySessionFilter{NodeID: &id}, true
+	case strings.HasPrefix(sess, "subagent:"):
+		name := strings.TrimSpace(strings.TrimPrefix(sess, "subagent:"))
+		if name == "" {
+			return db.ActivitySessionFilter{}, false
+		}
+		return db.ActivitySessionFilter{Worker: name}, true
 	}
 	return db.ActivitySessionFilter{}, false
 }
@@ -4313,6 +4343,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"browser_screenshot_timestamp_enabled": s.m.pg.GetBool(settingScreenshotTimestamp, defaultScreenshotTimestamp),
 		"opsec_enabled":                        s.m.pg.GetBool(settingOpsecEnabled, false),
 		"prohibited_targets_enabled":           s.m.pg.GetBool(settingProhibitedTargetsEnabled, defaultProhibitedTargetsEnabled),
+		"xunjian_scout_limit":                  s.xunjianScoutLimit(),
+		"xunjian_attacker_limit":               s.xunjianAttackerLimit(),
+		"xunjian_critical_attacker_limit":      s.xunjianCriticalLimit(),
+		"xunjian_prompt_template":              s.xunjianPromptTemplate(),
 		"agent_traffic_binding":                s.m.pg.GetBool(settingAgentTrafficBinding, defaultAgentTrafficBinding),
 		"task_intelligence_enabled":            s.m.pg.GetBool(db.SettingTaskIntelligence, db.DefaultTaskIntelligence),
 		db.SettingTaskAutoTitle:                s.m.pg.GetBool(db.SettingTaskAutoTitle, false),
@@ -4414,6 +4448,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		ScreenshotTimestamp      *bool `json:"browser_screenshot_timestamp_enabled"`
 		OpsecEnabled             *bool `json:"opsec_enabled"`
 		ProhibitedTargetsEnabled *bool `json:"prohibited_targets_enabled"`
+		XunjianScoutLimit        *int    `json:"xunjian_scout_limit"`
+		XunjianAttackerLimit     *int    `json:"xunjian_attacker_limit"`
+		XunjianCriticalLimit     *int    `json:"xunjian_critical_attacker_limit"`
+		XunjianPromptTemplate    *string `json:"xunjian_prompt_template"`
 		AgentTrafficBinding      *bool `json:"agent_traffic_binding"`
 		TaskIntelligence         *bool `json:"task_intelligence_enabled"`
 		TaskAutoTitle            *bool `json:"task_auto_title_enabled"`
@@ -4660,6 +4698,45 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.XunjianScoutLimit != nil {
+		v := *req.XunjianScoutLimit
+		if v < 1 || v > 200 {
+			writeErr(w, 400, "xunjian scout 并发上限必须在 1-200 之间")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingXunjianScoutLimit, strconv.Itoa(v)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.XunjianAttackerLimit != nil {
+		v := *req.XunjianAttackerLimit
+		if v < 1 || v > 200 {
+			writeErr(w, 400, "xunjian attacker 并发上限必须在 1-200 之间")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingXunjianAttackerLimit, strconv.Itoa(v)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.XunjianCriticalLimit != nil {
+		v := *req.XunjianCriticalLimit
+		if v < 1 || v > 200 {
+			writeErr(w, 400, "xunjian critical attacker 并发上限必须在 1-200 之间")
+			return
+		}
+		if err := s.m.pg.SetSetting(settingXunjianCriticalLimit, strconv.Itoa(v)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.XunjianPromptTemplate != nil {
+		if err := s.m.pg.SetSetting(settingXunjianPromptTemplate, *req.XunjianPromptTemplate); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.TrafficCapture != nil {
 		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
 			writeErr(w, 500, err.Error())
@@ -4897,7 +4974,11 @@ func (s *Server) mainSessions(w http.ResponseWriter, r *http.Request) {
 	if len(list) > 0 {
 		current = list[0].Seq // newest-first
 	}
-	writeJSON(w, 200, map[string]any{"sessions": list, "current": current})
+	subagents, err := t.Store.DistinctSubagentWorkers()
+	if err != nil {
+		subagents = nil
+	}
+	writeJSON(w, 200, map[string]any{"sessions": list, "current": current, "subagents": subagents})
 }
 
 // newMainSession starts a fresh main-agent conversation segment. Only the segment
@@ -4941,6 +5022,17 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if s.taskXunjianMode(t) {
+		// Bare target auto-completion + CN/HK/MO red-line check (same as the
+		// conversation xunjian path).
+		if trimmed := strings.TrimSpace(req.Message); trimmed != "" && !strings.Contains(strings.ToLower(trimmed), "/xunjian") && xjBareTargetRe.MatchString(trimmed) {
+			if reason, forbidden := s.xunjianTargetForbidden(trimmed); forbidden {
+				writeErr(w, 400, reason)
+				return
+			}
+		}
+		req.Message = s.expandXunjianPrompt(req.Message)
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, req.Message)
 	if !ok {
@@ -4986,6 +5078,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	humanTurn := userActivityWithAttachments("mainagent", req.Message, req.Attachments)
 	humanTurn.MainSeg = segPtr
 	s.engine.emitActivity(t, humanTurn)
+	if s.taskXunjianMode(t) {
+		// xunjian task: the task's main-agent chat is the xunjian team-lead.
+		go s.runXunjianTaskTurn(t, ctx, cancel, mainSeg, agentMessage)
+		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
+		return
+	}
 	var ma *agent.MainAgent
 	if s.taskRuntimeAvailable(t, "mainagent") {
 		ma = s.agentsForTask(t).main
@@ -5077,6 +5175,14 @@ func (s *Server) stopChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
+	if s.taskXunjianMode(t) {
+		// Clean stop: cancel the turn, stop all subagents, and stop the task
+		// sandbox container (kills the daemon and project processes).
+		s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser)
+		s.stopXunjianTaskRuntime(t)
+		writeJSON(w, 200, map[string]any{"status": "stopping"})
+		return
+	}
 	if !s.cancelTaskChat(t.ID, agent.AbortChatStoppedByUser) {
 		writeJSON(w, 200, map[string]any{"status": "idle"})
 		return
@@ -5114,6 +5220,17 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	if t == nil {
 		writeErr(w, 404, "no active task")
 		return
+	}
+	if s.taskXunjianMode(t) {
+		// xunjian 任务：优先返回 team-lead 的 HUNT-REPORT.md；否则返回 ARTEX 汇总 +
+		// reports/**/r*.md 正式报告全文。
+		s.syncXunjianTask(t)
+		if md := strings.TrimSpace(s.xunjianTaskReport(t)); md != "" {
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(md))
+			return
+		}
 	}
 	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // 纯漏洞（事实是独立的 KindFact，不进报告）
 	counts := map[string]int{}

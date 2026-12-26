@@ -566,6 +566,7 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     schedule?: ScheduleInput;
     proxyRoute?: { mode: "inherit" | "direct" | "pool" | "proxy"; proxy_pool_id?: string; proxy_url?: string; note?: string };
+    xunjianMode?: boolean;
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -588,6 +589,7 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
       schedule: input.schedule ? schedulePayload(input.schedule) : undefined,
       proxy_route: input.proxyRoute && input.proxyRoute.mode !== "inherit" ? input.proxyRoute : undefined,
+      xunjian_mode: input.xunjianMode ?? false,
     }),
   schedulesWithMeta: (opts?: { page?: number; limit?: number; q?: string }) => {
     const p = new URLSearchParams();
@@ -1274,9 +1276,15 @@ export const api = {
   // Main-agent conversation segments of a task. Each segment is a resettable session
   // (clean transcript/context) over the same task; `current` is the writable one.
   mainSessions: (task: string) =>
-    get<{ sessions: { seq: number; created_at: string }[]; current: number }>(
-      `/exploration/main-sessions${tq(task)}`,
-    ).then((r) => ({ sessions: arr(r.sessions), current: r.current ?? 0 })),
+    get<{
+      sessions: { seq: number; created_at: string }[];
+      current: number;
+      subagents?: { worker: string; last_ts: string }[];
+    }>(`/exploration/main-sessions${tq(task)}`).then((r) => ({
+      sessions: arr(r.sessions),
+      current: r.current ?? 0,
+      subagents: arr(r.subagents),
+    })),
   // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
   newMainSession: (task: string) =>
     post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),

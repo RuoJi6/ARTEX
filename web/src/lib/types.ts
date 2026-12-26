@@ -850,7 +850,7 @@ export interface LogLine {
   text: string;
 }
 
-export type SessionRole = "mainagent" | "planner" | "worker" | "system" | "trigger";
+export type SessionRole = "mainagent" | "planner" | "worker" | "system" | "trigger" | "subagent";
 export type SessionStatus = "running" | "paused" | "done" | "blocked" | "exhausted" | "pending" | "stopped" | "deleted";
 
 // Daily token aggregate bucket (GET /api/tokens/daily).
@@ -1018,6 +1018,14 @@ export interface Settings {
   opsec_enabled?: boolean;
   /** 是否向全部 Agent 注入禁止针对 gov/edu/mil 等敏感目标的提示词红线。默认开启。 */
   prohibited_targets_enabled?: boolean;
+  /** xunjian 巡查蜂群：侦察兵（scout）并发上限。默认 10。 */
+  xunjian_scout_limit?: number;
+  /** xunjian 巡查蜂群：攻击手（attacker）并发上限。默认 30。 */
+  xunjian_attacker_limit?: number;
+  /** xunjian 巡查蜂群：CRITICAL/P0 直通额外可拉起的 attacker 上限。默认 30。 */
+  xunjian_critical_attacker_limit?: number;
+  /** xunjian 自动补全提示词模板（{{target}} / {{scout_limit}} / {{attacker_limit}} / {{critical_limit}} 占位符）。 */
+  xunjian_prompt_template?: string;
   credential_agent_enabled: boolean;
   credential_traffic_binding: boolean;
   task_intelligence_enabled: boolean; // 默认开启；关闭不注入情报工具或提示

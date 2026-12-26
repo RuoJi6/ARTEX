@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -138,11 +139,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	displayWorkDir := sessionWorkDir
 	displayDataDir := c.workDir
 	tmpDir := ""
+	hostRoot := sessionWorkDir
 	if sandboxActive {
 		sbMgr.Acquire(sbTarget)
 		defer sbMgr.Release(sbTarget)
 		ctx = sandbox.WithTarget(ctx, sbTarget)
-		hostRoot := sbMgr.Config().LocalRootFor(sbTarget)
+		hostRoot = sbMgr.Config().LocalRootFor(sbTarget)
 		ctx = intercept.WithReviewWorkspaceRoot(ctx, sandbox.ContainerWorkDir, hostRoot)
 		base = wrapSandboxFileTools(base, hostRoot, "")
 		displayWorkDir = sandbox.ContainerWorkDir
@@ -180,11 +182,40 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	} else if tmpDir != "" {
 		bashEnv = append(bashEnv, toolguard.TempEnvForDir(tmpDir)...)
 	}
+	// xunjian integration: when the agent has the xunjian skill visible, attach
+	// the xunjian runtime — Claude Code compatible Agent/SendMessage/Task*/Cron*
+	// tools, the original hook_inject.py UserPromptSubmit hook, and a workspace
+	// copy of the skill docs/scripts so Bash/Read inside the sandbox can use them.
+	xjEnabled := XunjianEnabledFor != nil && XunjianEnabledFor(agentKey) && XunjianSkillDir != ""
+	var xjSess *XunjianSession
+	var guardHooks harness.HookRunner
+	if c.guard != nil {
+		guardHooks = c.guard.Hooks()
+	}
+	var finalTools []actool.CoreTool
+	if xjEnabled {
+		xjSess = GetXunjianSession(sessionID)
+		_ = xunjianBootstrapWorkspace(hostRoot)
+		tools = append(tools, xjSess.XunjianTools()...)
+		bashEnv = append(bashEnv,
+			"SKILL_DIR="+filepath.Join(displayWorkDir, ".xunjian"),
+			"XJ_SDIR="+displayWorkDir,
+			"XJ_SESSION_ID="+sessionID,
+		)
+		bashEnv = append(bashEnv, xunjianLimitEnv()...)
+	}
+	finalTools = append(tools, deepSeekTools(ws)...)
+	if xjSess != nil {
+		xjSess.Configure(agentKey, intercept.ConvIDFromContext(ctx), hostRoot, displayWorkDir, XunjianSkillDir, sandboxActive, sbTarget,
+			c.prov, c.model, finalTools, guardHooks, ws, webFetchProxy, c.proxyCACert, bashEnv, c.tx, c.window, emit, maxTurns, maxDuration)
+		startXunjianDaemonSupervisor()
+		go xjSess.xjEnsureDaemon()
+	}
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
-		Tools:           append(tools, deepSeekTools(ws)...),
+		Tools:           finalTools,
 		DeferredTools:   def.Deferred,
 		DisallowedTools: sandboxDisallowedTools(),
 		UnlockSet:       def.Unlock,
@@ -212,8 +243,10 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		NonStreaming: c.nonStreaming(), // 该 profile 选非流式时走 Provider.Complete
 		MaxTokens:    c.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 	}
-	if c.guard != nil {
-		opts.Hooks = c.guard.Hooks()
+	if xjSess != nil {
+		opts.Hooks = &xunjianChatHooks{xs: xjSess, inner: guardHooks}
+	} else if guardHooks != nil {
+		opts.Hooks = guardHooks
 	}
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx
@@ -238,5 +271,8 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 			emit(r)
 		}
 	})
+	if xjSess != nil {
+		xjSess.ScheduleWakeIfPending()
+	}
 	return text, err
 }

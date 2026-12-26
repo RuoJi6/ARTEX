@@ -1669,6 +1669,35 @@ func (f ActivitySessionFilter) cond(argStart int) (string, []any) {
 	}
 }
 
+// SubagentWorkerInfo is one distinct non-mainagent worker seen in the task's
+// activity stream (xunjian subagents: dispatcher/scout/attacker/watchdog/...).
+type SubagentWorkerInfo struct {
+	Worker string    `json:"worker"`
+	LastTS time.Time `json:"last_ts"`
+}
+
+// DistinctSubagentWorkers lists the task's subagent workers (activity rows with
+// no intent node — ARTEX task-engine workers carry node_id and are excluded).
+func (s *ExplorationStore) DistinctSubagentWorkers() ([]SubagentWorkerInfo, error) {
+	rows, err := s.db.Query(`SELECT worker, MAX(created_at) FROM activity
+		WHERE exploration_id=$1 AND worker IS NOT NULL AND worker <> ''
+		  AND worker NOT IN ('mainagent','planner','system') AND node_id IS NULL
+		GROUP BY worker ORDER BY MAX(created_at) DESC`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SubagentWorkerInfo{}
+	for rows.Next() {
+		var w SubagentWorkerInfo
+		if err := rows.Scan(&w.Worker, &w.LastTS); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
 // ActivityPage returns one page for reverse (newest-first) pagination of a session:
 // up to `limit` steps ending before id `before` (exclusive; before<=0 = the latest
 // page), returned in ASCENDING id order for direct display. hasMore reports whether

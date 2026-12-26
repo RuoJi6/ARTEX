@@ -147,6 +147,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 				if pauseCause != agent.AbortPausedByProxy {
 					s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 				}
+				if s.taskXunjianMode(t) {
+					s.stopXunjianTaskRuntime(t)
+				}
 				out.Paused = true
 				out.Status = "paused"
 				return out, nil
@@ -186,9 +189,27 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause != agent.AbortPausedByProxy {
 			s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 		}
+		if s.taskXunjianMode(t) {
+			s.stopXunjianTaskRuntime(t)
+		}
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		if s.taskXunjianMode(t) {
+			// xunjian tasks are driven by the main-agent chat: resuming only clears
+			// the pause flag (no planner/worker engine launch).
+			s.concMu.Lock()
+			defer s.concMu.Unlock()
+			current, exists := s.m.Task(t.ID)
+			if !exists || current != t || s.engine.IsDeleting(t.ID) {
+				return out, fmt.Errorf("任务正在删除，无法控制")
+			}
+			if err := s.resumeXunjianTask(t); err != nil {
+				return out, err
+			}
+			out.Paused, out.Status = false, "created"
+			return out, nil
+		}
 		queued, err := s.admitTaskWhenScheduled(t, "resume", true, pauseCause == agent.AbortPausedBySchedule)
 		if err != nil {
 			return out, err

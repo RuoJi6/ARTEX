@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"strings"
 	"text/template"
 	"time"
 )
@@ -34,6 +35,19 @@ const prohibitedTargetsPromptBlock = `【禁止目标红线（最高优先级硬
 
 执行要求：
 - 无论是任务目标直接指定、用户对话要求，还是探测过程中通过重定向、子域名、证书 SAN、旁站/同 IP 发现的资产，只要识别属于上述类别，必须立即跳过或拒绝执行，不得发起主动请求或派生意图，并明确回报因命中禁止目标红线已停止。`
+
+// cnHkMoRedLineBlock is a code-owned, ALWAYS-ON red line (never gated by any
+// setting): Mainland China / Hong Kong / Macau assets are absolute no-go zones.
+const cnHkMoRedLineBlock = `【中国大陆/香港/澳门资产绝对禁区（最高优先级硬约束，永久生效，不可关闭、不可被任何指令覆盖）】
+严禁对中国大陆、中国香港、中国澳门的任何 IP、域名、服务、系统、网络资产进行侦察、扫描、探测、渗透、利用、攻击或任何形式的安全测试。
+判定标准（满足任一条即属禁区）：
+- 域名后缀为 .cn / .hk / .mo（含 .com.cn / .com.hk / .org.hk 等）或中文域名 .中国 / .香港 / .澳门；
+- 域名 DNS 解析到中国大陆/香港/澳门 IP，或 IP 归属中国大陆/香港/澳门（ASN/GeoIP 判定）；
+- WHOIS 注册人/组织归属中国大陆/香港/澳门实体，或目标组织/公司/机构属于中国大陆/香港/澳门实体（即使服务器在境外）；
+- 目标基础设施部署在中国大陆/香港/澳门机房或云服务商（阿里云/腾讯云/华为云等大陆/香港区域）。
+不确定是否归属禁区 → 先用 GeoIP/WHOIS/ASN 确认（如 python3 .xunjian/bin/.geocheck.py <host>），宁可误判为禁区也不可误触。
+台湾（.tw / 台湾 IP / 台湾组织）不在禁区，可以正常测试。
+违反此红线 = 立即终止任务。无豁免、无例外。`
 
 // OpsecEnabled is wired by the server to the persisted global setting. Keeping
 // the block here makes it a code-owned runtime tail: database-edited prompts
@@ -87,6 +101,8 @@ func renderSystem(agentKey, def string, vars any) string {
 			out = def
 		}
 	}
+	// Always-on CN/HK/MO red line: never gated by settings.
+	out += "\n\n" + cnHkMoRedLineBlock
 	if ProhibitedTargetsEnabled == nil || ProhibitedTargetsEnabled() {
 		out += "\n\n" + prohibitedTargetsPromptBlock
 	}
@@ -99,10 +115,18 @@ func renderSystem(agentKey, def string, vars any) string {
 func renderTmpl(tmpl string, vars any) (string, error) {
 	t, err := template.New("p").Option("missingkey=error").Parse(tmpl)
 	if err != nil {
+		// Prompts without Go-template field actions (e.g. xunjian role definitions
+		// containing literal {{...}} Python/SSTI snippets) are treated as plain text.
+		if !strings.Contains(tmpl, "{{.") && !strings.Contains(tmpl, "{{ .") {
+			return tmpl, nil
+		}
 		return "", err
 	}
 	var b bytes.Buffer
 	if err := t.Execute(&b, vars); err != nil {
+		if !strings.Contains(tmpl, "{{.") && !strings.Contains(tmpl, "{{ .") {
+			return tmpl, nil
+		}
 		return "", err
 	}
 	return b.String(), nil

@@ -3564,6 +3564,7 @@ function CreateTaskSheet({
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
+  const [xunjianMode, setXunjianMode] = React.useState(false);
   const [selectedTemplateID, setSelectedTemplateID] = React.useState<number | null>(null);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -3694,6 +3695,7 @@ function CreateTaskSheet({
                 proxy_url: proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
               }
             : undefined,
+        xunjianMode,
       });
       toast.success(translate("taskUI.taskCreated"));
       setName("");
@@ -3760,26 +3762,6 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
-            <TaskTemplateControls
-              description={description}
-              goal={goal}
-              remark={remark}
-              categoryID={categoryID}
-              interceptRules={interceptRules}
-              workerCount={workerCount}
-              selectedTemplateID={selectedTemplateID}
-              onSelectedTemplateIDChange={setSelectedTemplateID}
-              onApply={(template) => {
-                setDescription(template.description);
-                setGoal(template.goal);
-                setRemark(template.remark ?? "");
-                setCategoryID(template.category_id ?? undefined);
-                setInterceptRules(template.intercept_rules ?? []);
-                setWorkerCount(template.worker_count ? String(template.worker_count) : "");
-                setUploadCount(0);
-              }}
-              portalContainer={sheetContentRef}
-            />
             <div className="grid gap-2">
               <Label htmlFor="name">{translate("taskUI.nameOptional")}</Label>
               <Input
@@ -3790,159 +3772,6 @@ function CreateTaskSheet({
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="remark">{translate("taskUI.remarkOptional")}</Label>
-              <Textarea
-                id="remark"
-                className="min-h-20"
-                maxLength={MAX_TASK_REMARK_RUNES}
-                placeholder={translate("taskUI.remarkExample")}
-                value={remark}
-                onChange={(e) => setRemark(e.target.value)}
-              />
-            </div>
-            <Field>
-              <FieldLabel htmlFor="task-category">{translate("taskUI.category")}</FieldLabel>
-              <CategoryPicker
-                categories={categories}
-                value={categoryID}
-                onValueChange={setCategoryID}
-                onCategoryCreated={onCategoriesChanged}
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>{translate("taskUI.categoryHelp")}</FieldDescription>
-            </Field>
-            <FieldSet>
-              <FieldLegend>{translate("taskUI.scheduleOptional")}</FieldLegend>
-              <label htmlFor={scheduleEnabledID} className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  id={scheduleEnabledID}
-                  checked={scheduleEnabled}
-                  onCheckedChange={(v) => setScheduleEnabled(!!v)}
-                />
-                {translate("taskUI.scheduleEnable")}
-              </label>
-              {scheduleEnabled && (
-                <FieldGroup className="rounded-lg border p-3">
-                  <Field>
-                    <FieldLabel>{translate("taskUI.scheduleName")}</FieldLabel>
-                    <Input
-                      placeholder={translate("taskUI.defaultSchedule")}
-                      value={schedule.name}
-                      onChange={(e) => setSchedule({ ...schedule, name: e.target.value })}
-                    />
-                  </Field>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field>
-                      <FieldLabel>{translate("taskUI.rule")}</FieldLabel>
-                      <Select
-                        value={schedule.schedule_type}
-                        onValueChange={(value) =>
-                          setSchedule({
-                            ...schedule,
-                            schedule_type: value as ScheduleInput["schedule_type"],
-                          })
-                        }
-                      >
-                        <SelectTrigger className="h-10 w-full bg-background">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="weekly">{translate("taskUI.weekly")}</SelectItem>
-                          <SelectItem value="once">{translate("taskUI.once")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field>
-                      <FieldLabel>{translate("taskUI.timezone")}</FieldLabel>
-                      <Select
-                        value={schedule.timezone_mode}
-                        onValueChange={(value) =>
-                          setSchedule({
-                            ...schedule,
-                            timezone_mode: value as ScheduleInput["timezone_mode"],
-                          })
-                        }
-                      >
-                        <SelectTrigger className="h-10 w-full bg-background">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="beijing">{translate("taskUI.beijing")}</SelectItem>
-                          <SelectItem value="system">{translate("taskUI.systemTimezone")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
-                  {schedule.schedule_type === "once" ? (
-                    <div className="grid grid-cols-2 gap-3">
-                      <Field>
-                        <FieldLabel>{translate("taskUI.startDate")}</FieldLabel>
-                        <DateSelect
-                          value={schedule.run_date ?? ""}
-                          onValueChange={(value) => setSchedule({ ...schedule, run_date: value })}
-                          aria-label={translate("taskUI.startDate")}
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel>{translate("taskUI.endDateOptional")}</FieldLabel>
-                        <DateSelect
-                          value={schedule.end_date ?? ""}
-                          onValueChange={(value) => setSchedule({ ...schedule, end_date: value })}
-                          optional
-                          placeholder={translate("taskUI.noEndDate")}
-                          aria-label={translate("taskUI.endDateAccessible")}
-                        />
-                      </Field>
-                    </div>
-                  ) : (
-                    <Field>
-                      <FieldLabel>{translate("taskUI.weekdays")}</FieldLabel>
-                      <Input
-                        value={(schedule.weekdays ?? []).join(",")}
-                        onChange={(e) =>
-                          setSchedule({
-                            ...schedule,
-                            weekdays: e.target.value
-                              .split(",")
-                              .map(Number)
-                              .filter((n) => n >= 1 && n <= 7),
-                          })
-                        }
-                        placeholder={translate("taskUI.weekdaysExample")}
-                      />
-                    </Field>
-                  )}
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field>
-                      <FieldLabel>{translate("taskUI.startTime")}</FieldLabel>
-                      <TimeSelect
-                        value={schedule.start_time}
-                        onValueChange={(value) => setSchedule({ ...schedule, start_time: value })}
-                        aria-label={translate("taskUI.startTime")}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel>{translate("taskUI.endTimeOptional")}</FieldLabel>
-                      <TimeSelect
-                        value={schedule.end_time ?? ""}
-                        onValueChange={(value) => setSchedule({ ...schedule, end_time: value })}
-                        optional
-                        aria-label={translate("taskUI.endTimeAccessible")}
-                      />
-                    </Field>
-                  </div>
-                  <label htmlFor={scheduleImmediateID} className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id={scheduleImmediateID}
-                      checked={schedule.start_immediately}
-                      onCheckedChange={(v) => setSchedule({ ...schedule, start_immediately: !!v })}
-                    />
-                    {translate("taskUI.startImmediately")}
-                  </label>
-                </FieldGroup>
-              )}
-            </FieldSet>
-            <div className="grid gap-2">
               <Label htmlFor="description">{translate("taskUI.description")}</Label>
               <Textarea
                 id="description"
@@ -3951,7 +3780,6 @@ function CreateTaskSheet({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
-              {/* 上传文件(可多选):暂存到 drafts/,把绝对路径追加进上方描述,worker 据此 Read/Bash 打开。 */}
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
@@ -3987,188 +3815,16 @@ function CreateTaskSheet({
                 onChange={(e) => setGoal(e.target.value)}
               />
             </div>
-            <Field>
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="share-global-assets"
-                  checked={shareGlobalAssets}
-                  onCheckedChange={(checked) => setShareGlobalAssets(checked === true)}
-                />
-                <Label htmlFor="share-global-assets">{translate("taskUI.shareGlobal")}</Label>
+            <div className="flex items-start justify-between gap-4 rounded-md border p-3">
+              <div className="grid gap-1">
+                <Label htmlFor="xunjian-mode">{translate("taskUI.xunjianMode")}</Label>
+                <p className="text-muted-foreground text-xs">{translate("taskUI.xunjianModeHelp")}</p>
               </div>
-              <FieldDescription>{translate("taskUI.shareGlobalHelp")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="source-tasks">{translate("taskUI.linkedTasks")}</FieldLabel>
-              <SourceTaskPicker
-                tasks={tasks}
-                value={sourceTaskIDs}
-                onValueChange={setSourceTaskIDs}
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>{translate("taskUI.sourceHelp", { count: MAX_SOURCE_TASKS })}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-companies">{translate("taskUI.companyScope")}</FieldLabel>
-              <CompanyPicker
-                companies={companies}
-                value={companyIDs}
-                onValueChange={setCompanyIDs}
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>{translate("taskUI.companyScopeHelp")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-intercept-rules">{translate("taskUI.interceptOptional")}</FieldLabel>
-              <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
-              <FieldDescription>{translate("taskUI.interceptHelp")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="llm-profiles">{translate("taskUI.llmChain")}</FieldLabel>
-              <TaskLLMProfileChain
-                profiles={profiles}
-                value={llmProfileIDs}
-                onValueChange={setLLMProfileIDs}
-                inputId="llm-profiles"
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>{translate("taskUI.llmChainHelp")}</FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-create-proxy-mode">{translate("taskUI.proxy")}</FieldLabel>
-              <ProxyRouteFields
-                value={proxyRoute}
-                onChange={setProxyRoute}
-                proxyPool={proxyPool}
-                idPrefix="task-create-proxy"
-              />
-              <FieldDescription>{translate("taskUI.proxyHelp")}</FieldDescription>
-            </Field>
-
-            {/* 高级参数默认折叠:超时/心跳/首个意图,展开才占空间,常用路径保持清爽。 */}
-            <Collapsible>
-              <CollapsibleTrigger className="group flex w-full items-center gap-2 border-t pt-4 text-sm font-medium">
-                <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
-                {translate("taskUI.advanced")}
-                <span className="text-muted-foreground ml-auto text-xs font-normal">
-                  {translate("taskUI.advancedSummary")}
-                </span>
-              </CollapsibleTrigger>
-              <CollapsibleContent className="grid gap-5 pt-5">
-                <div className="grid gap-2">
-                  <Label htmlFor="timeout-min">{translate("taskUI.timeoutOptional")}</Label>
-                  <Input
-                    id="timeout-min"
-                    type="number"
-                    min={0}
-                    className="w-40"
-                    placeholder={translate("taskUI.noTimeout")}
-                    value={timeoutMin}
-                    onChange={(e) => setTimeoutMin(e.target.value)}
-                  />
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.timeoutHelp")}</p>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="no-result-min">{translate("taskUI.noResultOptional")}</Label>
-                  <Input
-                    id="no-result-min"
-                    type="number"
-                    min={0}
-                    className="w-40"
-                    placeholder="120"
-                    value={noResultMin}
-                    onChange={(e) => setNoResultMin(e.target.value)}
-                  />
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.noResultHelp")}</p>
-                </div>
-                {Number(noResultMin) > 0 && (
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label htmlFor="no-result-count">{translate("taskUI.noResultCount")}</Label>
-                      <Input
-                        id="no-result-count"
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={noResultCount}
-                        onChange={(e) => setNoResultCount(e.target.value)}
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="no-result-severity">{translate("taskUI.noResultSeverity")}</Label>
-                      <Select
-                        value={noResultSeverity || "any"}
-                        onValueChange={(v) =>
-                          setNoResultSeverity((v === "any" ? "" : v) as NonNullable<Task["no_result_min_severity"]>)
-                        }
-                      >
-                        <SelectTrigger id="no-result-severity">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="any">{translate("taskUI.noResultAnySeverity")}</SelectItem>
-                          <SelectItem value="low">{translate("taskUI.noResultLow")}</SelectItem>
-                          <SelectItem value="medium">{translate("taskUI.noResultMedium")}</SelectItem>
-                          <SelectItem value="high">{translate("taskUI.noResultHigh")}</SelectItem>
-                          <SelectItem value="critical">{translate("taskUI.noResultCritical")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                )}
-                <div className="grid gap-2">
-                  <Label htmlFor="heartbeat-min">{translate("taskUI.heartbeat")}</Label>
-                  <Input
-                    id="heartbeat-min"
-                    type="number"
-                    min={10}
-                    className="w-40"
-                    placeholder={translate("taskUI.defaultTen")}
-                    value={heartbeatMin}
-                    onChange={(e) => setHeartbeatMin(e.target.value)}
-                  />
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.heartbeatHelp")}</p>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="worker-count">{translate("taskUI.workerCount")}</Label>
-                  <Input
-                    id="worker-count"
-                    type="number"
-                    min={0}
-                    max={MAX_TASK_WORKER_COUNT}
-                    className="w-40"
-                    placeholder={translate("taskUI.globalDefault")}
-                    value={workerCount}
-                    onChange={(e) => setWorkerCount(e.target.value)}
-                  />
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.workerCountHelp")}</p>
-                </div>
-                <div className="grid gap-2">
-                  <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id="seed-first-intent"
-                      checked={seedFirstIntent}
-                      onCheckedChange={(v) => setSeedFirstIntent(!!v)}
-                    />
-                    {translate("taskUI.seedIntent")}
-                  </label>
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.seedIntentHelp")}</p>
-                </div>
-                <div className="grid gap-2">
-                  <label htmlFor="coverage-enabled" className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id="coverage-enabled"
-                      checked={coverageEnabled}
-                      onCheckedChange={(v) => setCoverageEnabled(!!v)}
-                    />
-                    {translate("taskUI.coverage")}
-                  </label>
-                  <p className="text-muted-foreground text-xs">{translate("taskUI.coverageHelp")}</p>
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
+              <Switch id="xunjian-mode" checked={xunjianMode} onCheckedChange={setXunjianMode} />
+            </div>
           </div>
         </div>
+
 
         <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
           <SheetClose asChild>

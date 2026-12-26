@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+daemon.log
+hook_inject.py.bak
+*.DISABLED-BY-TEAMLEAD
+backup_20260903/

@@ -255,6 +255,7 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	agent.DropXunjianSession(s.convBusyKey(c.ID))
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
 		go func(sessionID string) {
 			rctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -322,6 +323,9 @@ func (s *Server) pgDeleteConversationsBatch(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, id := range deleted {
+		agent.DropXunjianSession(s.convBusyKey(id))
 	}
 	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() && len(deleted) > 0 {
 		deletedCopy := append([]int64(nil), deleted...)
@@ -413,9 +417,16 @@ func (s *Server) pgConversationMsgDetail(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"detail": detail})
 }
 
-// pgStopConversation aborts the in-flight run for one conversation (manual stop —
-// the run/stop button in the chat UI). It cancels only THIS session's agent run;
-// the P3 trigger queue is untouched, so the agent's next queued fire still starts.
+// pgStopConversation performs a CLEAN stop for one conversation (the stop
+// button in the chat UI):
+//  1. cancel the in-flight agent run;
+//  2. stop all xunjian background subagents and mark the session stopped so
+//     crons / slot signals do not wake it again;
+//  3. stop the conversation's sandbox container, which kills the xunjian daemon
+//     and every process the project started (nmap, brute-force, exploit
+//     scripts, background bash tasks).
+//
+// Workspace files are preserved, so the next message resumes normally.
 func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	_, c, ok := s.convByID(w, r)
 	if !ok {
@@ -425,12 +436,34 @@ func (s *Server) pgStopConversation(w http.ResponseWriter, r *http.Request) {
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
 	s.chatMu.Unlock()
-	if cancel == nil {
-		writeJSON(w, 200, map[string]any{"status": "idle"}) // nothing running
-		return
+	if cancel != nil {
+		cancel(agent.AbortChatStoppedByUser)
 	}
-	cancel(agent.AbortChatStoppedByUser)
-	writeJSON(w, 200, map[string]any{"status": "stopping"})
+	agent.StopXunjianSession(busyKey)
+	if mgr := sandbox.Default(); mgr != nil && mgr.Enabled() {
+		target := sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: busyKey}
+		if scope, owner, stored := storedConversationSandbox(c); stored {
+			if scope == string(sandbox.ScopeTask) {
+				// Task-bound conversation (e.g. reporter): the task owns that
+				// container; do not stop it here.
+				target = sandbox.Target{}
+			} else if owner != "" {
+				target = sandbox.Target{Scope: sandbox.ScopeSession, OwnerID: owner}
+			}
+		}
+		if target.Valid() {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = mgr.Stop(ctx, target)
+			}()
+		}
+	}
+	status := "stopping"
+	if cancel == nil {
+		status = "stopped"
+	}
+	writeJSON(w, 200, map[string]any{"status": status})
 }
 
 // pgSendConversationMessage persists the human turn, then runs the agent in the
@@ -453,6 +486,18 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if msg == "" && len(req.Attachments) == 0 {
 		writeErr(w, 400, "消息不能为空")
 		return
+	}
+	// xunjian: a bare target (domain/IP/URL) sent to the xunjian agent is
+	// auto-completed into the full /xunjian prompt template. Targets in the
+	// Mainland China / Hong Kong / Macau red zone are rejected up front.
+	if c.AgentKey == "xunjian" {
+		if trimmed := strings.TrimSpace(msg); trimmed != "" && !strings.Contains(strings.ToLower(trimmed), "/xunjian") && xjBareTargetRe.MatchString(trimmed) {
+			if reason, forbidden := s.xunjianTargetForbidden(trimmed); forbidden {
+				writeErr(w, 400, reason)
+				return
+			}
+		}
+		msg = s.expandXunjianPrompt(msg)
 	}
 	agentMessage, ok := s.prepareChatMentionMessage(w, msg)
 	if !ok {

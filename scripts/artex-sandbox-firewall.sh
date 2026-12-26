@@ -49,6 +49,7 @@ if [ "${1:-}" = "--cleanup" ]; then
       iptables -t filter -D DOCKER-USER -i "$sandbox_br" ! -o "$sandbox_br" -j REJECT 2>/dev/null || true
       iptables -t filter -D DOCKER-USER -i "$sandbox_br" -d 169.254.169.254/32 -j REJECT 2>/dev/null || true
       iptables -t filter -D INPUT -i "$sandbox_br" -p tcp --dport 8787 -j REJECT 2>/dev/null || true
+      iptables -t filter -D INPUT -i "$sandbox_br" -p tcp --dport 3223 -j REJECT 2>/dev/null || true
       iptables -t filter -D DOCKER-USER -i "$sandbox_br" -j ARTEX_GW_FWD 2>/dev/null || true
       iptables -t filter -D INPUT -i "$sandbox_br" -j ARTEX_GW_INPUT 2>/dev/null || true
       iptables -t nat -D PREROUTING -i "$sandbox_br" -j ARTEX_GW_NAT 2>/dev/null || true
@@ -100,7 +101,9 @@ if ! docker network inspect "$sandbox_net" >/dev/null 2>&1; then
 fi
 
 sandbox_br=$(bridge_for "$sandbox_net")
-ensure_top INPUT -i "$sandbox_br" -p tcp --dport 8787 -j REJECT
+for admin_port in 8787 3223; do
+  ensure_top INPUT -i "$sandbox_br" -p tcp --dport "$admin_port" -j REJECT
+done
 
 # Optional transparent gateway mode (#218 Phase 3): allow traffic routed into
 # artex-tun0 (gVisor netstack) and reject any direct outbound NAT bypass.
