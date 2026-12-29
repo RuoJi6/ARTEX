@@ -132,6 +132,33 @@ const (
 	// reclaimBudget caps one background reclamation. Deleting a busy host can free
 	// gigabytes, and the next deletion resumes wherever this one stopped.
 	reclaimBudget = 5 * time.Minute
+	// reclaimStepBudget bounds one locked reclamation step. Every step runs with
+	// wmu held, and record() waits for that lock before go-mitmproxy replies, so
+	// one FTS merge that takes minutes on a large index would stall the proxy.
+	reclaimStepBudget = 30 * time.Second
+	// walCheckpointBudget bounds the WAL truncate that ends a reclamation. A
+	// TRUNCATE checkpoint copies every pending frame back into the index file and
+	// holds the exclusive write lock for the whole copy. On a capture whose WAL
+	// has grown to many gigabytes that is tens of minutes of stalled recording —
+	// the MITM accepts connections and never answers, which looks exactly like a
+	// dead proxy to every worker. An interrupted checkpoint is safe: the frames
+	// it already copied stay copied, and the next reclamation resumes.
+	walCheckpointBudget = 15 * time.Second
+	// recordLockWait bounds how long record() waits for the write lock before it
+	// drops the capture. The addon runs before the proxy replies, so this wait is
+	// added to the target request's latency; dropping an auxiliary capture is
+	// always preferable to hanging the request.
+	recordLockWait = time.Second
+	// recordWriteBudget is the backstop for one record transaction. It must not
+	// turn a wedged index write into a wedged proxy response.
+	recordWriteBudget = 15 * time.Second
+	// compactBudget bounds the full compaction after "clear all". It runs with
+	// wmu held; failing it only costs disk space, never the deletion.
+	compactBudget = 10 * time.Minute
+	// journalSizeLimit caps the WAL once a checkpoint completes. Without it a WAL
+	// that could not be checkpointed (long readers, backlog) stays at its
+	// high-water mark on disk forever, even after the backlog is drained.
+	journalSizeLimit = 64 * 1024 * 1024
 )
 
 // TrafficSearchDescription is persisted into the tool catalog for new and
@@ -162,6 +189,10 @@ type Traffic struct {
 	// reclaiming keeps a single background reclamation in flight. Concurrent ones
 	// would only contend for wmu, never finish sooner.
 	reclaiming atomic.Bool
+	// recSkips counts captures dropped because the index write lock stayed busy
+	// past recordLockWait. Logging every drop during a long reclamation would
+	// flood the log, so only periodic reminders are emitted.
+	recSkips atomic.Int64
 	// closed is shut by Close so a reclamation abandons its remaining budget
 	// instead of holding shutdown open for minutes. Nil on the zero value, which
 	// stopping() treats as "not closing".
@@ -243,7 +274,10 @@ func Open(dir, addr string) (*Traffic, error) {
 	index := filepath.Join(dir, "_index", "index.sqlite")
 	dsn := index
 	if !strings.ContainsRune(index, '?') {
-		dsn = "file:" + index + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+		// journal_size_limit belongs here for the same per-connection reason as
+		// busy_timeout: whichever connection finishes a checkpoint applies it.
+		dsn = fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(%d)",
+			index, journalSizeLimit)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -426,7 +460,11 @@ func (t *Traffic) initIndex() error {
 	// Re-applied rather than left to the DSN so the bare-DSN fallback in Open is
 	// still correct: journal_mode persists in the file header, which is what every
 	// later connection reads.
-	for _, p := range []string{`PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`} {
+	for _, p := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`PRAGMA busy_timeout=5000`,
+		fmt.Sprintf(`PRAGMA journal_size_limit=%d`, journalSizeLimit),
+	} {
 		if _, err := conn.ExecContext(ctx, p); err != nil {
 			return err
 		}
@@ -1014,9 +1052,25 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
+	if f == nil || f.Request == nil || f.Request.URL == nil || f.Response == nil {
+		return
+	}
 	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
 	// can run under the same lock without racing a concurrent record.
-	t.wmu.Lock()
+	//
+	// Waiting for it is bounded on purpose. go-mitmproxy calls this addon before
+	// it replies to the client, and maintenance (reclaim, WAL truncate, VACUUM)
+	// can hold the lock for a long time on a large index. Blocking here forever
+	// turns the recording proxy into a black hole: connections are accepted, the
+	// upstream request succeeds, and the client never receives a response. Drop
+	// this capture and let the request through instead.
+	if !t.lockWriteWithin(recordLockWait) {
+		if n := t.recSkips.Add(1); n == 1 || n%100 == 0 {
+			log.Printf("[traffic] 跳过录制 %s：索引写入锁被维护占用超过 %s（已跳过 %d 条，代理请求不受影响）",
+				f.Request.URL.String(), recordLockWait, n)
+		}
+		return
+	}
 	defer t.wmu.Unlock()
 	host := f.Request.URL.Hostname()
 	method := f.Request.Method
@@ -1034,7 +1088,12 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	reqB := t.spill(f.Request.Body, f.Request.Header.Get("Content-Type"))
 	respB := t.spill(f.Response.Body, ct)
 
-	tx, err := t.db.Begin()
+	// The statement budget is a backstop for a single pathological write. It has
+	// to be finite: this runs before the proxy replies, so an index operation
+	// that never returns would hang the target request, not just the capture.
+	ctx, cancel := context.WithTimeout(context.Background(), recordWriteBudget)
+	defer cancel()
+	tx, err := t.db.BeginTx(ctx, nil)
 	if err != nil {
 		log.Printf("[traffic] 记录 %s 失败（开启事务）：%v", url, err)
 		return
@@ -1052,7 +1111,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,sandbox_scope,sandbox_owner_id,container_id,session_id,intent_id,src_ip)
+	res, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,sandbox_scope,sandbox_owner_id,container_id,session_id,intent_id,src_ip)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)`,
 		id, now.Unix(), host, method, tmpl, url, f.Response.StatusCode, ct,
 		len(f.Request.Body), len(f.Response.Body),
@@ -1066,7 +1125,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?,?)`,
 		return
 	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（写正文）：%v", url, err)
@@ -1077,7 +1136,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		if h == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
 			log.Printf("[traffic] 记录 %s 失败（登记 blob 引用）：%v", url, err)
 			return
 		}
@@ -1087,7 +1146,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		// The index is fed from memory, so a body that spilled to _blobs is still
 		// fully searchable even though only its preview is stored inline.
 		idx := strings.Join([]string{url, reqHead, reqB.index, respHead, respB.index}, "\n")
-		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			log.Printf("[traffic] 记录 %s 失败（写全文索引）：%v", url, err)
 			return
 		}
@@ -1095,6 +1154,32 @@ VALUES(?,?,?,?,?,?,?)`,
 
 	if err := tx.Commit(); err != nil {
 		log.Printf("[traffic] 记录 %s 失败（提交）：%v", url, err)
+	}
+}
+
+// lockWriteWithin tries to take the traffic write lock, giving up after d. A
+// plain Lock() is unacceptable on the proxy path: the lock is also held by index
+// maintenance, which can legitimately take a long time, and a recording failure
+// must never delay or hang the client's response.
+func (t *Traffic) lockWriteWithin(d time.Duration) bool {
+	if t.wmu.TryLock() {
+		return true
+	}
+	deadline := time.Now().Add(d)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-t.closed:
+			return false
+		case <-tick.C:
+		}
+		if t.wmu.TryLock() {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
 	}
 }
 
@@ -1869,7 +1954,13 @@ func (t *Traffic) allHostTrees() ([]string, error) {
 // takes effect through the VACUUM that follows it, and both must run on the same
 // connection. Callers must hold wmu.
 func (t *Traffic) compactIndex() error {
-	ctx := context.Background()
+	// Bounded for the same reason as the reclamation steps: callers hold wmu,
+	// and an unbounded maintenance statement would block every recording (and,
+	// before record() became lock-tolerant, every proxied response). An
+	// interrupted VACUUM rolls back cleanly; the deletion itself is already
+	// committed and compaction is only disk space.
+	ctx, cancel := context.WithTimeout(context.Background(), compactBudget)
+	defer cancel()
 	conn, err := t.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -2447,7 +2538,13 @@ func (t *Traffic) reclaim() {
 		merges := reclaimMergeSteps
 		for step := 0; ; step++ {
 			t.wmu.Lock()
-			progressed, err := t.reclaimChunk(ctx, conn, &merges)
+			// One step must not hold the lock for longer than the recorder is
+			// willing to wait. A merge on a very large index can be slow, and an
+			// unbounded step is exactly what turns index maintenance into a
+			// dead recording proxy.
+			stepCtx, stepCancel := context.WithTimeout(ctx, reclaimStepBudget)
+			progressed, err := t.reclaimChunk(stepCtx, conn, &merges)
+			stepCancel()
 			t.wmu.Unlock()
 			if err != nil {
 				log.Printf("[traffic] 回收索引空间失败：%v", err)
@@ -2468,14 +2565,20 @@ func (t *Traffic) reclaim() {
 				return
 			}
 		}
-		// Truncating the log is what makes the reclamation visible on disk: in WAL
-		// mode the freed pages are recorded there first, and a PASSIVE checkpoint
-		// would leave the log itself sitting at its high-water mark.
+		// Truncating the log is what makes the reclamation visible on disk, but a
+		// TRUNCATE checkpoint copies the entire pending WAL back into the index
+		// file while holding the exclusive write lock. On a capture whose WAL grew
+		// to gigabytes that used to hold wmu for tens of minutes, and because
+		// record() runs before go-mitmproxy replies, every proxied request hung
+		// with it. Bound it: an interrupted checkpoint is safe and resumes on the
+		// next reclamation, while journal_size_limit keeps a drained log small.
 		t.wmu.Lock()
-		defer t.wmu.Unlock()
-		if _, err := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			log.Printf("[traffic] 截断 WAL 失败：%v", err)
+		checkpointCtx, checkpointCancel := context.WithTimeout(ctx, walCheckpointBudget)
+		if _, err := conn.ExecContext(checkpointCtx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			log.Printf("[traffic] 截断 WAL 未完成（%s 预算已用尽或索引忙），下次删除时继续：%v", walCheckpointBudget, err)
 		}
+		checkpointCancel()
+		t.wmu.Unlock()
 	})
 }
 
