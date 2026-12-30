@@ -26,7 +26,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
-import { formatToolDetail, type ToolDetailPart, toolInputText } from "@/lib/execution-display";
+import { formatToolDetail, type ToolDetailPart, toolErrorSummary, toolInputText } from "@/lib/execution-display";
 import type { Activity, InterceptPending } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
@@ -379,6 +379,9 @@ function ToolBlock({
   const cmd = toolInputText(toolName, rawCmd);
   // status only — the full result lives behind the expand (【输出】), not previewed inline
   const statusText = running ? translate("chatUI.executing") : ok ? "✓" : translate("chatUI.executionFailed");
+  // one-line failure reason shown under the collapsed row (proxy/network cause);
+  // the full output is still behind the expand toggle.
+  const errorReason = result?.is_error ? toolErrorSummary(result.summary, translate) : "";
 
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;
@@ -455,15 +458,22 @@ function ToolBlock({
       aria-label={focused ? translate("chatUI.focusedCall", { seq: use?.seq }) : undefined}
       className={focused ? "rounded-lg border-2 border-primary bg-primary/5 p-3 text-xs" : "text-xs"}
     >
-      <button type="button" onClick={toggle} className="flex w-full items-start gap-2 py-1 text-left hover:bg-muted/40">
-        <span className="mt-0.5 text-muted-foreground">
-          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+      <button type="button" onClick={toggle} className="flex w-full flex-col gap-0.5 py-1 text-left hover:bg-muted/40">
+        <span className="flex w-full items-start gap-2">
+          <span className="mt-0.5 text-muted-foreground">
+            {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          </span>
+          <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
+          {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
+          <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{toolName}</span>
+          {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
+          <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
         </span>
-        <ToolIcon className={"mt-0.5 size-3.5 shrink-0 " + (running ? "text-sky-600 dark:text-sky-400" : statusTone)} />
-        {showWorker && <span className={chip(group.worker)}>{group.worker}</span>}
-        <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{toolName}</span>
-        {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
-        <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
+        {errorReason && (
+          <span className={"ml-7 block truncate pl-1 text-[11px] leading-snug " + statusTone} title={result?.summary}>
+            {errorReason}
+          </span>
+        )}
       </button>
       {open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">

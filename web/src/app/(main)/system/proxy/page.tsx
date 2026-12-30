@@ -31,6 +31,7 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api } from "@/lib/api";
 import type {
+  ClashSubscriptionState,
   EgressBlacklistRule,
   EgressBlacklistState,
   EgressReport,
@@ -40,6 +41,7 @@ import type {
 } from "@/lib/types";
 
 import { useEgressIp } from "../../_components/egress-ip-banner";
+import { ClashSubscriptionPanel } from "./_components/clash-subscription-panel";
 import { ContainerRoutesTab } from "./_components/container-routes-tab";
 export default function ProxyEgressPage() {
   const { t, isEn, locale } = useLiveTranslation();
@@ -100,6 +102,9 @@ export default function ProxyEgressPage() {
   const [addingRule, setAddingRule] = React.useState(false);
   const [routesState, setRoutesState] = React.useState<ProxyRoutesState | null>(null);
   const [savingStoreErrorTraffic, setSavingStoreErrorTraffic] = React.useState(false);
+  const [webFetchDirectFallback, setWebFetchDirectFallback] = React.useState(false);
+  const [savingWebFetchFallback, setSavingWebFetchFallback] = React.useState(false);
+  const [clashState, setClashState] = React.useState<ClashSubscriptionState | null>(null);
 
   const applySettings = React.useCallback((s: Settings) => {
     setGlobalProxyInput(s.global_proxy ?? "");
@@ -116,20 +121,24 @@ export default function ProxyEgressPage() {
     setProxyReconnectMax(String(s.proxy_reconnect_max_attempts ?? 3));
     setProxyReconnectInterval(String(s.proxy_reconnect_interval_seconds ?? 10));
     setEgressProbeUrl(s.egress_probe_url ?? "");
+    setWebFetchDirectFallback(Boolean(s.webfetch_direct_fallback));
     setLoaded(true);
   }, []);
 
   const loadAll = React.useCallback(async () => {
     setRefreshing(true);
     try {
-      const [s, bl, rt] = await Promise.all([
+      const [s, bl, rt, cs] = await Promise.all([
         api.settings(),
         api.egressBlacklist(),
         api.proxyRoutes().catch(() => null),
+        // 订阅状态加载失败不应阻塞整页——代理池等其余功能仍要可用。
+        api.clashSubscription().catch(() => null),
       ]);
       applySettings(s);
       setBlacklist(bl);
       if (rt) setRoutesState(rt);
+      if (cs) setClashState(cs);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -141,6 +150,23 @@ export default function ProxyEgressPage() {
     const rt = await api.proxyRoutes();
     setRoutesState(rt);
   }, []);
+
+  const toggleWebFetchDirectFallback = async (checked: boolean) => {
+    setSavingWebFetchFallback(true);
+    try {
+      const settings = await api.setSettings({ webfetch_direct_fallback: checked });
+      setWebFetchDirectFallback(Boolean(settings.webfetch_direct_fallback));
+      toast.success(
+        checked
+          ? L("已开启 WebFetch 代理失败直连回退", "WebFetch direct fallback enabled")
+          : L("已关闭 WebFetch 代理失败直连回退（严格走代理）", "WebFetch direct fallback disabled (strict proxy)"),
+      );
+    } catch (e) {
+      toast.error(localizedError(e, t));
+    } finally {
+      setSavingWebFetchFallback(false);
+    }
+  };
 
   const toggleStoreErrorTraffic = async (checked: boolean) => {
     const prev = Boolean(routesState?.gateway.store_error_traffic);
@@ -526,6 +552,13 @@ export default function ProxyEgressPage() {
 
         {/* Tab 1: Proxy Pool & Global Egress */}
         <TabsContent value="pool" className="min-w-0 space-y-4">
+          <ClashSubscriptionPanel
+            state={clashState}
+            onChange={setClashState}
+            onPoolChanged={() => void refreshProxyPool()}
+            L={L}
+            t={t}
+          />
           <Card>
             <CardHeader>
               <CardTitle className="text-base">{t("settings.globalProxy")}</CardTitle>
@@ -635,6 +668,21 @@ export default function ProxyEgressPage() {
                   checked={Boolean(routesState?.gateway.store_error_traffic)}
                   disabled={!loaded || savingStoreErrorTraffic}
                   onCheckedChange={(checked) => void toggleStoreErrorTraffic(checked)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 rounded-md border px-3 py-2">
+                <div className="min-w-0">
+                  <Label htmlFor="webfetch-direct-fallback" className="font-normal text-sm">
+                    {t("settings.webFetchDirectFallback")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">{t("settings.webFetchDirectFallbackHelp")}</p>
+                </div>
+                <Switch
+                  id="webfetch-direct-fallback"
+                  checked={webFetchDirectFallback}
+                  disabled={!loaded || savingWebFetchFallback}
+                  onCheckedChange={(checked) => void toggleWebFetchDirectFallback(checked)}
                 />
               </div>
 

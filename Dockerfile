@@ -8,7 +8,7 @@
 # 本地手动构建镜像时，先自行准备二进制：
 #   cd web && npm run build:static && cd ..
 #   cp -r web/out server/webui/dist
-#   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
+#   CGO_ENABLED=0 GOARCH=amd64 go build -tags "embedui with_utls" -o dist/amd64/artex ./cmd/artex
 #   docker build -t artex:local .
 FROM debian:bookworm-slim
 ARG TARGETARCH
