@@ -82,6 +82,25 @@ func TestDingTalkSendsActionCardWhenLinkPresent(t *testing.T) {
 	}
 }
 
+// TestDingTalkSingleItemPutsFieldsOnSeparateLines 锁住单条消息的字段分隔：
+// 钉钉把单个换行渲染成空格，字段之间只有空行才会真正换行。
+func TestDingTalkSingleItemPutsFieldsOnSeparateLines(t *testing.T) {
+	srv := capturePost(t, `{"errcode":0,"errmsg":"ok"}`, func(t *testing.T, body map[string]any, _ *http.Request) {
+		card, _ := body["actionCard"].(map[string]any)
+		text, _ := card["text"].(string)
+		text = strings.TrimSpace(text)
+		if !strings.Contains(text, "\n\n") {
+			t.Fatalf("正文没有分段:\n%s", text)
+		}
+		if rest := strings.ReplaceAll(text, "\n\n", ""); strings.Contains(rest, "\n") {
+			t.Errorf("字段之间只有单个换行，钉钉会挤成一段:\n%s", text)
+		}
+	})
+	if _, err := (dingTalkChannel{}).Send(context.Background(), map[string]any{"webhook": srv.URL}, singleMsg()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+}
+
 func TestDingTalkFallsBackToMarkdownForBatch(t *testing.T) {
 	srv := capturePost(t, `{"errcode":0,"errmsg":"ok"}`, func(t *testing.T, body map[string]any, _ *http.Request) {
 		if body["msgtype"] != "markdown" {
