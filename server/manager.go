@@ -359,17 +359,18 @@ func (m *Manager) notifyTaskTerminal(taskID, status string) {
 
 // Settings keys the UI toggles at runtime.
 const (
-	settingTrafficCapture      = "traffic_capture"
-	settingBrowserScreenshot   = "browser_screenshot_enabled"
-	settingScreenshotTimestamp = "browser_screenshot_timestamp_enabled"
-	settingOpsecEnabled        = "opsec_enabled"
-	settingAgentTrafficBinding = "agent_traffic_binding"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingDeepSeekSearchKey   = "deepseek_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	settingTrafficCapture           = "traffic_capture"
+	settingBrowserScreenshot        = "browser_screenshot_enabled"
+	settingScreenshotTimestamp      = "browser_screenshot_timestamp_enabled"
+	settingOpsecEnabled             = "opsec_enabled"
+	settingProhibitedTargetsEnabled = "prohibited_targets_enabled"
+	settingAgentTrafficBinding      = "agent_traffic_binding"
+	settingWebSearchOn              = "web_search_enabled"
+	settingWebSearchBackend         = "web_search_backend"
+	settingBraveKey                 = "brave_search_api_key"
+	settingTavilyKey                = "tavily_search_api_key"
+	settingDeepSeekSearchKey        = "deepseek_search_api_key"
+	settingWebSearchProxy           = "web_search_proxy"
 	// settingWebFetchDirectFallback 控制 WebFetch 在代理失败（EOF/CONNECT 失败/
 	// TLS 或 HTTP2 错配）时是否允许直连重试。默认关：代理是 Agent 流量的统一出口，
 	// 直连会泄露宿主真实 IP、丢失归因并绕过按任务的路由；仅在目标拒绝代理出口 IP
@@ -406,9 +407,10 @@ const (
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
 	// Default states for core evidence/intelligence toggles when unset in DB.
-	defaultBrowserScreenshot   = true
-	defaultScreenshotTimestamp = true
-	defaultAgentTrafficBinding = true
+	defaultBrowserScreenshot        = true
+	defaultScreenshotTimestamp      = true
+	defaultAgentTrafficBinding      = true
+	defaultProhibitedTargetsEnabled = true
 )
 
 // WorkerPool binds a number of worker slots to one LLM profile. Profile IDs are
