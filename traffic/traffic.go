@@ -195,6 +195,11 @@ type Traffic struct {
 	dnsWrites        atomic.Int64
 	flowAttr         sync.Map // uuid.UUID -> SourceIdentity
 	connAttr         sync.Map // remoteAddr(string) -> connAttrEntry
+
+	// captureOff mirrors the traffic-capture switch (settings.traffic_capture).
+	// When true, record/net-flow/DNS writes are skipped so a disabled capture
+	// really stores nothing.
+	captureOff atomic.Bool
 }
 // EnableSSRFGuard installs an outbound destination filter on the recording
 // proxy so sandboxed workloads cannot pivot to localhost, cloud metadata, or
@@ -1010,10 +1015,28 @@ func proxyCausedErr(err error) bool {
 	return false
 }
 
+// SetCaptureEnabled mirrors the traffic-capture switch into the recorder.
+// When disabled, exchange / net-flow / DNS writes return without touching
+// the SQLite index (the toggle is documented as "off = nothing is recorded").
+func (t *Traffic) SetCaptureEnabled(on bool) {
+	if t != nil {
+		t.captureOff.Store(!on)
+	}
+}
+
+// captureEnabled reports whether traffic writes are allowed. Nil receivers
+// and the zero value (tests) default to enabled.
+func (t *Traffic) captureEnabled() bool {
+	return t == nil || !t.captureOff.Load()
+}
+
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
+	if !t.captureEnabled() {
+		return
+	}
 	// The write lock covers blob + index writes, so DeleteHost (and its blob GC)
 	// can run under the same lock without racing a concurrent record.
 	t.wmu.Lock()
