@@ -811,7 +811,13 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 	var reqBody io.Reader
 	var reqContentLength int64 = -1
 	if raw != nil && raw.Body != nil {
+		reqTimer := time.AfterFunc(60*time.Second, func() {
+			if c, ok := raw.Body.(io.Closer); ok {
+				_ = c.Close()
+			}
+		})
 		reqBuf, rem, err := readUpToLimit(raw.Body, streamLimit)
+		reqTimer.Stop()
 		if err != nil {
 			t.flowAttr.Delete(f.Id)
 			f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway}
@@ -874,6 +880,7 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 		DisableCompression: true,
 		ForceAttemptHTTP2:  false,
 		DisableKeepAlives:  true,
+		ResponseHeaderTimeout: 30 * time.Second,
 	}
 	defer tr.CloseIdleConnections()
 
@@ -903,7 +910,11 @@ func (t *Traffic) roundTripPinnedHTTP(f *mproxy.Flow, dstAddr string, src Source
 		return
 	}
 
+	// Bound the buffered body read: a stalled upstream must not pin this
+	// goroutine forever (readUpToLimit has no deadline of its own).
+	bodyTimer := time.AfterFunc(60*time.Second, func() { _ = proxyRes.Body.Close() })
 	respBuf, respRem, err := readUpToLimit(proxyRes.Body, streamLimit)
+	bodyTimer.Stop()
 	if err != nil {
 		_ = proxyRes.Body.Close()
 		t.reportUpstreamFailureForFlow(f, err)
