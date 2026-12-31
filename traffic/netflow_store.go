@@ -309,6 +309,9 @@ func (t *Traffic) RecordNetFlow(rec NetFlowRecord) error {
 	if t == nil || t.db == nil {
 		return nil
 	}
+	if !t.captureEnabled() {
+		return nil
+	}
 	now := time.Now()
 	if rec.TS <= 0 {
 		rec.TS = now.Unix()
@@ -359,6 +362,9 @@ func (t *Traffic) RecordNetFlow(rec NetFlowRecord) error {
 // RecordDNSQuery persists an intercepted DNS query record into SQLite.
 func (t *Traffic) RecordDNSQuery(rec DNSQueryRecord) error {
 	if t == nil || t.db == nil {
+		return nil
+	}
+	if !t.captureEnabled() {
 		return nil
 	}
 	now := time.Now()
