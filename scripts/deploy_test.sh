@@ -1000,4 +1000,19 @@ pass "git pull conflict auto-backup and overwrite for managed deploy scripts (pr
 )
 pass "artex-perms DAC_OVERRIDE capability and artex cap_drop isolation invariants"
 
+# 15. Recording proxy binding invariant (#273): :8788 must not be published on 0.0.0.0.
+(
+  assert_contains "$REPO_ROOT/docker-compose.yml" '- "8787:8787"' \
+    "web UI :8787 stays published as-is"
+  assert_contains "$REPO_ROOT/docker-compose.yml" '- "${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}:8788:8788"' \
+    "artex must publish :8788 only on the sandbox bridge gateway"
+  if grep -Eq '^[[:space:]]*-[[:space:]]+"8788:8788"[[:space:]]*$' "$REPO_ROOT/docker-compose.yml"; then
+    fail "artex must not publish :8788 on 0.0.0.0 (open proxy, #273)"
+  fi
+  assert_contains "$REPO_ROOT/docker-compose.yml" \
+    'ARTEX_GATEWAY_MITM_ADDR: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}:8788' \
+    "artex-gateway MITM address must follow the sandbox bridge gateway"
+)
+pass "recording proxy :8788 binds to the sandbox bridge gateway, not 0.0.0.0 (#273)"
+
 echo "ALL DEPLOY/UPGRADE/ROLLBACK TESTS PASSED"
