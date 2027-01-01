@@ -191,7 +191,9 @@ services:
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
     ports:
       - "8787:8787"
-      - "8788:8788"
+      # #273: 8788 是无鉴权的录制代理，发布在 0.0.0.0 会让面板变成开放代理。
+      # 只绑定沙箱网桥网关地址：沙箱容器仍可达，公网不可达。
+      - "${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}:8788:8788"
     volumes:
       # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。
@@ -233,7 +235,9 @@ services:
     environment:
       TZ: Asia/Shanghai
       ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
-      ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      # #273: 8788 只发布在沙箱网桥网关地址；网关容器用 host 网络，
+      # 必须通过该地址访问录制代理，不能再依赖 127.0.0.1:8788。
+      ARTEX_GATEWAY_MITM_ADDR: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}:8788
       ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
       ARTEX_GATEWAY_MODE: ${ARTEX_GATEWAY_MODE:-tun}
       ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
