@@ -69,3 +69,34 @@ func TestFindingWorkflowSharedAssemblyAndSwitch(t *testing.T) {
 		t.Fatal("reintroduced disabled tool or its guidance")
 	}
 }
+
+func TestWorkerFindingDedupGuidance(t *testing.T) {
+	oldPolicy := FindingTrafficBindingEnabled
+	t.Cleanup(func() { FindingTrafficBindingEnabled = oldPolicy })
+
+	ts := NewToolSet(nil, "fixture")
+	tools := []actool.CoreTool{ts.addFinding(), ts.listFindings(), ts.recordFact()}
+	for _, trafficEnabled := range []bool{false, true} {
+		FindingTrafficBindingEnabled = func() bool { return trafficEnabled }
+		_, guidance := findingWorkflowTools("worker", tools)
+		for _, want := range []string{"漏洞上报前查重", "list_findings", "report_finding", "record_fact", "finding_id", "实际根因"} {
+			if !strings.Contains(guidance, want) {
+				t.Fatalf("traffic enabled %v: missing %q in dedup guidance", trafficEnabled, want)
+			}
+		}
+		system, _ := deferredSystem("CUSTOM WORKER PROMPT", DeferredInfo{FindingGuidance: guidance})
+		if !strings.HasPrefix(system[0], "CUSTOM WORKER PROMPT") || !strings.Contains(system[0], guidance) {
+			t.Fatal("dedup guidance did not preserve and extend the custom worker prompt")
+		}
+	}
+
+	if guidance := workerFindingDedupGuidance("worker", tools[:2]); guidance != "" {
+		t.Fatal("guidance references record_fact when that tool is unavailable")
+	}
+	if guidance := workerFindingDedupGuidance("worker", tools[1:]); guidance != "" {
+		t.Fatal("guidance references report_finding when that tool is unavailable")
+	}
+	if guidance := workerFindingDedupGuidance("planner", tools); guidance != "" {
+		t.Fatal("worker-specific dedup guidance leaked into planner")
+	}
+}
