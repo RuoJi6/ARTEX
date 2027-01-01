@@ -1834,19 +1834,23 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			var chosen, fallback *db.Activity
-			for i := range acts {
-				switch acts[i].Kind {
-				case "result":
-					chosen = &acts[i]
-					fallback = &acts[i]
-				case "text":
-					fallback = &acts[i]
+			pick, pendingMsg, activeState := selectWorkerOutputFromActs(intentNode, acts)
+			if pendingMsg != "" {
+				result := map[string]any{
+					"intent_id":  id,
+					"state":      activeState,
+					"running":    activeState == "running",
+					"final_text": pendingMsg,
+					"summary":    pendingMsg,
+					"is_error":   false,
 				}
-			}
-			pick := chosen
-			if pick == nil {
-				pick = fallback
+				if intentNode.Owner != "" && activeState == "running" {
+					result["worker_name"] = intentNode.Owner
+				}
+				if intentNode.Inherited {
+					inheritedMap(result, intentNode.SourceTaskID)
+				}
+				return jsonResult(result)
 			}
 			if pick == nil {
 				if intentNode.Inherited {
@@ -1864,11 +1868,57 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 				"intent_id": id, "final_text": detail,
 				"summary": pick.Summary, "is_error": pick.IsError,
 			}
+			if activeState != "" {
+				result["state"] = activeState
+				result["running"] = activeState == "running"
+			}
 			if intentNode.Inherited {
 				inheritedMap(result, intentNode.SourceTaskID)
 			}
 			return jsonResult(result)
 		})
+}
+
+// selectWorkerOutputFromActs 从意图历史 activity 中选择 get_worker_output 应返回的记录。
+// 当意图在重启/恢复/重跑后处于 open 或 running 状态时，若历史上残留过前一次尝试的中断或旧
+// result 记录，不得将其当作本轮最终结论返回，避免 planner 把仍在运行的活 worker 误判为已中止。
+func selectWorkerOutputFromActs(intentNode *db.Node, acts []db.Activity) (pick *db.Activity, pendingMsg string, activeState string) {
+	if intentNode != nil && intentNode.State == "open" {
+		return nil, "（该意图当前处于待领取排队状态 open，尚未执行完成）", "open"
+	}
+	lastResultIdx := -1
+	var chosen, fallback *db.Activity
+	for i := range acts {
+		switch acts[i].Kind {
+		case "result":
+			lastResultIdx = i
+			chosen = &acts[i]
+			fallback = &acts[i]
+		case "text":
+			fallback = &acts[i]
+		}
+	}
+	if intentNode != nil && intentNode.State == "running" && chosen != nil {
+		hasNewerActivity := lastResultIdx >= 0 && lastResultIdx < len(acts)-1
+		ownerChanged := intentNode.Owner != "" && chosen.Worker != "" && intentNode.Owner != chosen.Worker
+		interrupted := strings.HasPrefix(chosen.Summary, "（运行被中断：")
+		if hasNewerActivity || ownerChanged || interrupted {
+			var newerText *db.Activity
+			for i := lastResultIdx + 1; i < len(acts); i++ {
+				if acts[i].Kind == "text" {
+					newerText = &acts[i]
+				}
+			}
+			if newerText != nil {
+				return newerText, "", "running"
+			}
+			return nil, "（该意图当前仍在运行中，尚未产生本轮最终结论；请勿根据历史中断记录误判其已结束，查看实时步骤请调用 get_worker_trace）", "running"
+		}
+	}
+	if chosen != nil {
+		return chosen, "", ""
+	}
+	return fallback, "", ""
 }
 
 // traceSteps renders summary-only trace rows, re-truncating each summary to 100
